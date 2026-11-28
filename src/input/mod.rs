@@ -270,6 +270,11 @@ impl JffState {
                     }
                 }
 
+                // Not to a frozen app: what it is sent waits until it thaws and crashes it
+                // then (see `is_frozen`).
+                if pointer.current_focus().is_some_and(|s| self.is_frozen(&s)) {
+                    return;
+                }
                 self.stamp_pointer();
                 pointer.axis(self, frame);
                 pointer.frame(self);
@@ -931,6 +936,11 @@ impl JffState {
             }
         }
 
+        // A frozen app does not get the click: it would wait in its connection and crash the
+        // app when it thaws (see `is_frozen`). Focus and raise above already happened.
+        if pointer.current_focus().is_some_and(|s| self.is_frozen(&s)) {
+            return;
+        }
         self.input_serials
             .note(serial, pointer.current_focus().as_ref());
         self.stamp_pointer();

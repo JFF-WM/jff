@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use smithay::desktop::Window;
+use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
 
@@ -70,6 +71,10 @@ struct Frozen {
     /// The window it was frozen from. When it goes away the connection is dead, and so the
     /// process is thawed to notice that.
     surface: WlSurface,
+    /// The Wayland connection of the app, which is what stops answering while it is frozen.
+    /// `None` for an X11 window: its connection is xwayland-satellite's, shared with every
+    /// other X11 window, so only the window itself counts as frozen.
+    client: Option<ClientId>,
     how: How,
 }
 
@@ -523,6 +528,8 @@ impl JffState {
             let method = entry.how.label();
             let settled = entry.how.thaw();
             self.freezer.save();
+            // Thawed: it may have the pointer again (see `is_frozen`).
+            self.refresh_pointer_focus();
             return Ok(Outcome {
                 frozen: false,
                 method,
@@ -560,8 +567,22 @@ impl JffState {
             Err(why) => return Err(format!("it cannot be frozen with a cgroup: {why}")),
         };
         let method = how.label();
-        self.freezer.frozen.push(Frozen { pid, surface, how });
+        let client = if self.surface_client_is_bridge(&surface) {
+            None
+        } else {
+            surface.client().map(|client| client.id())
+        };
+        self.freezer.frozen.push(Frozen {
+            pid,
+            surface,
+            client,
+            how,
+        });
         self.freezer.save();
+        // A frozen app must get no input, a click that reaches it crashes it on thaw (see
+        // `is_frozen`). If the pointer is on it, take the pointer away now: with the mouse
+        // standing still no motion event would, and the next click would still reach it.
+        self.refresh_pointer_focus();
         Ok(Outcome {
             frozen: true,
             method,
@@ -676,12 +697,49 @@ impl JffState {
         self.freezer.save();
     }
 
-    /// Whether a window's process is frozen (for code that should not feed it input).
+    /// Whether the process behind `surface` is frozen. Input code must ask this before it
+    /// sends anything to a client, and send nothing when it is true.
+    ///
+    /// Why: a frozen app does not read its Wayland socket, but the compositor still writes to
+    /// it. A click (or a scroll, a touch, a pointer enter) sent to a frozen app is not lost, it
+    /// waits in the connection, and when the app is thawed it reads everything at once, as if
+    /// it had just happened: input for a window state it has already moved on from, with
+    /// serials that are stale by then. Clicking on a frozen app and then thawing it crashes
+    /// the app. Any app, since it comes from the freeze and not from what the app does.
+    /// Dropping the input while it is frozen is the only way to avoid it: the app has to see
+    /// nothing from the time it is frozen to the time it runs again.
+    ///
+    /// True for any surface of the frozen app (popups and subsurfaces included) and for any
+    /// other window of the same process, not only the one `toggle-freeze` was used on.
     pub fn is_frozen(&self, surface: &WlSurface) -> bool {
-        self.freezer
-            .frozen
-            .iter()
-            .any(|entry| entry.surface == *surface)
+        if self.freezer.frozen.is_empty() {
+            return false;
+        }
+        let client = surface.client().map(|client| client.id());
+        self.freezer.frozen.iter().any(|entry| {
+            entry.surface == *surface
+                || entry
+                    .client
+                    .as_ref()
+                    .is_some_and(|frozen| Some(frozen) == client.as_ref())
+        })
+    }
+
+    /// Whether a window is frozen: the window itself, or a window of the same app.
+    pub fn is_window_frozen(&self, window: &Window) -> bool {
+        window
+            .toplevel()
+            .is_some_and(|toplevel| self.is_frozen(toplevel.wl_surface()))
+    }
+
+    /// Whether `surface` belongs to the connection of jff's X11 bridge (xwayland-satellite),
+    /// which carries every X11 window.
+    fn surface_client_is_bridge(&self, surface: &WlSurface) -> bool {
+        surface
+            .client()
+            .and_then(|client| client.get_credentials(&self.display_handle).ok())
+            .and_then(|creds| u32::try_from(creds.pid).ok())
+            .is_some_and(|pid| self.close_watch.is_protected(pid))
     }
 }
 

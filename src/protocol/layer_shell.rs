@@ -708,8 +708,15 @@ impl JffState {
         if self.session_locked() {
             return self.lock_surface_under(pos);
         }
-        self.under(pos).map(|under| match under {
-            Under::Window(_, surface, loc) | Under::Layer(_, surface, loc) => (surface, loc),
+        // A frozen app gets no pointer, no clicks and no touches. They would wait in its
+        // connection and be handled all at once when it is thawed, which crashes it (see
+        // `is_frozen`). A click on it still focuses and raises it (`under` is not filtered),
+        // it just does not arrive.
+        self.under(pos).and_then(|under| match under {
+            Under::Window(window, surface, loc) => (!self.is_window_frozen(&window)
+                && !self.is_frozen(&surface))
+            .then_some((surface, loc)),
+            Under::Layer(_, surface, loc) => (!self.is_frozen(&surface)).then_some((surface, loc)),
         })
     }
 
