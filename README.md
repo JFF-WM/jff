@@ -12,6 +12,32 @@
 
 <https://github.com/user-attachments/assets/30af95f7-ad35-4bdc-ad52-a0ea2c519913>
 
+## Install
+
+One command installs jff, [jfshell](https://github.com/JFF-WM/jfshell) (the shell),
+jff-settings, the screen-sharing portal and a starter config:
+
+    curl -fsSL https://raw.githubusercontent.com/JFF-WM/jff/main/install.sh | sh
+
+Run it as your normal user, not with `sudo`. It installs to `~/.local` and only
+asks for your password to copy the session entry to `/usr/share/wayland-sessions`
+and to install the portal. If any build dependency is missing (including the Rust
+toolchain), it installs it with your distro's package manager: pacman, apt, dnf,
+zypper, xbps or apk. Run it again to update, builds are cached.
+
+When it finishes, log out and pick **jff** in your login manager, or run `jff`
+from a TTY. If `~/.local/bin` is not in your `PATH`, it tells you.
+
+Leave a part out with `--no-jfshell`, `--no-settings`, `--no-portal` or
+`--no-config`. `--ref NAME` builds a branch or tag. `sh install.sh --help` lists
+everything.
+
+To read the script before running it, download it first:
+
+    curl -fsSLO https://raw.githubusercontent.com/JFF-WM/jff/main/install.sh
+    less install.sh
+    sh install.sh
+
 ## What it does
 
 - **Windows:** stacking, click-to-focus, Alt+drag to move or resize anything,
@@ -115,32 +141,6 @@ separate path only when you turn them on.
 | DRM lease                                        | VR headsets are handed straight to the VR runtime                                                                                     |
 | `wp_color_management`                            | HDR and wide-gamut games and video are shown in their own colours and brightness, not flattened to sRGB                               |
 | `wp_color_representation`                        | Video is drawn with the colour matrix and range it declares (`color-representation { yuv }`), but such a surface skips direct scanout |
-
-## Install
-
-One command installs jff, [jfshell](https://github.com/JFF-WM/jfshell) (the shell),
-jff-settings, the screen-sharing portal and a starter config:
-
-    curl -fsSL https://raw.githubusercontent.com/JFF-WM/jff/main/install.sh | sh
-
-Run it as your normal user, not with `sudo`. It installs to `~/.local` and only
-asks for your password to copy the session entry to `/usr/share/wayland-sessions`
-and to install the portal. If any build dependency is missing (including the Rust
-toolchain), it installs it with your distro's package manager: pacman, apt, dnf,
-zypper, xbps or apk. Run it again to update, builds are cached.
-
-When it finishes, log out and pick **jff** in your login manager, or run `jff`
-from a TTY. If `~/.local/bin` is not in your `PATH`, it tells you.
-
-Leave a part out with `--no-jfshell`, `--no-settings`, `--no-portal` or
-`--no-config`. `--ref NAME` builds a branch or tag. `sh install.sh --help` lists
-everything.
-
-To read the script before running it, download it first:
-
-    curl -fsSLO https://raw.githubusercontent.com/JFF-WM/jff/main/install.sh
-    less install.sh
-    sh install.sh
 
 ## Build from source
 
