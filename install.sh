@@ -1,5 +1,4 @@
 #!/bin/sh
-
 # Install jff and the programs that go with it.
 #
 #   curl -fsSL https://raw.githubusercontent.com/JFF-WM/jff/main/install.sh | sh
@@ -84,14 +83,351 @@ Environment:
 EOT
 }
 
-need_sudo() {
-  [ "$(id -u)" -ne 0 ] || return 1
-  dir=$1
-  while [ ! -e "$dir" ]; do
-    dir=$(dirname "$dir")
+detect_distro() {
+  DISTRO_ID="unknown"
+  DISTRO_LIKE=""
+  if [ -r /etc/os-release ]; then
+    . /etc/os-release
+    DISTRO_ID="${ID:-unknown}"
+    DISTRO_LIKE="${ID_LIKE:-}"
+  fi
+}
+
+pkg_for_distro() {
+  dep=$1
+  family="$DISTRO_ID $DISTRO_LIKE"
+  case " $family " in
+  *" arch "* | *" cachyos "* | *" endeavouros "* | *" manjaro "*)
+    case $dep in
+    cc) echo "base-devel" ;;
+    pkg-config) echo "pkgconf" ;;
+    make) echo "make" ;;
+    python3) echo "python" ;;
+    python-gi) echo "python-gobject" ;;
+    bash) echo "bash" ;;
+    git) echo "git" ;;
+    libseat) echo "seatd" ;;
+    libinput) echo "libinput" ;;
+    libudev) echo "systemd-libs" ;;
+    gbm | egl) echo "mesa" ;;
+    xkbcommon) echo "libxkbcommon" ;;
+    wayland-server) echo "wayland" ;;
+    libdrm) echo "libdrm" ;;
+    pixman-1) echo "pixman" ;;
+    dbus-1) echo "dbus" ;;
+    gtk4) echo "gtk4" ;;
+    libadwaita-1) echo "libadwaita" ;;
+    gtk4-layer-shell-0) echo "gtk4-layer-shell" ;;
+    *) echo "$dep" ;;
+    esac
+    ;;
+  *" debian "* | *" ubuntu "* | *" pop "* | *" linuxmint "*)
+    case $dep in
+    cc) echo "build-essential" ;;
+    pkg-config) echo "pkg-config" ;;
+    make) echo "make" ;;
+    python3) echo "python3" ;;
+    python-gi) echo "python3-gi gir1.2-gtk-4.0" ;;
+    bash) echo "bash" ;;
+    git) echo "git" ;;
+    libseat) echo "libseat-dev" ;;
+    libinput) echo "libinput-dev" ;;
+    libudev) echo "libudev-dev" ;;
+    gbm) echo "libgbm-dev" ;;
+    egl) echo "libegl-dev" ;;
+    xkbcommon) echo "libxkbcommon-dev" ;;
+    wayland-server) echo "libwayland-dev" ;;
+    libdrm) echo "libdrm-dev" ;;
+    pixman-1) echo "libpixman-1-dev" ;;
+    dbus-1) echo "libdbus-1-dev" ;;
+    gtk4) echo "libgtk-4-dev" ;;
+    libadwaita-1) echo "libadwaita-1-dev" ;;
+    gtk4-layer-shell-0) echo "libgtk4-layer-shell-dev" ;;
+    *) echo "$dep" ;;
+    esac
+    ;;
+  *" fedora "* | *" rhel "* | *" centos "* | *" rocky "* | *" alma "*)
+    case $dep in
+    cc) echo "gcc gcc-c++" ;;
+    pkg-config) echo "pkgconf-pkg-config" ;;
+    make) echo "make" ;;
+    python3) echo "python3" ;;
+    python-gi) echo "python3-gobject gtk4" ;;
+    bash) echo "bash" ;;
+    git) echo "git" ;;
+    libseat) echo "libseat-devel" ;;
+    libinput) echo "libinput-devel" ;;
+    libudev) echo "systemd-devel" ;;
+    gbm) echo "mesa-libgbm-devel" ;;
+    egl) echo "mesa-libEGL-devel" ;;
+    xkbcommon) echo "libxkbcommon-devel" ;;
+    wayland-server) echo "wayland-devel" ;;
+    libdrm) echo "libdrm-devel" ;;
+    pixman-1) echo "pixman-devel" ;;
+    dbus-1) echo "dbus-devel" ;;
+    gtk4) echo "gtk4-devel" ;;
+    libadwaita-1) echo "libadwaita-devel" ;;
+    gtk4-layer-shell-0) echo "gtk4-layer-shell-devel" ;;
+    *) echo "$dep" ;;
+    esac
+    ;;
+  *" opensuse "* | *" suse "*)
+    case $dep in
+    cc) echo "gcc gcc-c++" ;;
+    pkg-config) echo "pkg-config" ;;
+    make) echo "make" ;;
+    python3) echo "python3" ;;
+    python-gi) echo "python3-gobject typelib-1_0-Gtk-4_0" ;;
+    bash) echo "bash" ;;
+    git) echo "git" ;;
+    libseat) echo "libseat-devel" ;;
+    libinput) echo "libinput-devel" ;;
+    libudev) echo "systemd-devel" ;;
+    gbm) echo "Mesa-libgbm-devel" ;;
+    egl) echo "Mesa-libEGL-devel" ;;
+    xkbcommon) echo "libxkbcommon-devel" ;;
+    wayland-server) echo "wayland-devel" ;;
+    libdrm) echo "libdrm-devel" ;;
+    pixman-1) echo "pixman-1-devel" ;;
+    dbus-1) echo "dbus-1-devel" ;;
+    gtk4) echo "gtk4-devel" ;;
+    libadwaita-1) echo "libadwaita-devel" ;;
+    gtk4-layer-shell-0) echo "gtk4-layer-shell-devel" ;;
+    *) echo "$dep" ;;
+    esac
+    ;;
+  *" void "*)
+    case $dep in
+    cc) echo "base-devel" ;;
+    pkg-config) echo "pkg-config" ;;
+    make) echo "make" ;;
+    python3) echo "python3" ;;
+    python-gi) echo "python3-gobject" ;;
+    bash) echo "bash" ;;
+    git) echo "git" ;;
+    libseat) echo "libseat-devel" ;;
+    libinput) echo "libinput-devel" ;;
+    libudev) echo "eudev-libudev-devel" ;;
+    gbm | egl) echo "MesaLib-devel" ;;
+    xkbcommon) echo "libxkbcommon-devel" ;;
+    wayland-server) echo "wayland-devel" ;;
+    libdrm) echo "libdrm-devel" ;;
+    pixman-1) echo "pixman-devel" ;;
+    dbus-1) echo "dbus-devel" ;;
+    gtk4) echo "gtk4-devel" ;;
+    libadwaita-1) echo "libadwaita-devel" ;;
+    gtk4-layer-shell-0) echo "gtk4-layer-shell-devel" ;;
+    *) echo "$dep" ;;
+    esac
+    ;;
+  *" alpine "*)
+    case $dep in
+    cc) echo "build-base" ;;
+    pkg-config) echo "pkgconf" ;;
+    make) echo "make" ;;
+    python3) echo "python3" ;;
+    python-gi) echo "py3-gobject3" ;;
+    bash) echo "bash" ;;
+    git) echo "git" ;;
+    libseat) echo "seatd-dev" ;;
+    libinput) echo "libinput-dev" ;;
+    libudev) echo "eudev-dev" ;;
+    gbm | egl) echo "mesa-dev" ;;
+    xkbcommon) echo "libxkbcommon-dev" ;;
+    wayland-server) echo "wayland-dev" ;;
+    libdrm) echo "libdrm-dev" ;;
+    pixman-1) echo "pixman-dev" ;;
+    dbus-1) echo "dbus-dev" ;;
+    gtk4) echo "gtk4.0-dev" ;;
+    libadwaita-1) echo "libadwaita-dev" ;;
+    gtk4-layer-shell-0) echo "gtk4-layer-shell-dev" ;;
+    *) echo "$dep" ;;
+    esac
+    ;;
+  *)
+    echo "$dep"
+    ;;
+  esac
+}
+
+run_pkg_manager() {
+  pkgs=$1
+  if [ "$(id -u)" -eq 0 ]; then
+    PM_PREFIX=""
+  else
+    have sudo || die "missing packages ($pkgs) require root privileges, and sudo is not installed"
+    if [ -t 0 ]; then
+      sudo -v || die "sudo authentication failed"
+    elif [ -r /dev/tty ]; then
+      sudo -v </dev/tty || die "sudo authentication failed"
+    else
+      die "sudo requires a password, but no /dev/tty is available"
+    fi
+    PM_PREFIX="sudo"
+  fi
+
+  if have pacman; then
+    # shellcheck disable=SC2086
+    $PM_PREFIX pacman -S --needed --noconfirm $pkgs
+  elif have apt-get; then
+    $PM_PREFIX apt-get update
+    # shellcheck disable=SC2086
+    $PM_PREFIX apt-get install -y $pkgs
+  elif have dnf; then
+    # shellcheck disable=SC2086
+    $PM_PREFIX dnf install -y $pkgs
+  elif have zypper; then
+    # shellcheck disable=SC2086
+    $PM_PREFIX zypper install -y $pkgs
+  elif have xbps-install; then
+    # shellcheck disable=SC2086
+    $PM_PREFIX xbps-install -Sy $pkgs
+  elif have apk; then
+    # shellcheck disable=SC2086
+    $PM_PREFIX apk add $pkgs
+  else
+    die "unsupported package manager; install these packages manually: $pkgs"
+  fi
+}
+
+add_missing_pkg() {
+  pkg=$1
+  case " $MISSING_PKGS " in
+  *" $pkg "*) ;;
+  *) MISSING_PKGS="${MISSING_PKGS:+$MISSING_PKGS }$pkg" ;;
+  esac
+}
+
+add_missing() {
+  MISSING_REASONS="$MISSING_REASONS
+  - $1"
+  for p in $(pkg_for_distro "$2"); do add_missing_pkg "$p"; done
+}
+
+collect_missing_deps() {
+  MISSING_REASONS=""
+  MISSING_PKGS=""
+
+  for tool in git pkg-config; do
+    have "$tool" || add_missing "missing command: $tool" "$tool"
   done
-  [ -w "$dir" ] && return 1
+
+  if ! have cc && ! have gcc && ! have clang; then
+    add_missing "missing C compiler (cc/gcc/clang)" cc
+  fi
+
+  if [ "$DO_JFSHELL" -eq 1 ]; then
+    for tool in make python3; do
+      have "$tool" || add_missing "missing command: $tool" "$tool"
+    done
+    if have python3 && ! python3 -c 'import gi' >/dev/null 2>&1; then
+      add_missing "missing python module: gi (PyGObject)" python-gi
+    fi
+  fi
+
+  if [ "$DO_PORTAL" -eq 1 ] && ! have bash; then
+    add_missing "missing command: bash" bash
+  fi
+
+  if have pkg-config; then
+    REQUIRED_LIBS="libseat libinput libudev gbm egl xkbcommon wayland-server libdrm pixman-1 dbus-1"
+    if [ "$DO_SETTINGS" -eq 1 ]; then
+      REQUIRED_LIBS="$REQUIRED_LIBS gtk4 libadwaita-1"
+    fi
+    if [ "$DO_JFSHELL" -eq 1 ]; then
+      REQUIRED_LIBS="$REQUIRED_LIBS gtk4 gtk4-layer-shell-0"
+    fi
+
+    for lib in $REQUIRED_LIBS; do
+      pkg-config --exists "$lib" 2>/dev/null || add_missing "missing library/headers: $lib" "$lib"
+    done
+  fi
+}
+
+ensure_rust_toolchain() {
+  if ! have cargo && [ -f "${HOME:-/nonexistent}/.cargo/env" ]; then
+    . "$HOME/.cargo/env"
+  fi
+  have cargo || die "cargo is needed (https://rustup.rs). Run as your normal user, not sudo."
+  if have rustup && ! rustup show active-toolchain >/dev/null 2>&1; then
+    say "configuring default rustup toolchain (stable)"
+    rustup toolchain install stable --profile minimal >/dev/null 2>&1 || true
+    rustup default stable || return 1
+  fi
+}
+
+ensure_dependencies() {
+  detect_distro
+  for pass in 1 2; do
+    collect_missing_deps
+    [ -n "$MISSING_PKGS" ] || return 0
+    if [ "$pass" -eq 2 ]; then
+      die "still missing dependencies after package installation:$MISSING_REASONS
+(packages: $MISSING_PKGS)"
+    fi
+    printf '%binstalling missing system packages on %s:%b%s\n' \
+      "$C_BOLD" "$DISTRO_ID" "$C_OFF" "$MISSING_REASONS"
+    run_pkg_manager "$MISSING_PKGS"
+  done
+}
+
+dir_needs_root() {
+  [ "$(id -u)" -ne 0 ] || return 1
+  d=$1
+  while [ ! -e "$d" ]; do
+    parent=$(dirname "$d")
+    [ "$parent" != "$d" ] || break
+    d=$parent
+  done
+  [ -w "$d" ] && return 1
   return 0
+}
+
+needs_root() {
+  [ "$(id -u)" -ne 0 ] || return 1
+  for p in "$@"; do
+    if dir_needs_root "$p"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+ensure_sudo() {
+  needs_root "$@" || return 0
+  have sudo || die "root privileges are required and sudo is not installed"
+  if ! sudo -n true 2>/dev/null; then
+    say "elevated permissions required: enter your sudo password"
+    if [ -t 0 ]; then
+      sudo -v || return 1
+    elif [ -r /dev/tty ]; then
+      sudo -v </dev/tty || return 1
+    else
+      die "sudo requires a password, but no /dev/tty is available"
+    fi
+  fi
+}
+
+run_make_install() {
+  repo=$1
+  prefix=$2
+  if needs_root "$prefix"; then
+    ensure_sudo "$prefix" || return 1
+    (cd "$repo" && sudo make install PREFIX="$prefix")
+  else
+    (cd "$repo" && make install PREFIX="$prefix")
+  fi
+}
+
+run_install_file() {
+  target_dir=$1
+  shift
+  if needs_root "$target_dir"; then
+    ensure_sudo "$target_dir" || return 1
+    sudo install "$@"
+  else
+    install "$@"
+  fi
 }
 
 fetch_repo() {
@@ -111,9 +447,21 @@ fetch_repo() {
   fi
 }
 
-refresh_sudo() {
-  [ -n "$SUDO" ] || return 0
-  sudo -v || return 1
+install_jff_make() {
+  sessions=/usr/share/wayland-sessions
+  if needs_root "$PREFIX" || ! needs_root "$sessions"; then
+    run_make_install "$JFF_SRC" "$PREFIX" || return 1
+    return 0
+  fi
+  (cd "$JFF_SRC" && make install PREFIX="$PREFIX" SESSIONDIR="$PREFIX/share/wayland-sessions") ||
+    return 1
+  if [ -f "$JFF_SRC/resources/jff.desktop.in" ]; then
+    ensure_sudo "$sessions" || return 1
+    tmp=$(mktemp) || return 1
+    sed "s|@PREFIX@|$PREFIX|g" "$JFF_SRC/resources/jff.desktop.in" >"$tmp" || return 1
+    sudo install -Dm644 "$tmp" "$sessions/jff.desktop" || return 1
+    rm -f "$tmp"
+  fi
 }
 
 install_jff() {
@@ -123,13 +471,12 @@ install_jff() {
   fi
   say "building jff (a few minutes the first time)"
   (cd "$JFF_SRC" && cargo build --release) || return 1
-  refresh_sudo || return 1
   if [ -f "$JFF_SRC/Makefile" ]; then
-    (cd "$JFF_SRC" && $SUDO make install PREFIX="$PREFIX") || return 1
+    install_jff_make || return 1
   else
-    step $SUDO install -Dm755 "$JFF_SRC/target/release/jff" "$BINDIR/jff" || return 1
+    step run_install_file "$BINDIR" -Dm755 "$JFF_SRC/target/release/jff" "$BINDIR/jff" || return 1
     if [ -f "$JFF_SRC/config.example" ]; then
-      step $SUDO install -Dm644 "$JFF_SRC/config.example" "$PREFIX/share/jff/config.example" ||
+      step run_install_file "$PREFIX/share/jff" -Dm644 "$JFF_SRC/config.example" "$PREFIX/share/jff/config.example" ||
         return 1
     fi
   fi
@@ -139,15 +486,13 @@ install_settings() {
   fetch_repo jff-settings || return 1
   say "building jff-settings"
   (cd "$REPO_DIR" && cargo build --release) || return 1
-  refresh_sudo || return 1
-  step $SUDO install -Dm755 "$REPO_DIR/target/release/jff-settings" "$BINDIR/jff-settings" ||
+  step run_install_file "$BINDIR" -Dm755 "$REPO_DIR/target/release/jff-settings" "$BINDIR/jff-settings" ||
     return 1
 }
 
 install_jfshell() {
   fetch_repo jfshell || return 1
-  refresh_sudo || return 1
-  (cd "$REPO_DIR" && $SUDO make install PREFIX="$PREFIX") || return 1
+  run_make_install "$REPO_DIR" "$PREFIX" || return 1
 }
 
 install_portal() {
@@ -158,7 +503,7 @@ install_portal() {
     warn "no install-portal.sh in xdg-desktop-portal-jff"
     return 1
   }
-  say "building and installing the portal (it asks for sudo itself)"
+  say "building and installing the portal into $PORTAL_PREFIX (it asks for sudo itself)"
   (cd "$REPO_DIR" && PREFIX="$PORTAL_PREFIX" bash "./$script") || return 1
 }
 
@@ -232,38 +577,16 @@ main() {
     fi
   fi
 
-  have git || die "git is needed"
-  if ! have cargo && [ -f "${HOME:-/nonexistent}/.cargo/env" ]; then
-    . "$HOME/.cargo/env"
-  fi
-  have cargo || die "cargo is needed (https://rustup.rs). If you ran this with sudo, run it as your own user: it asks for sudo when it has to"
-  if [ "$DO_JFSHELL" -eq 1 ]; then
-    have make || die "make is needed for jfshell (or pass --no-jfshell)"
-    have python3 || die "python3 is needed for jfshell (or pass --no-jfshell)"
-  fi
-  if [ "$DO_PORTAL" -eq 1 ] && ! have bash; then
-    die "bash is needed for the portal installer (or pass --no-portal)"
-  fi
-  if have pkg-config; then
-    for lib in libseat libinput libudev gbm egl xkbcommon; do
-      pkg-config --exists "$lib" ||
-        warn "$lib not found by pkg-config: building jff will probably fail (needs libseat, libinput, udev, gbm, EGL, xkbcommon development files)"
-    done
-  fi
-
-  SUDO=""
-  if need_sudo "$BINDIR"; then
-    have sudo || die "$BINDIR is not writable and there is no sudo: run as root, or set PREFIX to a directory you own"
-    SUDO=sudo
-    say "$PREFIX is a system path: sudo will ask for your password"
-    sudo -v || die "sudo did not work"
-  fi
+  ensure_rust_toolchain
+  ensure_dependencies
+  ensure_sudo "$PREFIX" || die "sudo did not work"
 
   say "installing to $PREFIX (repos and builds in $CACHE)"
   component jff install_jff
   if [ "$DO_SETTINGS" -eq 1 ]; then component jff-settings install_settings; fi
   if [ "$DO_JFSHELL" -eq 1 ]; then component jfshell install_jfshell; fi
   if [ "$DO_PORTAL" -eq 1 ]; then component xdg-desktop-portal-jff install_portal; fi
+
   if [ "$DO_CONFIG" -eq 1 ]; then
     if [ "$(id -u)" -eq 0 ]; then
       warn "running as root: no config written into root's home. As your own user, run: jff --init-config"
