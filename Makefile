@@ -1,7 +1,8 @@
+SESSIONDIR ?= /usr/share/wayland-sessions
 PREFIX ?= /usr/local
 DESTDIR ?=
 BIN = $(DESTDIR)$(PREFIX)/bin
-SESSIONS = $(DESTDIR)/usr/share/wayland-sessions
+SESSIONS = $(DESTDIR)$(SESSIONDIR)
 
 .PHONY: install uninstall
 
