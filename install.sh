@@ -102,6 +102,7 @@ pkg_for_distro() {
     cc) echo "base-devel" ;;
     pkg-config) echo "pkgconf" ;;
     make) echo "make" ;;
+    cargo) echo "rust" ;;
     python3) echo "python" ;;
     python-gi) echo "python-gobject" ;;
     bash) echo "bash" ;;
@@ -126,6 +127,7 @@ pkg_for_distro() {
     cc) echo "build-essential" ;;
     pkg-config) echo "pkg-config" ;;
     make) echo "make" ;;
+    cargo) echo "cargo" ;;
     python3) echo "python3" ;;
     python-gi) echo "python3-gi gir1.2-gtk-4.0" ;;
     bash) echo "bash" ;;
@@ -151,6 +153,7 @@ pkg_for_distro() {
     cc) echo "gcc gcc-c++" ;;
     pkg-config) echo "pkgconf-pkg-config" ;;
     make) echo "make" ;;
+    cargo) echo "cargo" ;;
     python3) echo "python3" ;;
     python-gi) echo "python3-gobject gtk4" ;;
     bash) echo "bash" ;;
@@ -176,6 +179,7 @@ pkg_for_distro() {
     cc) echo "gcc gcc-c++" ;;
     pkg-config) echo "pkg-config" ;;
     make) echo "make" ;;
+    cargo) echo "cargo" ;;
     python3) echo "python3" ;;
     python-gi) echo "python3-gobject typelib-1_0-Gtk-4_0" ;;
     bash) echo "bash" ;;
@@ -201,6 +205,7 @@ pkg_for_distro() {
     cc) echo "base-devel" ;;
     pkg-config) echo "pkg-config" ;;
     make) echo "make" ;;
+    cargo) echo "cargo" ;;
     python3) echo "python3" ;;
     python-gi) echo "python3-gobject" ;;
     bash) echo "bash" ;;
@@ -225,6 +230,7 @@ pkg_for_distro() {
     cc) echo "build-base" ;;
     pkg-config) echo "pkgconf" ;;
     make) echo "make" ;;
+    cargo) echo "cargo" ;;
     python3) echo "python3" ;;
     python-gi) echo "py3-gobject3" ;;
     bash) echo "bash" ;;
@@ -312,6 +318,13 @@ collect_missing_deps() {
     have "$tool" || add_missing "missing command: $tool" "$tool"
   done
 
+  if ! have cargo && [ -f "${HOME:-/nonexistent}/.cargo/env" ]; then
+    . "$HOME/.cargo/env"
+  fi
+  if ! have cargo && ! have rustup; then
+    add_missing "missing command: cargo (Rust toolchain)" cargo
+  fi
+
   if ! have cc && ! have gcc && ! have clang; then
     add_missing "missing C compiler (cc/gcc/clang)" cc
   fi
@@ -348,7 +361,7 @@ ensure_rust_toolchain() {
   if ! have cargo && [ -f "${HOME:-/nonexistent}/.cargo/env" ]; then
     . "$HOME/.cargo/env"
   fi
-  have cargo || die "cargo is needed (https://rustup.rs). Run as your normal user, not sudo."
+  have cargo || die "cargo is needed (install your distro's rust/cargo package or https://rustup.rs). Run as your normal user, not sudo."
   if have rustup && ! rustup show active-toolchain >/dev/null 2>&1; then
     say "configuring default rustup toolchain (stable)"
     rustup toolchain install stable --profile minimal >/dev/null 2>&1 || true
@@ -577,8 +590,8 @@ main() {
     fi
   fi
 
-  ensure_rust_toolchain
   ensure_dependencies
+  ensure_rust_toolchain
   ensure_sudo "$PREFIX" || die "sudo did not work"
 
   say "installing to $PREFIX (repos and builds in $CACHE)"
