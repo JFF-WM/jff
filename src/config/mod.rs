@@ -2,6 +2,8 @@
 //!
 //! Looked up at `$JFF_CONFIG`, then `$XDG_CONFIG_HOME/jff/config.kdl`, then
 //! `~/.config/jff/config.kdl`. When none exists, the built-in [`DEFAULT_CONFIG`] is used.
+//! `jff --init-config` writes a ready-to-use starter ([`STARTER_CONFIG`]) there, never over a
+//! file that exists (`--force` moves it to `config.kdl.bak` first).
 //!
 //! The format is one KDL document. Top-level nodes: `workspaces` (`workspaces 9`, or `workspaces { count 9, per-output }` for a workspace of its own on every monitor), `maximize-new-windows`, `maximize-fill` (on by default: a maximized window fills the room panels leave free, with no gap, no border and square corners, off gives it `gaps`, its border and its corners back),
 //! `global-hotkeys` (xx-hotkey-v1: clients bind their own hotkeys, off by default), `window-animations { … }` (`open \"fade\"|\"zoom\"|\"slide\"|\"pop\"|\"none\"`, `open-ms`, `close-ms`), `no-client-decorations`, `drag-modifier`, `gaps`, `radius`, `popup-radius`, `border { … }`, `screenshot { … }`,
@@ -144,6 +146,20 @@ pub const DEFAULT_REPEAT_RATE: i32 = 25;
 /// Upper bounds for the repeat settings.
 const MAX_REPEAT_DELAY: i32 = 10_000;
 const MAX_REPEAT_RATE: i32 = 1_000;
+
+/// The starter config `jff --init-config` writes (`data/config.starter.kdl`): a short setup that
+/// is ready to use, where `config.example` documents every option. Its `@BINDIR@` stands for the
+/// directory the jff executable is in, see [`starter_config`].
+pub const STARTER_CONFIG: &str = include_str!("../../data/config.starter.kdl");
+
+/// [`STARTER_CONFIG`] for a jff installed in `bindir`. jff-settings and jfshell are installed in
+/// the same directory, and that directory is often not on the `PATH` of a compositor session
+/// (`~/.local/bin`), so the starter names them by their full path.
+pub fn starter_config(bindir: &str) -> String {
+    // `bindir` ends up inside KDL strings.
+    let bindir = bindir.replace('\\', "\\\\").replace('"', "\\\"");
+    STARTER_CONFIG.replace("@BINDIR@", &bindir)
+}
 
 /// The config used when the user has no file. See the module doc for the two
 /// gotchas.

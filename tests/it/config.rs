@@ -505,3 +505,36 @@ fn minimize_on_freeze_is_off_by_default_and_a_flag() {
         .minimize_on_freeze());
     assert!(jff_wm::config::TOP_LEVEL_NODES.contains(&"minimize-on-freeze"));
 }
+
+#[test]
+fn the_starter_config_is_clean_and_names_the_companions_by_path() {
+    let text = jff_wm::config::starter_config("/usr/bin");
+    assert!(!text.contains("@BINDIR@"), "a placeholder was left in");
+    assert!(text.contains("\"/usr/bin/jff-settings\""));
+    assert!(text.contains("\"/usr/bin/jfshell\""));
+    // It is for everyone: nothing from one person's machine.
+    assert!(
+        !text.contains("/home/"),
+        "a path of someone's home is in the starter"
+    );
+
+    let warnings = Config::check_text(&text).expect("the starter config parses");
+    assert!(warnings.is_empty(), "check-config warns: {warnings:?}");
+    let config = Config::parse(&text).unwrap();
+    assert!(config.minimize_on_freeze());
+    assert!(config.tiling_containers());
+}
+
+#[test]
+fn the_starter_config_still_parses_when_the_directory_needs_escaping() {
+    // `@BINDIR@` sits inside KDL strings: a quote or a backslash in the path must not end one.
+    let text = jff_wm::config::starter_config("/opt/my \"bin\"\\dir");
+    assert!(text.contains("/opt/my \\\"bin\\\"\\\\dir/jff-settings"));
+    assert!(Config::parse(&text).is_ok());
+}
+
+#[test]
+fn the_starter_config_has_the_placeholder_the_installer_relies_on() {
+    assert!(jff_wm::config::STARTER_CONFIG.contains("@BINDIR@/jff-settings"));
+    assert!(jff_wm::config::STARTER_CONFIG.contains("@BINDIR@/jfshell"));
+}

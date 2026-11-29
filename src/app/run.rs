@@ -75,6 +75,9 @@ Usage:
   jff COMMAND               start it and launch COMMAND right away
   jff msg [OPTIONS] ...     talk to the running compositor (`jff msg help` lists the commands)
   jff check-config [FILE]   check a config file (default: the one jff loads) and exit
+  jff --init-config [--force]
+                            write the starter config where jff loads it from and exit; a file
+                            that is there stays (--force moves it to config.kdl.bak first)
   jff -V, --version         print the version and exit
   jff -h, --help            print this help and exit
 
@@ -114,6 +117,11 @@ pub fn run() -> anyhow::Result<()> {
     // `jff msg ...` only talks to a running instance, it never starts one.
     if args.get(1).map(String::as_str) == Some("msg") {
         std::process::exit(crate::ipc::client(&args[2..])?);
+    }
+
+    // `jff --init-config` writes the starter config. It doesn't start the compositor.
+    if args.get(1).map(String::as_str) == Some("--init-config") {
+        std::process::exit(init_config(&args[2..]));
     }
 
     // `jff check-config [FILE]` looks at a config file and says what's wrong with it. It doesn't
@@ -366,6 +374,72 @@ pub fn run() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+/// `jff --init-config [--force]`: write the starter config to the place jff loads its config
+/// from. The installer runs it. An existing file is left alone: the user's config is never
+/// replaced by accident, and `--force` keeps the old one as `config.kdl.bak`.
+fn init_config(args: &[String]) -> i32 {
+    use std::io::Write;
+
+    let force = match args {
+        [] => false,
+        [flag] if flag == "--force" => true,
+        _ => {
+            eprintln!("usage: jff --init-config [--force]");
+            return 2;
+        }
+    };
+    let Some(path) = Config::path() else {
+        eprintln!("no config path: JFF_CONFIG, XDG_CONFIG_HOME and HOME are all unset");
+        return 2;
+    };
+    if path.exists() && !force {
+        println!(
+            "{}: already there, left alone (`jff --init-config --force` replaces it)",
+            path.display()
+        );
+        return 0;
+    }
+    // jff-settings and jfshell are installed next to this executable.
+    let Some(bindir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(PathBuf::from))
+    else {
+        eprintln!("cannot tell which directory the jff executable is in");
+        return 1;
+    };
+    if let Some(dir) = path.parent() {
+        if let Err(err) = std::fs::create_dir_all(dir) {
+            eprintln!("{}: error: {err}", dir.display());
+            return 1;
+        }
+    }
+    if path.exists() {
+        let backup = path.with_extension("kdl.bak");
+        if let Err(err) = std::fs::rename(&path, &backup) {
+            eprintln!("{}: error: {err}", backup.display());
+            return 1;
+        }
+        println!("{}: the old file is kept here", backup.display());
+    }
+    let text = crate::config::starter_config(&bindir.to_string_lossy());
+    // `create_new`: never write over a file that appeared in the meantime.
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .and_then(|mut file| file.write_all(text.as_bytes()));
+    match written {
+        Ok(()) => {
+            println!("{}: written, edit it and save to reload", path.display());
+            0
+        }
+        Err(err) => {
+            eprintln!("{}: error: {err}", path.display());
+            1
+        }
+    }
 }
 
 /// Runs `jff check-config`. Reads FILE (or the config jff would normally load) and says if it

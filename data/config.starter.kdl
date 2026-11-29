@@ -1,0 +1,215 @@
+// jff starter configuration, written by `jff --init-config` (the installer runs it).
+//
+// A short, ready-to-use setup. `config.example` in the jff repository documents every option;
+// anything you leave out here uses the built-in default. jff reloads this file when you save it
+// (or on Alt+Shift+R). Check it with `jff check-config`.
+//
+// The paths of jff-settings and jfshell below were filled in with the directory jff is installed
+// in, which is where the installer puts them too, so they work without being on your PATH.
+
+maximize-new-windows #true
+no-client-decorations #true
+tiling-containers #true
+remember-container-layouts #true
+// Freezing a window (the Pause key) minimizes it first, unminimizing it thaws it.
+minimize-on-freeze #true
+drag-modifier "Super"
+gaps 30
+radius 10
+popup-radius 22
+
+// Off by default, turn on what you need:
+// restore-apps #true          // start again the apps that were open when the last session ended
+// warp-mouse-to-focus #true   // the pointer follows the keyboard focus
+// focus-follows-mouse #true
+// global-hotkeys #true        // clients may bind their own hotkeys (OBS, ...)
+// allow-tearing #true         // games: fullscreen windows may tear (less input lag)
+// force-tearing #true
+// wine-single-output #true    // Wine games see only one monitor
+
+// A GPU other than the primary one draws everything: render-device "/dev/dri/card1"
+
+screenshot {
+    include-cursor #false
+    copy-to-clipboard #true
+}
+
+workspaces {
+    count 5
+    per-output
+}
+
+workspace-wall {
+    height 150
+    thumbnails #true
+}
+
+window-animations {
+    open zoom
+    open-ms 250
+    close-ms 80
+}
+
+osd {
+    timeout-ms 5000
+}
+
+hot-corner {
+    size 20
+    dwell-ms 10
+    touch-size 48
+}
+
+switcher {
+    thumbnail-height 640   // px, 32 to 4096
+    slide-ms 150           // 0 to 2000, 0 = jump instead of slide
+}
+
+border {
+    width 0
+    color "#54493bff"
+    focus-color "#f2eedeff"
+    focus-color-2 "#865e3cff"
+    fade-ms 500
+    period-ms 6000
+    animate none
+    look plain
+}
+
+blur {
+    only-window "kitty"
+    only-window "Alacritty"
+    // jfshell's panels
+    only-layer "JFShell-Bottom"
+    only-layer "JFShell-Top"
+    only-layer "JFShell-Clipboard"
+    only-layer "JFShell-Notes"
+    passes 5            // 1-31, each pass doubles the radius
+    offset 5.0          // sample stretch, bigger = blurrier (and blockier)
+    // all-windows      // also blur windows that sent no blur region
+    // all-layers       // also blur panels/launchers on top/overlay layers
+    // behind-windows   // also blur windows behind (default: wallpaper only)
+}
+
+overview {
+    backdrop-color "#22222299"
+    border 0
+    search-background-color "#22222299"
+    search-font-color "#f2f2f7"
+    border-color "#ebedf9"
+    selection-color "#00000099"
+    selection-width 2
+    animation-ms 250
+    blur
+    container-border-width 1
+    container-border-color "#00000050"
+    container-radius 5
+    container-background-color "#22222299"
+    container-font-color "#fff"
+}
+
+// A window that is still open 5 seconds after it was asked to close is killed.
+close-kill {
+    enable
+    seconds 5
+}
+
+color-representation { yuv }
+
+cursor {
+    hide-when-typing #false
+    hide-after-ms 5000
+}
+
+keyboard {
+    // xkb {
+    //     layout "br"
+    //     variant "abnt2"
+    //     options "grp:alt_shift_toggle,caps:escape"
+    // }
+    repeat-delay 300
+    repeat-rate 40
+}
+
+// Monitors are set up automatically. To choose a mode, position or color profile:
+// outputs {
+//     output "DP-1" {
+//         position 0 0
+//         mode "1920x1080@165"
+//         adaptive-sync "fullscreen"
+//     }
+// }
+
+// The shell. Other things to start: autostart "awww-daemon"
+autostart "@BINDIR@/jfshell"
+
+binds {
+    Alt+Return         { terminal; }
+    Ctrl+Alt+s         { spawn "@BINDIR@/jff-settings"; }
+    Alt+Tab            { switch-window; }
+    Alt+Shift+Tab      { switch-window-back; }
+    Alt+O              { overview; }
+    MouseBack          { overview; }
+    Alt+Q              { close; }
+    Alt+M              { maximize; }
+    Alt+Up             { maximize; }
+    Alt+F              { fullscreen; }
+    Super+F            { fullscreen; }
+    Alt+Shift+R        { reload-config; }
+    Ctrl+Alt+BackSpace { quit; }
+    Super+Escape       { toggle-shortcuts-inhibit; }
+
+    Print              { screenshot-area; }
+    Ctrl+Print         { screenshot-fullscreen; }
+    Alt+Print          { screenshot-window; }
+
+    Alt+1 { workspace 1; }
+    Alt+2 { workspace 2; }
+    Alt+3 { workspace 3; }
+    Alt+4 { workspace 4; }
+    Alt+5 { workspace 5; }
+    Alt+6 { workspace 6; }
+    Alt+7 { workspace 7; }
+    Alt+8 { workspace 8; }
+    Alt+9 { workspace 9; }
+
+    Super+Shift+1 { move-to-workspace 1; }
+    Super+Shift+2 { move-to-workspace 2; }
+    Super+Shift+3 { move-to-workspace 3; }
+    Super+Shift+4 { move-to-workspace 4; }
+    Super+Shift+5 { move-to-workspace 5; }
+    Super+Shift+6 { move-to-workspace 6; }
+    Super+Shift+7 { move-to-workspace 7; }
+    Super+Shift+8 { move-to-workspace 8; }
+    Super+Shift+9 { move-to-workspace 9; }
+
+    Ctrl+Alt+Right { workspace-next; }
+    Ctrl+Alt+Left  { workspace-prev; }
+
+    // monitors
+    Super+Right       { focus-monitor "right"; }
+    Super+Left        { focus-monitor "left"; }
+    Super+Shift+Right { move-to-monitor "right"; }
+    Super+Shift+Left  { move-to-monitor "left"; }
+    Super+Ctrl+Right  { move-workspace-to-monitor "right"; }
+    Super+Ctrl+Left   { move-workspace-to-monitor "left"; }
+
+    // tiling containers
+    Alt+J { container-next; }
+    Alt+K { container-prev; }
+
+    // minimize, scratchpad
+    Super+M           { minimize; }
+    Super+Shift+M     { unminimize; }
+    Super+Minus       { scratchpad; }
+    Super+Shift+Minus { move-to-scratchpad; }
+
+    // magnifier
+    Super+Ctrl+equal { zoom-in; }
+    Super+Ctrl+minus { zoom-out; }
+    Super+Ctrl+0     { zoom-reset; }
+
+    Super+U       { focus-urgent; }
+    Super+Shift+S { toggle-stats; }
+    Pause         { toggle-freeze; }
+}
