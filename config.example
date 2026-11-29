@@ -16,7 +16,7 @@
 // top-level nodes, which are otherwise silently ignored. An unknown key INSIDE a known block
 // is an error.
 //
-// Flags (`maximize-new-windows`, `maximize-fill`, `focus-follows-mouse`, `warp-mouse-to-focus`, `no-client-decorations`, `numlock`, `include-cursor`,
+// Flags (`maximize-new-windows`, `maximize-fill`, `focus-follows-mouse`, `warp-mouse-to-focus`, `minimize-on-freeze`, `no-client-decorations`, `numlock`, `include-cursor`,
 // `copy-to-clipboard`, `enable` in `log`, `hdr`, ...) accept a bare name (`numlock`),
 // `#true` / `#false`, `"true"` / `"false"`, `"yes"` / `"no"` or `"on"` / `"off"`.
 // Colors are written as "#rgb", "#rgba", "#rrggbb" or "#rrggbbaa".
@@ -90,6 +90,13 @@ focus-follows-mouse #true
 // Use it together with `focus-follows-mouse`: that one moves the keyboard to the pointer, this one
 // moves the pointer to the keyboard, so the two never disagree after Alt+Tab.
 warp-mouse-to-focus #true
+
+// `toggle-freeze` minimizes a window before it freezes it (off by default). A frozen window cannot
+// redraw or answer, so it is better out of sight than sitting on the desktop looking alive, and
+// the keyboard moves on to another window first: nothing is sent to an app once it is frozen.
+// Unminimizing a frozen window (taskbar, `unminimize`, `focus`) or maximizing it thaws it first,
+// then does what was asked. `toggle-freeze` on its own thaws without showing the window.
+// minimize-on-freeze #true
 
 // The GPU that draws everything (read at startup). By default it is the primary one, the GPU
 // the machine booted on. Every other GPU is opened too and lights the monitors wired to it, with
@@ -781,6 +788,8 @@ window-rule { match app-id="kitty"; opacity 0.9; }
 //                                 which is weaker (anyone of the same user can resume it), and the toast says so.
 //                                 Needs Linux 6.5+ for Wayland apps. Never freezes jff, init or xwayland-satellite.
 //                                 Thawed when jff quits, and by the next jff if this one crashed. `jff msg toggle-freeze [ID]`
+//                                 A window's `frozen` field (and the `frozen` event of `jff msg watch`) tells which are frozen,
+//                                 see also `minimize-on-freeze`.
 //   forward-key "APP-ID"          hand the key to that app's window without focusing it, for its own global hotkeys
 //   focus-urgent                  focus the window that asked for attention last (urgent), on its workspace, again for the one before
 //   Needing `tiling-containers`:

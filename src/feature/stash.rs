@@ -82,7 +82,8 @@ impl JffState {
     }
 
     /// Bring a minimized `window` back, on the workspace it came from, and give it the
-    /// keyboard. Does nothing for one that is not hidden.
+    /// keyboard. Does nothing for one that is not hidden. A frozen window is thawed first, by
+    /// [`JffState::show_workspace_of`].
     pub fn unminimize_window(&mut self, window: &Window) {
         let minimized = self
             .desk

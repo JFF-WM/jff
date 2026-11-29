@@ -490,3 +490,18 @@ fn tiling_containers_are_on_by_default_and_can_be_turned_off() {
         .unwrap()
         .tiling_containers());
 }
+
+#[test]
+fn minimize_on_freeze_is_off_by_default_and_a_flag() {
+    assert!(!Config::parse("").unwrap().minimize_on_freeze());
+    assert!(Config::parse("minimize-on-freeze")
+        .unwrap()
+        .minimize_on_freeze());
+    assert!(Config::parse("minimize-on-freeze #true")
+        .unwrap()
+        .minimize_on_freeze());
+    assert!(!Config::parse("minimize-on-freeze #false")
+        .unwrap()
+        .minimize_on_freeze());
+    assert!(jff_wm::config::TOP_LEVEL_NODES.contains(&"minimize-on-freeze"));
+}

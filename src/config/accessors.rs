@@ -350,6 +350,12 @@ impl Config {
         self.warp_mouse_to_focus
     }
 
+    /// Whether `toggle-freeze` minimizes a window before freezing it (`minimize-on-freeze`, off
+    /// by default).
+    pub fn minimize_on_freeze(&self) -> bool {
+        self.minimize_on_freeze
+    }
+
     /// Whether the window under the pointer gets the keyboard (`focus-follows-mouse`, off by
     /// default).
     pub fn focus_follows_mouse(&self) -> bool {

@@ -115,6 +115,9 @@ pub struct WindowInfo {
     pub scratchpad: bool,
     /// The window is out of sight on purpose: minimized, or away in the scratchpad.
     pub hidden: bool,
+    /// The app behind the window is frozen (`toggle-freeze`): it runs no code, so the window
+    /// does not redraw or answer, and gets no pointer input. Every window of a frozen app is.
+    pub frozen: bool,
     pub output: Option<String>,
     /// The workspace the window lives on, counting from 1.
     pub workspace: usize,
@@ -222,7 +225,7 @@ impl WindowInfo {
     fn members(&self) -> String {
         format!(
             "\"id\":{},\"app_id\":{},\"title\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{},\
-             \"maximized\":{},\"minimized\":{},\"fullscreen\":{},\"focused\":{},\"urgent\":{},\"always_on_top\":{},\"sticky\":{},\"scratchpad\":{},\"hidden\":{},\"output\":{},\"workspace\":{},\"pid\":{},\"container\":{},\"tag\":{},\"icon\":{}",
+             \"maximized\":{},\"minimized\":{},\"fullscreen\":{},\"focused\":{},\"urgent\":{},\"always_on_top\":{},\"sticky\":{},\"scratchpad\":{},\"hidden\":{},\"frozen\":{},\"output\":{},\"workspace\":{},\"pid\":{},\"container\":{},\"tag\":{},\"icon\":{}",
             self.id,
             json_opt(self.app_id.as_deref()),
             json_opt(self.title.as_deref()),
@@ -239,6 +242,7 @@ impl WindowInfo {
             self.sticky,
             self.scratchpad,
             self.hidden,
+            self.frozen,
             json_opt(self.output.as_deref()),
             self.workspace,
             self.pid.map_or_else(|| "null".to_string(), |pid| pid.to_string()),
@@ -877,6 +881,11 @@ pub enum Event {
         id: u64,
         on: bool,
     },
+    /// The app behind the window was frozen (`on`) with `toggle-freeze`, or runs again.
+    Frozen {
+        id: u64,
+        on: bool,
+    },
     WindowWorkspace {
         id: u64,
         workspace: usize,
@@ -950,6 +959,7 @@ impl Event {
             | Event::Sticky { .. }
             | Event::Scratchpad { .. }
             | Event::Hidden { .. }
+            | Event::Frozen { .. }
             | Event::WindowWorkspace { .. }
             | Event::WindowContainer { .. } => Group::Windows,
             Event::Focus { .. } => Group::Focus,
@@ -1032,6 +1042,9 @@ impl Event {
             Event::Hidden { id, on } => {
                 format!("{{\"event\":\"hidden\",\"id\":{id},\"on\":{on}}}")
             }
+            Event::Frozen { id, on } => {
+                format!("{{\"event\":\"frozen\",\"id\":{id},\"on\":{on}}}")
+            }
             Event::WindowWorkspace { id, workspace } => {
                 format!("{{\"event\":\"window-workspace\",\"id\":{id},\"workspace\":{workspace}}}")
             }
@@ -1087,7 +1100,7 @@ impl Event {
 /// The events that turn `old` into `new`, in the order a client should see them. Monitors are
 /// added or changed first, then panels open, then windows open (ascending id), then menus open,
 /// then changes on windows already there (ascending id, and per window: title, app id,
-/// drag start, geometry, maximized, minimized, fullscreen, urgent, always on top, sticky, scratchpad, hidden, workspace, container, drag end), then the shown workspace, then focus, then
+/// drag start, geometry, maximized, minimized, fullscreen, urgent, always on top, sticky, scratchpad, hidden, frozen, workspace, container, drag end), then the shown workspace, then focus, then
 /// menus close, windows close (ascending id, after the focus event that moved away from them),
 /// panels close, then monitors removed, overview, screenshot, lock, keyboard layout. A menu always opens after
 /// and closes before what it belongs to.
@@ -1249,6 +1262,12 @@ pub fn diff(old: &Snapshot, new: &Snapshot) -> Vec<Event> {
             events.push(Event::Hidden {
                 id,
                 on: after.hidden,
+            });
+        }
+        if before.frozen != after.frozen {
+            events.push(Event::Frozen {
+                id,
+                on: after.frozen,
             });
         }
         if before.workspace != after.workspace {

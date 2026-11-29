@@ -13,7 +13,8 @@
 //! close [ID]                 ask a window to close
 //! toggle-freeze [ID]         freeze the process behind a window, or thaw it, reply
 //!                            `{"ok":true,"frozen":true,"method":"cgroup"}` (`cgroup` or
-//!                            `sigstop`). An X11 window can only be frozen while it has the keyboard
+//!                            `sigstop`). An X11 window can only be frozen while it has the keyboard.
+//!                            A window has `frozen` true while it is, see `minimize-on-freeze`
 //! maximize [ID]              maximize a window
 //! unmaximize [ID]            put it back
 //! toggle-maximize [ID]       maximize, or put back when it already is
@@ -129,6 +130,15 @@
 //! container) are error replies. Sending a window to another workspace takes it out of the
 //! scratchpad.
 //!
+//! `frozen` is true while the app behind a window is frozen (`toggle-freeze`): it runs no code, so
+//! the window does not redraw or answer and gets no pointer input, and every window of the app
+//! is frozen, not only the one `toggle-freeze` was used on. The `frozen` event tells when it
+//! changes, and `frozen` is in the same places as the rest of a window. With `minimize-on-freeze`
+//! in the config `toggle-freeze` minimizes the window first, so a frozen window is `frozen &&
+//! minimized`. `unminimize`, `focus`, a taskbar click or an activation request on a frozen
+//! window thaw it first, so does `maximize`, and `toggle-freeze` alone thaws it and leaves it
+//! minimized.
+//!
 //! `icon` of a window is what the app set with xdg-toplevel-icon, `{"name":"org.example.App",
 //! "path":"/usr/share/icons/.../app.png"}`, null when it set none. `name` is the theme name it gave
 //! (null for pictures only) and `path` a file a bar can load: the theme's own file when the name can
@@ -228,6 +238,7 @@
 //! window-container   id, container (see `container` above)     windows
 //! scratchpad       id, on                                    windows
 //! hidden           id, on                                    windows
+//! frozen           id, on                                    windows
 //! focus            id, previous (window ids, or null)          focus
 //! workspace        workspace, count                          workspaces
 //! output-added     name, x, y, width, height, workspace, scanout, adaptive_sync, color, hdr   outputs
@@ -1736,6 +1747,7 @@ impl JffState {
             sticky: self.desk.is_sticky(|w| w == window),
             scratchpad: self.desk.is_scratch(|w| w == window),
             hidden: self.desk.is_hidden(|w| w == window),
+            frozen: self.is_window_frozen(window),
             output,
             workspace,
             pid: self.window_pid(window),

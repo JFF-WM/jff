@@ -19,6 +19,8 @@
 //!
 //! `warp-mouse-to-focus` moves the pointer to the center of a window when it gets the keyboard by something other than the pointer (a binding, the switcher, a new window, a closed one, a taskbar, a workspace switch), also when the pointer is over it already, unless the focus came from a click, a game has locked the pointer, or a window is being dragged. Off by default.
 //!
+//! `minimize-on-freeze` makes `toggle-freeze` minimize a window before it freezes it, so a frozen app is out of sight and not a window that looks alive and does not answer. The keyboard moves on to another window first, so the app is not sent anything while it is frozen. Unminimizing a frozen window (a taskbar, `unminimize`, `focus`, an activation request) thaws it first, and so does maximizing it. Off by default.
+//!
 //! `input { … }` sets up pointer devices: `touchpad { … }` and `mouse { … }` for every device of that kind, and `device "NAME" { … }` for the one with that libinput name (jff logs the name of every device it sees, at info level), which wins over the two. Inside: `tap`, `tap-button-map "left-right-middle"|"left-middle-right"`, `drag`, `natural-scroll`, `accel-speed N` (-1 to 1), `accel-profile "flat"|"adaptive"`, `scroll-method "none"|"two-finger"|"edge"|"on-button-down"`, `scroll-button "middle"|CODE`, `disable-while-typing`, `click-method "button-areas"|"clickfinger"`, `middle-emulation`, `left-handed`, `off` and `disable-on-external-mouse`. A setting that is not there stays at the device's own default, except `tap` on a touchpad, which is on. Applied when a device is plugged in and on reload, only on the TTY backend. A setting a device doesn't support is skipped. `touchscreen { map-to-output "DP-1" }` makes every touchscreen cover that monitor (`jff msg outputs` lists the names), `touchscreen "NAME" { map-to-output "DP-1" }` only the touchscreen with that libinput name (jff logs touchscreens at info level too), which wins. Without a mapping, or when the monitor is not connected, a touchscreen covers the built-in panel, else the first monitor. Three fingers on a touchscreen are jff's own, like on a touchpad: sideways switches workspace, up opens the overview and down closes it, and the client under the fingers gets a `wl_touch` cancel. A client that never bound `wl_touch` gets a touch with one finger as pointer events (move, left button).
 //!
 //! `cursor { … }` sets the pointer image: `theme "NAME"` (an XCursor theme, else `$XCURSOR_THEME`, else `default`), `size N` (1 to 512, else `$XCURSOR_SIZE`, else 24), `hide-when-typing` (the cursor hides on a key press and comes back when the pointer moves, off by default) and `hide-after-ms N` (it hides after the pointer rests that long, 0 is off, off by default) and `hide-after-idle N` (like `hide-after-ms`, in seconds, but only while the focused window is fullscreen and nothing of jff's own, like the overview or a window drag, needs the cursor, 0 is off, off by default). The theme and size are exported to the apps jff starts, and apply to a running session on reload.
@@ -65,7 +67,7 @@
 //! - `split` (in `output`) takes a quoted string (`"auto"` / `"horizontal"` / `"vertical"`): how a
 //!   window that joins a tiling container on that monitor is split off, `"vertical"` for a portrait
 //!   monitor (one above the other). `"auto"`, the default, cuts the leaf along its longer side.
-//! - `maximize-new-windows`, `maximize-fill`, `focus-new-windows`, `warp-mouse-to-focus`, `focus-follows-mouse`, `no-client-decorations`, `numlock`, `include-cursor`,
+//! - `maximize-new-windows`, `maximize-fill`, `focus-new-windows`, `warp-mouse-to-focus`, `minimize-on-freeze`, `focus-follows-mouse`, `no-client-decorations`, `numlock`, `include-cursor`,
 //!   `copy-to-clipboard` and `enable` (in `log`) accept a bare name (`numlock`), `true` / `false`, `"true"` /
 //!   `"false"`, `"yes"` / `"no"`, or `"on"` / `"off"`.
 //! - `clipboard { … }` (`off`, `history N`: how many copies are kept, 1 to 500, 1 by default,
@@ -197,6 +199,7 @@ pub const TOP_LEVEL_NODES: &[&str] = &[
     "maximize-fill",
     "focus-new-windows",
     "warp-mouse-to-focus",
+    "minimize-on-freeze",
     "focus-follows-mouse",
     "edge-warp",
     "allow-tearing",
@@ -1712,6 +1715,8 @@ pub struct Config {
     focus_new_windows: bool,
     /// `warp-mouse-to-focus`: the pointer follows the keyboard focus. Off by default.
     warp_mouse_to_focus: bool,
+    /// `minimize-on-freeze`: `toggle-freeze` minimizes a window before it freezes it. Off by default.
+    minimize_on_freeze: bool,
     /// `focus-follows-mouse`: the window under the pointer gets the keyboard. Off by default.
     focus_follows_mouse: bool,
     /// `edge-warp`: a pointer pushed against a monitor edge that has no monitor in front of it
@@ -1878,6 +1883,7 @@ impl Default for Config {
                 maximize_fill: true,
                 focus_new_windows: true,
                 warp_mouse_to_focus: false,
+                minimize_on_freeze: false,
                 focus_follows_mouse: false,
                 edge_warp: false,
                 allow_tearing: false,
@@ -2160,6 +2166,7 @@ impl Config {
         let maximize_fill = parse_flag(&doc, "maximize-fill", true)?;
         let focus_new_windows = parse_flag(&doc, "focus-new-windows", true)?;
         let warp_mouse_to_focus = parse_flag(&doc, "warp-mouse-to-focus", false)?;
+        let minimize_on_freeze = parse_flag(&doc, "minimize-on-freeze", false)?;
         let focus_follows_mouse = parse_flag(&doc, "focus-follows-mouse", false)?;
         let edge_warp = parse_flag(&doc, "edge-warp", false)?;
         let allow_tearing = parse_flag(&doc, "allow-tearing", false)?;
@@ -2376,6 +2383,7 @@ impl Config {
             maximize_fill,
             focus_new_windows,
             warp_mouse_to_focus,
+            minimize_on_freeze,
             focus_follows_mouse,
             edge_warp,
             allow_tearing,

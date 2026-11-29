@@ -24,6 +24,7 @@ fn window(id: u64) -> WindowInfo {
         sticky: false,
         scratchpad: false,
         hidden: false,
+        frozen: false,
         output: Some("DP-1".to_string()),
         workspace: 1,
         pid: Some(4242),
@@ -863,7 +864,7 @@ fn a_window_is_written_like_the_documented_example() {
         v.to_json(),
         "{\"id\":1,\"app_id\":\"foot\",\"title\":\"~\",\"x\":40,\"y\":40,\"width\":800,\
              \"height\":600,\"maximized\":false,\"minimized\":false,\"fullscreen\":false,\"focused\":true,\"urgent\":false,\"always_on_top\":false,\"sticky\":false,\
-             \"scratchpad\":false,\"hidden\":false,\"output\":\"DP-1\",\"workspace\":1,\"pid\":4242,\"container\":null,\"tag\":null,\"icon\":null}"
+             \"scratchpad\":false,\"hidden\":false,\"frozen\":false,\"output\":\"DP-1\",\"workspace\":1,\"pid\":4242,\"container\":null,\"tag\":null,\"icon\":null}"
     );
     v.app_id = None;
     v.title = None;
@@ -984,7 +985,7 @@ fn events_are_written_as_one_json_line_each() {
             Event::WindowOpened(window(5)),
             "{\"event\":\"window-opened\",\"id\":5,\"app_id\":\"foot\",\"title\":\"~\",\
                  \"x\":40,\"y\":40,\"width\":800,\"height\":600,\"maximized\":false,\
-                 \"minimized\":false,\"fullscreen\":false,\"focused\":false,\"urgent\":false,\"always_on_top\":false,\"sticky\":false,\"scratchpad\":false,\"hidden\":false,\"output\":\"DP-1\",\"workspace\":1,\"pid\":4242,\
+                 \"minimized\":false,\"fullscreen\":false,\"focused\":false,\"urgent\":false,\"always_on_top\":false,\"sticky\":false,\"scratchpad\":false,\"hidden\":false,\"frozen\":false,\"output\":\"DP-1\",\"workspace\":1,\"pid\":4242,\
                  \"container\":null,\"tag\":null,\"icon\":null}",
         ),
         (
@@ -1695,4 +1696,33 @@ fn minimizing_is_hidden_without_the_scratchpad() {
     new.windows[0].minimized = true;
     new.windows[0].hidden = true;
     assert_eq!(names(&diff(&old, &new)), ["minimized", "hidden"]);
+}
+
+#[test]
+fn freezing_is_a_member_and_an_event() {
+    let old = snapshot(vec![window(3)]);
+    let mut new = old.clone();
+    new.windows[0].frozen = true;
+    let events = diff(&old, &new);
+    assert_eq!(events, vec![Event::Frozen { id: 3, on: true }]);
+    assert_eq!(
+        events[0].to_json(),
+        "{\"event\":\"frozen\",\"id\":3,\"on\":true}"
+    );
+    assert!(new.windows[0].to_json().contains("\"frozen\":true"));
+
+    // Thawed again.
+    assert_eq!(diff(&new, &old), vec![Event::Frozen { id: 3, on: false }]);
+}
+
+#[test]
+fn minimize_on_freeze_is_a_minimized_event_then_a_frozen_one() {
+    // `minimize-on-freeze`: the window goes out of sight first, then the app is frozen, and a
+    // client that watches both sees them in that order.
+    let old = snapshot(vec![window(3)]);
+    let mut new = old.clone();
+    new.windows[0].minimized = true;
+    new.windows[0].hidden = true;
+    new.windows[0].frozen = true;
+    assert_eq!(names(&diff(&old, &new)), ["minimized", "hidden", "frozen"]);
 }

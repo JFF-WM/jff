@@ -573,7 +573,18 @@ impl JffState {
         self.center_dialog(root, parent.as_ref(), size, None);
     }
 
+    /// Maximize a window, or float it again. A frozen window is thawed first: its app has to
+    /// run to take the new size and draw itself, and what is sent to it while it is frozen
+    /// waits until it runs, then all arrives at once (see `JffState::is_frozen`).
     pub fn set_maximized(&mut self, surface: &ToplevelSurface, on: bool) {
+        let wl_surface = surface.wl_surface();
+        let window = self
+            .desk
+            .find_by(|w| is_window_for(w, wl_surface))
+            .map(|entry| entry.window.clone());
+        if let Some(window) = window {
+            self.thaw_window(&window);
+        }
         self.set_filled(surface, xdg_toplevel::State::Maximized, on);
     }
 

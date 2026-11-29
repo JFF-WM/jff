@@ -524,12 +524,7 @@ impl JffState {
 
         // Frozen already (another window of the same process counts): thaw.
         if let Some(at) = self.freezer.frozen.iter().position(|f| f.pid == pid) {
-            let entry = self.freezer.frozen.remove(at);
-            let method = entry.how.label();
-            let settled = entry.how.thaw();
-            self.freezer.save();
-            // Thawed: it may have the pointer again (see `is_frozen`).
-            self.refresh_pointer_focus();
+            let (method, settled) = self.thaw_at(at);
             return Ok(Outcome {
                 frozen: false,
                 method,
@@ -542,30 +537,29 @@ impl JffState {
             });
         }
 
-        let protected = |pid: u32| self.close_watch.is_protected(pid);
-        let (how, detail) = match cgroup_plan(pid, &target) {
-            Ok(dir) => {
-                let settled = set_frozen(&dir, true)?;
-                let target = target.try_clone().map_err(|e| e.to_string())?;
-                let detail = if settled {
-                    "The whole app is frozen (cgroup).".to_owned()
-                } else {
-                    "Freezing: a task is in uninterruptible sleep, it stops when that ends."
-                        .to_owned()
-                };
-                (How::Cgroup { dir, target }, detail)
+        // `minimize-on-freeze`: out of sight first, then frozen. Minimizing moves the keyboard
+        // to another window and tells the app, and a frozen app must be sent nothing (see
+        // `is_frozen`). The target was found above, while the window still had the keyboard,
+        // because for an X11 window that is how the process is told.
+        let was_hidden = self.desk.is_hidden(|w| w == window);
+        if self.config.minimize_on_freeze() && !was_hidden {
+            self.minimize_window(window);
+        }
+        let minimized = !was_hidden && self.desk.is_hidden(|w| w == window);
+
+        let (how, mut detail) = match self.start_freeze(pid, &target) {
+            Ok(started) => started,
+            Err(why) => {
+                // Not frozen after all, so it must not stay minimized because of it.
+                if minimized {
+                    self.unminimize_window(window);
+                }
+                return Err(why);
             }
-            Err(why) if ALLOW_SIGSTOP_FALLBACK => {
-                let pids = stop_tree(pid, &target, &protected)
-                    .map_err(|err| format!("{why}; SIGSTOP did not work either: {err}"))?;
-                let detail = format!(
-                    "SIGSTOP on {} process(es), weaker than a cgroup freeze: {why}.",
-                    pids.len()
-                );
-                (How::Stop { pids }, detail)
-            }
-            Err(why) => return Err(format!("it cannot be frozen with a cgroup: {why}")),
         };
+        if minimized {
+            detail.push_str(" The window is minimized, unminimizing it thaws it.");
+        }
         let method = how.label();
         let client = if self.surface_client_is_bridge(&surface) {
             None
@@ -712,11 +706,16 @@ impl JffState {
     /// True for any surface of the frozen app (popups and subsurfaces included) and for any
     /// other window of the same process, not only the one `toggle-freeze` was used on.
     pub fn is_frozen(&self, surface: &WlSurface) -> bool {
+        self.frozen_index(surface).is_some()
+    }
+
+    /// Where in the list of frozen apps the one behind `surface` is (see `is_frozen`).
+    fn frozen_index(&self, surface: &WlSurface) -> Option<usize> {
         if self.freezer.frozen.is_empty() {
-            return false;
+            return None;
         }
         let client = surface.client().map(|client| client.id());
-        self.freezer.frozen.iter().any(|entry| {
+        self.freezer.frozen.iter().position(|entry| {
             entry.surface == *surface
                 || entry
                     .client
@@ -730,6 +729,66 @@ impl JffState {
         window
             .toplevel()
             .is_some_and(|toplevel| self.is_frozen(toplevel.wl_surface()))
+    }
+
+    /// Let the app behind `window` run again when it is frozen, whichever way it was frozen.
+    /// Does nothing for a window that is not. This is for the things that show or change a
+    /// window (unminimize, maximize): a frozen app can neither draw nor answer them, so it has
+    /// to run first. Returns whether it thawed something.
+    pub fn thaw_window(&mut self, window: &Window) -> bool {
+        let Some(surface) = window.toplevel().map(|t| t.wl_surface().clone()) else {
+            return false;
+        };
+        let Some(at) = self.frozen_index(&surface) else {
+            return false;
+        };
+        let (method, settled) = self.thaw_at(at);
+        tracing::info!(
+            "freeze: thawed {} ({method}, settled: {settled})",
+            window_name(&surface)
+        );
+        true
+    }
+
+    /// Let the frozen app at `at` run again. Gives the method and whether the kernel confirmed
+    /// that it runs.
+    fn thaw_at(&mut self, at: usize) -> (&'static str, bool) {
+        let entry = self.freezer.frozen.remove(at);
+        let method = entry.how.label();
+        let settled = entry.how.thaw();
+        self.freezer.save();
+        // Thawed: it may have the pointer again (see `is_frozen`).
+        self.refresh_pointer_focus();
+        (method, settled)
+    }
+
+    /// Freeze the process `pid` (`target` is its pidfd): with its cgroup when it has one of its
+    /// own, else `SIGSTOP` for its process tree. Gives how it was done and a line for the toast.
+    fn start_freeze(&self, pid: u32, target: &OwnedFd) -> Result<(How, String), String> {
+        let protected = |pid: u32| self.close_watch.is_protected(pid);
+        match cgroup_plan(pid, target) {
+            Ok(dir) => {
+                let settled = set_frozen(&dir, true)?;
+                let target = target.try_clone().map_err(|e| e.to_string())?;
+                let detail = if settled {
+                    "The whole app is frozen (cgroup).".to_owned()
+                } else {
+                    "Freezing: a task is in uninterruptible sleep, it stops when that ends."
+                        .to_owned()
+                };
+                Ok((How::Cgroup { dir, target }, detail))
+            }
+            Err(why) if ALLOW_SIGSTOP_FALLBACK => {
+                let pids = stop_tree(pid, target, &protected)
+                    .map_err(|err| format!("{why}; SIGSTOP did not work either: {err}"))?;
+                let detail = format!(
+                    "SIGSTOP on {} process(es), weaker than a cgroup freeze: {why}.",
+                    pids.len()
+                );
+                Ok((How::Stop { pids }, detail))
+            }
+            Err(why) => Err(format!("it cannot be frozen with a cgroup: {why}")),
+        }
     }
 
     /// Whether `surface` belongs to the connection of jff's X11 bridge (xwayland-satellite),

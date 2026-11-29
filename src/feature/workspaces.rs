@@ -138,8 +138,14 @@ impl JffState {
 
     /// Show the workspace `window` lives on (it may be hidden right now), on its monitor. A
     /// window that was minimized or put in the scratchpad comes back where it was, so a taskbar
-    /// click or an activation request brings it up.
+    /// click or an activation request brings it up. When it comes back from out of sight and
+    /// its app is frozen (`minimize-on-freeze`, or a minimize after `toggle-freeze`), the app is
+    /// thawed first: it could neither draw the window nor take the keyboard, and would be sent
+    /// both at once when it ran again (see `JffState::is_frozen`).
     pub fn show_workspace_of(&mut self, window: &Window) {
+        if self.desk.is_hidden(|w| w == window) {
+            self.thaw_window(window);
+        }
         self.desk.unhide_where(|w| w == window);
         if let Some((output, workspace)) = self.desk.home_of(|w| w == window) {
             self.switch_workspace_on(&output, workspace);
