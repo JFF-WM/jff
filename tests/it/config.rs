@@ -507,6 +507,18 @@ fn minimize_on_freeze_is_off_by_default_and_a_flag() {
 }
 
 #[test]
+fn freeze_sigstop_fallback_is_on_by_default_and_a_flag() {
+    assert!(Config::parse("").unwrap().freeze_sigstop_fallback());
+    assert!(Config::parse("freeze-sigstop-fallback")
+        .unwrap()
+        .freeze_sigstop_fallback());
+    assert!(!Config::parse("freeze-sigstop-fallback #false")
+        .unwrap()
+        .freeze_sigstop_fallback());
+    assert!(jff_wm::config::TOP_LEVEL_NODES.contains(&"freeze-sigstop-fallback"));
+}
+
+#[test]
 fn the_starter_config_is_clean_and_names_the_companions_by_path() {
     let text = jff_wm::config::starter_config("/usr/bin");
     assert!(!text.contains("@BINDIR@"), "a placeholder was left in");

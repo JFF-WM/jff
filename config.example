@@ -98,6 +98,13 @@ warp-mouse-to-focus #true
 // then does what was asked. `toggle-freeze` on its own thaws without showing the window.
 // minimize-on-freeze #true
 
+// `toggle-freeze` freezes an app with its cgroup when it can (the whole app stops and nothing
+// can resume it), and otherwise stops its process tree with `SIGSTOP` (on by default). That is
+// weaker: the app can see the signals, and processes outside its tree (a Wine server, a game
+// launcher) keep running. Apps that share a cgroup with other things, like games started by
+// Steam, always get the weaker one. `#false` makes `toggle-freeze` refuse for them instead.
+// freeze-sigstop-fallback #false
+
 // The GPU that draws everything (read at startup). By default it is the primary one, the GPU
 // the machine booted on. Every other GPU is opened too and lights the monitors wired to it, with
 // no setting needed: they are named and set up in `outputs` like any other monitor. A name

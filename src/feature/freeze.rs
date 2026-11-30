@@ -44,9 +44,6 @@ const POLL_STEP: Duration = Duration::from_millis(5);
 /// given up on.
 const MAX_ROUNDS: usize = 8;
 const MAX_MEMBERS: usize = 4096;
-/// Use `SIGSTOP` on the process tree when the cgroup freezer can't be used. `false` makes
-/// `toggle-freeze` refuse instead.
-const ALLOW_SIGSTOP_FALLBACK: bool = true;
 
 /// What `toggle-freeze` did.
 pub struct Outcome {
@@ -76,6 +73,8 @@ struct Frozen {
     /// other X11 window, so only the window itself counts as frozen.
     client: Option<ClientId>,
     how: How,
+    /// When it was frozen, for the log line at thaw.
+    since: Instant,
 }
 
 enum How {
@@ -571,6 +570,7 @@ impl JffState {
             surface,
             client,
             how,
+            since: Instant::now(),
         });
         self.freezer.save();
         // A frozen app must get no input, a click that reaches it crashes it on thaw (see
@@ -756,6 +756,10 @@ impl JffState {
         let entry = self.freezer.frozen.remove(at);
         let method = entry.how.label();
         let settled = entry.how.thaw();
+        tracing::info!(
+            "freeze: thawing after {:.1}s ({method}, settled: {settled})",
+            entry.since.elapsed().as_secs_f64()
+        );
         self.freezer.save();
         // Thawed: it may have the pointer again (see `is_frozen`).
         self.refresh_pointer_focus();
@@ -778,7 +782,7 @@ impl JffState {
                 };
                 Ok((How::Cgroup { dir, target }, detail))
             }
-            Err(why) if ALLOW_SIGSTOP_FALLBACK => {
+            Err(why) if self.config.freeze_sigstop_fallback() => {
                 let pids = stop_tree(pid, target, &protected)
                     .map_err(|err| format!("{why}; SIGSTOP did not work either: {err}"))?;
                 let detail = format!(
@@ -787,7 +791,9 @@ impl JffState {
                 );
                 Ok((How::Stop { pids }, detail))
             }
-            Err(why) => Err(format!("it cannot be frozen with a cgroup: {why}")),
+            Err(why) => Err(format!(
+                "it cannot be frozen with a cgroup: {why} (`freeze-sigstop-fallback` is off)"
+            )),
         }
     }
 

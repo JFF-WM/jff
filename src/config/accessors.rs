@@ -356,6 +356,12 @@ impl Config {
         self.minimize_on_freeze
     }
 
+    /// Whether `toggle-freeze` may fall back to `SIGSTOP` when the cgroup freezer can't be
+    /// used (`freeze-sigstop-fallback`, on by default).
+    pub fn freeze_sigstop_fallback(&self) -> bool {
+        self.freeze_sigstop_fallback
+    }
+
     /// Whether the window under the pointer gets the keyboard (`focus-follows-mouse`, off by
     /// default).
     pub fn focus_follows_mouse(&self) -> bool {
