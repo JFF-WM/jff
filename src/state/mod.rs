@@ -207,6 +207,8 @@ pub struct JffState {
     /// What jff keeps of the clipboard so it outlives the app that copied it, and the history
     /// of earlier copies (see `feature/clipboard.rs`).
     pub clipboard: crate::feature::clipboard::ClipboardKeeper,
+    /// The worker that sets a monitor's brightness over DDC/CI (`feature/brightness.rs`).
+    pub brightness: crate::feature::brightness::Brightness,
     /// The picture the dragging client attached to the drag in progress (see `dnd.rs`).
     pub dnd_icon: Option<WlSurface>,
     /// The window of a tiling container the pointer carries right now, drawn small at the
@@ -714,6 +716,7 @@ impl JffState {
             data_control_state,
             ext_data_control_state,
             clipboard,
+            brightness: crate::feature::brightness::Brightness::default(),
             dnd_icon: None,
             tile_carry: None,
             osd: crate::feature::osd::Osd::new(config.osd().font.clone()),

@@ -786,6 +786,10 @@ window-rule { match app-id="kitty"; opacity 0.9; }
 //   zoom-in / zoom-out / zoom-reset   the screen magnifier (see `zoom`), also while the overview is open
 //   zoom-pan-left / zoom-pan-right / zoom-pan-up / zoom-pan-down   move the part that is zoomed in on, for
 //                                 `tracking "push"` and `"disabled"`
+//   brightness-up [N] / brightness-down [N]   the built-in panel's backlight, N percent of its range (1 to 100,
+//                                 5 without N), never down to zero. Written to /sys/class/backlight, else set
+//                                 through logind. With no panel the monitor under the pointer is set over DDC/CI with `ddcutil`
+//                                 (needs ddcutil and read/write access to /dev/i2c-*).
 //   toggle-stats                  show or hide "statistics for nerds" for the focused window: client / shown /
 //                                 display FPS, frame sync (vsync, VRR, tearing), HDR, direct scanout and why not.
 //                                 While shown the window is composited (the overlay is drawn over it), so direct
@@ -841,6 +845,8 @@ binds {
     // Super+equal { zoom-in; }
     // Super+minus { zoom-out; }
     // Super+0 { zoom-reset; }
+    // XF86MonBrightnessUp { brightness-up; }
+    // XF86MonBrightnessDown { brightness-down 10; }
     // Super+Ctrl+Left { zoom-pan-left; }
     // Super+Ctrl+Right { zoom-pan-right; }
     // Super+Ctrl+Up { zoom-pan-up; }

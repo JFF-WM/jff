@@ -3,6 +3,7 @@
 pub mod app_icons;
 pub mod app_index;
 pub mod app_restore;
+pub mod brightness;
 pub mod clipboard;
 pub mod close_watch;
 pub mod container_layouts;

@@ -188,6 +188,8 @@ binds {
     Super+equal { zoom-in; }
     Super+minus { zoom-out; }
     Super+0 { zoom-reset; }
+    XF86MonBrightnessUp { brightness-up; }
+    XF86MonBrightnessDown { brightness-down; }
     Alt+1 { workspace 1; }
     Alt+2 { workspace 2; }
     Alt+3 { workspace 3; }
@@ -374,6 +376,10 @@ pub enum Action {
     /// Hand the key (press and release) to the window with this app id, wherever it is and
     /// whatever has the keyboard, so an app's own global hotkey works (`forward-key "com.obsproject.Studio"`).
     ForwardKey(String),
+    /// Raise the built-in panel's backlight by this many percent of its range.
+    BrightnessUp(u32),
+    /// Lower the built-in panel's backlight by this many percent of its range, never to zero.
+    BrightnessDown(u32),
     /// Suspend the machine (`systemctl suspend`).
     Suspend,
     /// Power the machine off (`systemctl poweroff`).

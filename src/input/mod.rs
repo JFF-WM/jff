@@ -28,6 +28,7 @@ use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerCons
 
 use crate::config::{Action, Config, HotCorner, PowerKey};
 use crate::desk::{Goto, WindowMode};
+use crate::feature::brightness::Change;
 use crate::feature::outputs::output_rect;
 use crate::feature::overview_mode::{overview_key, typed_char, OverviewKey};
 use crate::feature::screenshot::{report_failure, screenshot_key, ScreenshotKey};
@@ -35,6 +36,7 @@ use crate::input::grabs::r#move::{shrunk_geometry, MoveGrab};
 use crate::input::grabs::resize::ResizeGrab;
 use crate::input::grabs::tile_move::TileMoveEnd;
 use crate::ipc::WindowId;
+use crate::primitives::brightness::Direction;
 use crate::primitives::geom;
 use crate::primitives::layout;
 use crate::primitives::swipe::Swipe;
@@ -1068,6 +1070,10 @@ impl JffState {
             Action::ApplyContainerLayout(name) => self.container_layout_bind(&name, false),
             // Handled where the key is, it needs the key and its state.
             Action::ForwardKey(_) => {}
+            Action::BrightnessUp(step) => self.brightness_bind(Change::Step(Direction::Up, step)),
+            Action::BrightnessDown(step) => {
+                self.brightness_bind(Change::Step(Direction::Down, step))
+            }
             Action::Suspend => crate::feature::power::systemctl("suspend"),
             Action::PowerOff => crate::feature::power::systemctl("poweroff"),
             Action::Quit => self.loop_signal.stop(),

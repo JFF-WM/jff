@@ -3,6 +3,7 @@
 pub mod alpha;
 pub mod app_restore;
 pub mod app_search;
+pub mod brightness;
 pub mod capture_color;
 pub mod clipboard;
 pub mod color;

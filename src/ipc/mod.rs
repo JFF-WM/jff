@@ -52,6 +52,7 @@
 //!                            each request without drawing anything, so the first reply can have
 //!                            `"stats":null`
 //! toggle-stats               show or hide the stats overlay (the `toggle-stats` action)
+//! brightness [get|up [N]|down [N]|set N] [MONITOR]  the built-in panel's backlight: read it, move it by N percent (5 without N) or set it to N percent (1 to 100), reply `{"ok":true,"device":"intel_backlight","percent":50,"level":480,"max":960}`. Without a panel backlight the monitor named by MONITOR (an output name as `outputs` lists it, the one under the pointer when left out) is set over DDC/CI (`ddcutil`) and the reply is at once `{"ok":true,"backend":"ddc","output":"card1-DP-1","pending":true}`, the new level comes as a toast
 //! status                     windows and workspace state in one reply (for panels)
 //! outputs                    every monitor: area, scanout, adaptive sync, colors and HDR
 //! output create [WxH]        make a virtual monitor (a transient output, 1920x1080 without a size) that stays until `output remove`, reply `{"ok":true,"output":"TRANSIENT-0","width":1920,"height":1080}`
@@ -653,6 +654,9 @@ pub enum Request {
     Stats,
     /// `toggle-stats`: show or hide the stats overlay.
     ToggleStats,
+    /// `brightness [get|up [N]|down [N]|set N]`: read or change the built-in panel's backlight.
+    /// `None` only reads it.
+    Brightness(Option<crate::feature::brightness::Change>, Option<String>),
     /// `click left|right|middle`: a press and release at the pointer.
     Click(ClickButton),
     /// `watch [GROUP...]`: keep the connection and stream events. No groups means all of them.
@@ -663,7 +667,7 @@ pub enum Request {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, click, toggle-overview, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, hotkeys, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, click, toggle-overview, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -680,6 +684,51 @@ fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
             .ok_or_else(|| not_size(&words.join(" ")))
     };
     Ok((side(width)?, side(height)?))
+}
+
+/// The words after `brightness`: nothing or `get` only reads, `up`/`down` take an optional step
+/// in percent, `set` a level in percent. A last word that is not a number names the monitor
+/// (`brightness up 10 card1-DP-1`, `brightness get DP-1`), only used when the monitor is driven
+/// over DDC/CI.
+fn parse_brightness(
+    words: &[&str],
+) -> Result<(Option<crate::feature::brightness::Change>, Option<String>), String> {
+    use crate::feature::brightness::Change;
+    use crate::primitives::brightness::{Direction, DEFAULT_STEP};
+
+    let percent = |word: &str| {
+        word.parse::<u32>()
+            .ok()
+            .filter(|n| (1..=100).contains(n))
+            .ok_or_else(|| format!("{word:?} is not a percentage from 1 to 100"))
+    };
+    let is_number = |word: &str| word.bytes().all(|byte| byte.is_ascii_digit());
+    let usage = || "brightness takes get, up [N], down [N] or set N, then an optional monitor";
+    let (op, rest) = match words {
+        [] => return Ok((None, None)),
+        [op, rest @ ..] => (*op, rest),
+    };
+    // The step or level, then the monitor.
+    let (number, monitor) = match rest {
+        [] => (None, None),
+        [one] if is_number(one) => (Some(*one), None),
+        [one] => (None, Some(*one)),
+        [number, monitor] if is_number(number) && !is_number(monitor) => {
+            (Some(*number), Some(*monitor))
+        }
+        _ => return Err(usage().to_string()),
+    };
+    let monitor = monitor.map(str::to_owned);
+    let change = match (op, number) {
+        ("get", None) => None,
+        ("up", None) => Some(Change::Step(Direction::Up, DEFAULT_STEP)),
+        ("down", None) => Some(Change::Step(Direction::Down, DEFAULT_STEP)),
+        ("up", Some(step)) => Some(Change::Step(Direction::Up, percent(step)?)),
+        ("down", Some(step)) => Some(Change::Step(Direction::Down, percent(step)?)),
+        ("set", Some(level)) => Some(Change::Set(percent(level)?)),
+        _ => return Err(usage().to_string()),
+    };
+    Ok((change, monitor))
 }
 
 fn parse_workspace_number(word: &str) -> Result<usize, String> {
@@ -818,6 +867,10 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("stats", _) => return Err("stats takes no arguments".to_string()),
         ("toggle-stats", []) => return Ok(Request::ToggleStats),
         ("toggle-stats", _) => return Err("toggle-stats takes no arguments".to_string()),
+        ("brightness", rest) => {
+            let (change, monitor) = parse_brightness(rest)?;
+            return Ok(Request::Brightness(change, monitor));
+        }
         ("status", []) => return Ok(Request::Status),
         ("status", _) => return Err("status takes no arguments".to_string()),
         ("output", ["create"]) => return Ok(Request::OutputCreate(None)),
@@ -1497,6 +1550,21 @@ impl JffState {
                     "{{\"ok\":true,\"shown\":{}}}\n",
                     self.stats.drawn()
                 ))
+            }
+            Request::Brightness(change, monitor) => {
+                match self.brightness_change(change, monitor)? {
+                    crate::feature::brightness::Outcome::Done(device) => Ok(format!(
+                        "{{\"ok\":true,\"device\":{},\"percent\":{},\"level\":{},\"max\":{}}}\n",
+                        json_str(&device.name),
+                        device.percent(),
+                        device.current,
+                        device.max,
+                    )),
+                    crate::feature::brightness::Outcome::Queued(output) => Ok(format!(
+                        "{{\"ok\":true,\"backend\":\"ddc\",\"output\":{},\"pending\":true}}\n",
+                        json_str(&output),
+                    )),
+                }
             }
             Request::MoveCursor(x, y) => {
                 let (x, y) = self.move_cursor((f64::from(x), f64::from(y)));
@@ -2691,6 +2759,10 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ),
             ("stats", "frame statistics"),
             ("toggle-stats", "show or hide the statistics"),
+            (
+                "brightness [get|up [N]|down [N]|set N] [MONITOR]",
+                "read or change the panel's backlight",
+            ),
         ],
     ),
 ];

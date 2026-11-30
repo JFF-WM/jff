@@ -1428,6 +1428,24 @@ pub(super) fn parse_action(node: &KdlNode) -> anyhow::Result<Action> {
         });
     }
 
+    // Optional step in percent. Takes a number, not a string.
+    if let name @ ("brightness-up" | "brightness-down") = node.name().value() {
+        let step = match positional(node).as_slice() {
+            [] => crate::primitives::brightness::DEFAULT_STEP,
+            [value] => value
+                .as_integer()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| (1..=100).contains(n))
+                .with_context(|| format!("{name} takes a step from 1 to 100, like {name} 10"))?,
+            _ => bail!("{name} takes one step from 1 to 100, like {name} 10"),
+        };
+        return Ok(if name == "brightness-up" {
+            Action::BrightnessUp(step)
+        } else {
+            Action::BrightnessDown(step)
+        });
+    }
+
     let args = node
         .entries()
         .iter()
