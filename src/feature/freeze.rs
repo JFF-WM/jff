@@ -761,6 +761,20 @@ impl JffState {
             entry.since.elapsed().as_secs_f64()
         );
         self.freezer.save();
+        // What was held back while it was frozen (a new size after a monitor went or came back,
+        // the monitors it is on) goes out now: see `relayout_outputs`, `refresh_window_outputs`.
+        self.window_outputs_dirty
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        for entry in self.desk.all_top_down() {
+            if self.is_window_frozen(&entry.window) {
+                continue;
+            }
+            if let Some(toplevel) = entry.window.toplevel() {
+                if toplevel.is_initial_configure_sent() {
+                    let _ = toplevel.send_pending_configure();
+                }
+            }
+        }
         // Thawed: it may have the pointer again (see `is_frozen`).
         self.refresh_pointer_focus();
         (method, settled)

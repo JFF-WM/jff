@@ -459,6 +459,14 @@ impl JffState {
         let (inset, snap_gap) = (self.config.maximize_inset(), self.config.snap_gap());
         // Zones keep their place on their monitor, the windows below then only see what is left.
         self.zones_follow_outputs();
+        // A frozen app is sent nothing (see `is_frozen`): its new size stays pending and goes
+        // out when it thaws (`thaw_at`), in one piece instead of one configure per change.
+        let frozen: Vec<_> = self
+            .desk
+            .all_top_down()
+            .filter(|entry| self.is_window_frozen(&entry.window))
+            .map(|entry| entry.window.clone())
+            .collect();
         if !rects.is_empty() {
             for entry in self.desk.iter_mut() {
                 let size = entry.window.geometry().size;
@@ -477,7 +485,9 @@ impl JffState {
                     entry.pos = (rect.0, rect.1);
                     if let Some(toplevel) = entry.window.toplevel() {
                         toplevel.with_pending_state(|s| s.size = Some((rect.2, rect.3).into()));
-                        toplevel.send_pending_configure();
+                        if !frozen.contains(&entry.window) {
+                            toplevel.send_pending_configure();
+                        }
                     }
                 } else if !layout::reachable(entry.pos, size, &rects) {
                     let Some(i) = layout::nearest(layout::grab_point(entry.pos, size), &rects)
@@ -652,6 +662,11 @@ impl JffState {
         self.window_outputs_sig.store(signature, Ordering::Relaxed);
         let overlap = Rectangle::<i32, Logical>::from_size(Size::from((i32::MAX, i32::MAX)));
         for entry in self.desk.all_top_down() {
+            // A frozen app is sent nothing (see `is_frozen`). `thaw_at` marks this pass dirty,
+            // so the app is told where it is once it runs again.
+            if self.is_window_frozen(&entry.window) {
+                continue;
+            }
             let size = entry.window.geometry().size;
             let area = (entry.pos.0, entry.pos.1, size.w.max(1), size.h.max(1));
             let visible = self.desk.is_visible(entry);
