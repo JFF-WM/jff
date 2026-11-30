@@ -226,6 +226,7 @@ pub fn run() -> anyhow::Result<()> {
     event_loop.handle().insert_source(
         Generic::new(display, Interest::READ, Mode::Level),
         |_, display, state| {
+            state.begin_client_batch();
             // SAFETY: the display is never dropped while the loop is running.
             let dispatched = unsafe { display.get_mut().dispatch_clients(state) };
             if let Err(err) = dispatched {
@@ -244,8 +245,11 @@ pub fn run() -> anyhow::Result<()> {
             crate::protocol::color_management::flush_pending_info(state);
             crate::protocol::color_management::refresh_feedbacks(state);
             state.refresh_capture_colors();
-            // a commit, a request that moved a window, a new client...
-            state.queue_redraw_all();
+            // a commit, a request that moved a window, a new client... Not when all the batch
+            // did was commits of windows, which asked for the monitors that show them.
+            if !state.batch_redraw_is_narrow() {
+                state.queue_redraw_all();
+            }
             Ok(PostAction::Continue)
         },
     )?;

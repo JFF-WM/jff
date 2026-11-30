@@ -84,7 +84,6 @@ impl CompositorHandler for JffState {
         // Imports the attached buffer so the renderer can draw it. Also reached when a barrier
         // or a blocker clears and a held commit applies, outside any client request.
         on_commit_buffer_handler::<Self>(surface);
-        self.queue_redraw_all();
 
         // Popups need their own commit bookkeeping before they can be drawn.
         self.popups.commit(surface);
@@ -100,6 +99,8 @@ impl CompositorHandler for JffState {
         // is on, which the signature of `refresh_window_outputs` cannot see. Only that kind of
         // commit asks for the pass: a video's frames do not.
         self.note_commit_for_outputs(surface, &root);
+        // After it: a commit that maps something or changes the tree asks for every monitor.
+        self.queue_redraw_for_commit(&root);
 
         // The stats overlay counts the frames of the window it follows (one bool when off).
         self.stats_commit(surface, &root);
@@ -214,6 +215,7 @@ impl SeatHandler for JffState {
 
     // The client under the pointer asked for a cursor (an icon name, its own surface, or none).
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        self.redraw_all_after_batch();
         self.cursor.set_status(image);
     }
 

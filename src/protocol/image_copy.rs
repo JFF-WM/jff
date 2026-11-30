@@ -1113,6 +1113,7 @@ impl ImageCopyCaptureHandler for JffState {
     }
 
     fn new_session(&mut self, session: Session) {
+        self.redraw_all_after_batch();
         self.image_copy.sessions.push(CaptureSession {
             session,
             last: None,
@@ -1123,6 +1124,7 @@ impl ImageCopyCaptureHandler for JffState {
     }
 
     fn frame(&mut self, session: &SessionRef, frame: Frame) {
+        self.redraw_all_after_batch();
         // From now on the frame's image description can't be set any more.
         self.xx_capture_color.frame_captured(&frame);
         let Some(entry) = self

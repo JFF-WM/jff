@@ -143,6 +143,7 @@ impl Dispatch<ZwlrGammaControlV1, GammaData> for JffState {
         _display: &DisplayHandle,
         _data_init: &mut DataInit<'_, JffState>,
     ) {
+        state.redraw_all_after_batch();
         let zwlr_gamma_control_v1::Request::SetGamma { fd } = request else {
             return;
         };

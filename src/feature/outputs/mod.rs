@@ -5,7 +5,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::Ordering;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use smithay::backend::input::{AbsolutePositionEvent, InputBackend, InputTime};
@@ -741,6 +741,153 @@ fn set_suspended(toplevel: &smithay::wayland::shell::xdg::ToplevelSurface, suspe
     });
     if changed && toplevel.is_initial_configure_sent() {
         let _ = toplevel.send_pending_configure();
+    }
+}
+
+/// Whether a commit may ask for frames on the monitors that show its window only, instead of on
+/// all of them. Off unless `JFF_NARROW_REDRAW` is set: see `JffState::queue_redraw_for_commit`.
+fn narrow_redraws() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("JFF_NARROW_REDRAW").is_some())
+}
+
+/// What the requests of one batch of client requests (one pass of the display source in
+/// `app/run.rs`) did to the frames that are needed, see `JffState::begin_client_batch`.
+#[derive(Default)]
+pub struct CommitBatch {
+    /// Window commits that asked for a frame on their monitors only.
+    narrow_commits: u32,
+    /// Something needs a frame on every monitor.
+    needs_all: bool,
+    /// `scene_signature` when the batch began.
+    scene: u64,
+}
+
+impl JffState {
+    /// A batch of client requests begins. Remembers how the scene looks, so that its end can
+    /// tell whether the requests changed anything besides the buffers of windows.
+    pub fn begin_client_batch(&mut self) {
+        if !narrow_redraws() {
+            return;
+        }
+        self.commit_batch = CommitBatch {
+            narrow_commits: 0,
+            needs_all: false,
+            scene: self.scene_signature(),
+        };
+    }
+
+    /// A request that needs a frame on every monitor and that `scene_signature` cannot see
+    /// (a cursor image, a capture, a gamma table, a monitor switched on or off).
+    pub fn redraw_all_after_batch(&mut self) {
+        self.commit_batch.needs_all = true;
+    }
+
+    /// A batch of client requests ended. `true` when all it did was commits of window buffers,
+    /// and `queue_redraw_for_commit` already asked for frames on the monitors that show them:
+    /// the frame on every monitor that follows any other batch is not needed.
+    pub fn batch_redraw_is_narrow(&self) -> bool {
+        narrow_redraws()
+            && self.commit_batch.narrow_commits > 0
+            && !self.commit_batch.needs_all
+            && !self.overlay_holds_the_scene()
+            && self.commit_batch.scene == self.scene_signature()
+    }
+
+    /// `root`, the toplevel at the root of a surface tree that just committed, has new content.
+    /// Frames are asked for on the monitors that show the window, when that is certain, and on
+    /// all of them otherwise (a surface that is not a window, a window that is hidden or has not
+    /// had its first commit, a tree that changed).
+    pub fn queue_redraw_for_commit(&mut self, root: &WlSurface) {
+        if narrow_redraws() {
+            if let Some(shown) = self.monitors_showing(root) {
+                self.commit_batch.narrow_commits += 1;
+                self.queue_redraw_on(&shown);
+                return;
+            }
+            self.commit_batch.needs_all = true;
+        }
+        self.queue_redraw_all();
+    }
+
+    /// The monitors that draw the window whose toplevel surface is `root`, by the same test the
+    /// frame uses to take a window in. `None` when it is not certain.
+    fn monitors_showing(&self, root: &WlSurface) -> Option<Vec<Output>> {
+        // The commit that maps something, or changes the tree, may change the monitors a window
+        // is on.
+        if self.window_outputs_dirty.load(Ordering::Relaxed) {
+            return None;
+        }
+        let entry = self
+            .desk
+            .find_by(|w| w.toplevel().is_some_and(|t| t.wl_surface() == root))?;
+        if !self.desk.is_visible(entry) || !entry.window.toplevel()?.is_initial_configure_sent() {
+            return None;
+        }
+        let geo = entry.window.geometry();
+        let drawn = crate::feature::containers::drawn_pos(&self.desk, entry);
+        let origin: Point<i32, Logical> = Point::from(drawn) - geo.loc;
+        let bbox = entry.window.bbox();
+        let area = (
+            origin.x + bbox.loc.x,
+            origin.y + bbox.loc.y,
+            bbox.size.w,
+            bbox.size.h,
+        );
+        let shown: Vec<Output> = self
+            .outputs
+            .iter()
+            .filter(|output| layout::intersects(area, output_rect(output)))
+            .cloned()
+            .collect();
+        (!shown.is_empty()).then_some(shown)
+    }
+
+    /// Things drawn by jff itself that follow the clients' requests in ways `scene_signature`
+    /// does not see.
+    fn overlay_holds_the_scene(&self) -> bool {
+        self.overview.is_some()
+            || self.screenshot.is_some()
+            || self.session_locked()
+            || self.dnd_icon.is_some()
+            || self.dragging_window.is_some()
+    }
+
+    /// What, besides the buffers of windows, decides what is drawn: the monitors, the panels,
+    /// where each window is and what room it takes with its popups, which one has the focus.
+    /// A batch of requests that leaves it as it was has only changed buffers.
+    fn scene_signature(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.outputs.len().hash(&mut hasher);
+        for output in &self.outputs {
+            output.name().hash(&mut hasher);
+            output_rect(output).hash(&mut hasher);
+            layer_map_for_output(output)
+                .layers()
+                .count()
+                .hash(&mut hasher);
+        }
+        for entry in self.desk.all_top_down() {
+            let toplevel = entry.window.toplevel();
+            toplevel.map(|t| t.wl_surface().id()).hash(&mut hasher);
+            entry.pos.hash(&mut hasher);
+            crate::feature::containers::drawn_pos(&self.desk, entry).hash(&mut hasher);
+            let geo = entry.window.geometry();
+            (geo.loc.x, geo.loc.y, geo.size.w, geo.size.h).hash(&mut hasher);
+            let bbox = entry.window.bbox_with_popups();
+            (bbox.loc.x, bbox.loc.y, bbox.size.w, bbox.size.h).hash(&mut hasher);
+            self.desk.is_visible(entry).hash(&mut hasher);
+            // The titles of the tabs of a container are drawn by jff.
+            if let (Some(_), Some(toplevel)) = (entry.container, toplevel) {
+                crate::feature::osd::toplevel_names(toplevel.wl_surface()).hash(&mut hasher);
+            }
+        }
+        self.focused_window
+            .as_ref()
+            .and_then(|w| w.toplevel())
+            .map(|t| t.wl_surface().id())
+            .hash(&mut hasher);
+        hasher.finish()
     }
 }
 

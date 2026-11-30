@@ -199,6 +199,7 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for JffState {
         _display: &DisplayHandle,
         data_init: &mut DataInit<'_, JffState>,
     ) {
+        state.redraw_all_after_batch();
         let (frame, cursor, output, region) = match request {
             zwlr_screencopy_manager_v1::Request::CaptureOutput {
                 frame,
@@ -329,6 +330,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for JffState {
         _display: &DisplayHandle,
         _data_init: &mut DataInit<'_, JffState>,
     ) {
+        state.redraw_all_after_batch();
         let (buffer, with_damage) = match request {
             zwlr_screencopy_frame_v1::Request::Copy { buffer } => (buffer, false),
             zwlr_screencopy_frame_v1::Request::CopyWithDamage { buffer } => (buffer, true),

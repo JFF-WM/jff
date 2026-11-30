@@ -1076,6 +1076,19 @@ impl JffState {
         }
     }
 
+    /// Ask for a frame on `outputs` only, see [`Self::queue_redraw_for_commit`].
+    pub fn queue_redraw_on(&mut self, outputs: &[Output]) {
+        if let Backend::Tty(tty) = &mut self.backend {
+            for lit in tty.outputs.values_mut() {
+                if outputs.contains(&lit.output) {
+                    lit.queue_redraw();
+                }
+            }
+            return;
+        }
+        self.queue_redraw_all();
+    }
+
     /// Draw a frame on every monitor that asked for one. The event loop calls it after each
     /// pass, once everything the pass did (commits, input, vblanks) has been applied.
     pub fn redraw_queued_outputs(&mut self) {
