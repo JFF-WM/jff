@@ -1782,7 +1782,7 @@ impl JffState {
                     .data_map
                     .get::<XdgToplevelSurfaceData>()
                     .map(|data| {
-                        let data = data.lock().unwrap();
+                        let data = data.lock().unwrap_or_else(|e| e.into_inner());
                         (data.app_id.clone(), data.title.clone())
                     })
                     .unwrap_or_default()
@@ -1968,7 +1968,7 @@ impl JffState {
             return KeyboardInfo::default();
         };
         let (names, active) = keyboard.with_xkb_state(self, |context| {
-            let xkb = context.xkb().lock().unwrap();
+            let xkb = context.xkb().lock().unwrap_or_else(|e| e.into_inner());
             let names: Vec<String> = xkb
                 .layouts()
                 .map(|layout| xkb.layout_name(layout).to_owned())
@@ -2335,7 +2335,9 @@ impl JffState {
                         states
                             .data_map
                             .get::<XdgToplevelSurfaceData>()
-                            .and_then(|d| d.lock().unwrap().app_id.clone())
+                            .and_then(|d| {
+                                d.lock().unwrap_or_else(|e| e.into_inner()).app_id.clone()
+                            })
                     })
                 }),
                 title: window.toplevel().and_then(|t| {
@@ -2343,7 +2345,7 @@ impl JffState {
                         states
                             .data_map
                             .get::<XdgToplevelSurfaceData>()
-                            .and_then(|d| d.lock().unwrap().title.clone())
+                            .and_then(|d| d.lock().unwrap_or_else(|e| e.into_inner()).title.clone())
                     })
                 }),
             },

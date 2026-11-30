@@ -18,7 +18,7 @@ use smithay::input::pointer::{
     AxisFrame, ButtonEvent, Focus, GestureHoldBeginEvent, GestureHoldEndEvent,
     GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent as PinchUpdate,
     GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent as SwipeUpdate,
-    GrabStartData, MotionEvent, RelativeMotionEvent,
+    GrabStartData, MotionEvent, PointerHandle, RelativeMotionEvent,
 };
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -78,6 +78,16 @@ fn spawn_terminal() {
 }
 
 /// Three fingers sideways switch workspace, up opens the overview and down closes it.
+impl JffState {
+    /// The seat's pointer. `seat.add_pointer()` runs once at startup (state/mod.rs), so it is
+    /// always there, this is the single place that relies on it.
+    fn pointer(&self) -> PointerHandle<Self> {
+        self.seat
+            .get_pointer()
+            .expect("seat has a pointer: added at startup")
+    }
+}
+
 impl JffState {
     fn run_swipe(&mut self, swipe: Swipe) {
         match swipe {
@@ -236,7 +246,7 @@ impl JffState {
 
             InputEvent::PointerAxis { event } => {
                 self.hotkey_input_seen(None);
-                let pointer = self.seat.get_pointer().unwrap();
+                let pointer = self.pointer();
                 let source = event.source();
                 // Over the overview itself scroll switches workspace, over a panel it goes on to the panel.
                 let amount_y = event.amount(Axis::Vertical).unwrap_or_else(|| {
@@ -289,7 +299,7 @@ impl JffState {
                 if self.swipe.begin(event.fingers(), allowed) {
                     return;
                 }
-                let pointer = self.seat.get_pointer().unwrap();
+                let pointer = self.pointer();
                 let (serial, time, fingers) =
                     (SERIAL_COUNTER.next_serial(), event.time(), event.fingers());
                 pointer.gesture_swipe_begin(
@@ -310,7 +320,7 @@ impl JffState {
                     }
                     return;
                 }
-                let pointer = self.seat.get_pointer().unwrap();
+                let pointer = self.pointer();
                 let (time, delta) = (event.time(), event.delta());
                 pointer.gesture_swipe_update(self, &SwipeUpdate { time, delta });
                 pointer.frame(self);
@@ -319,7 +329,7 @@ impl JffState {
                 if self.swipe.end() {
                     return;
                 }
-                let pointer = self.seat.get_pointer().unwrap();
+                let pointer = self.pointer();
                 let (serial, time, cancelled) = (
                     SERIAL_COUNTER.next_serial(),
                     event.time(),
@@ -336,7 +346,7 @@ impl JffState {
                 pointer.frame(self);
             }
             InputEvent::GesturePinchBegin { event } => {
-                let pointer = self.seat.get_pointer().unwrap();
+                let pointer = self.pointer();
                 let (serial, time, fingers) =
                     (SERIAL_COUNTER.next_serial(), event.time(), event.fingers());
                 pointer.gesture_pinch_begin(
@@ -350,7 +360,7 @@ impl JffState {
                 pointer.frame(self);
             }
             InputEvent::GesturePinchUpdate { event } => {
-                let pointer = self.seat.get_pointer().unwrap();
+                let pointer = self.pointer();
                 let update = PinchUpdate {
                     time: event.time(),
                     delta: event.delta(),
@@ -361,7 +371,7 @@ impl JffState {
                 pointer.frame(self);
             }
             InputEvent::GesturePinchEnd { event } => {
-                let pointer = self.seat.get_pointer().unwrap();
+                let pointer = self.pointer();
                 let (serial, time, cancelled) = (
                     SERIAL_COUNTER.next_serial(),
                     event.time(),
@@ -378,7 +388,7 @@ impl JffState {
                 pointer.frame(self);
             }
             InputEvent::GestureHoldBegin { event } => {
-                let pointer = self.seat.get_pointer().unwrap();
+                let pointer = self.pointer();
                 let (serial, time, fingers) =
                     (SERIAL_COUNTER.next_serial(), event.time(), event.fingers());
                 pointer.gesture_hold_begin(
@@ -392,7 +402,7 @@ impl JffState {
                 pointer.frame(self);
             }
             InputEvent::GestureHoldEnd { event } => {
-                let pointer = self.seat.get_pointer().unwrap();
+                let pointer = self.pointer();
                 let (serial, time, cancelled) = (
                     SERIAL_COUNTER.next_serial(),
                     event.time(),
@@ -639,7 +649,7 @@ impl JffState {
         time: InputTime,
     ) {
         self.cursor_pointer_activity();
-        let pointer = self.seat.get_pointer().unwrap();
+        let pointer = self.pointer();
 
         // Locked to the surface that already has the pointer: the cursor can't move, so skip
         // the hit-test. Anything that changes who is under the pointer ends the shortcut.
@@ -797,7 +807,7 @@ impl JffState {
 
         let under = self.pointer_focus_under(pos);
         self.stamp_pointer_motion(under.as_ref().map(|(surface, _)| surface));
-        let pointer = self.seat.get_pointer().unwrap();
+        let pointer = self.pointer();
         pointer.motion(
             self,
             under,
@@ -885,7 +895,7 @@ impl JffState {
             self.screenshot_button(button, state);
             return;
         }
-        let pointer = self.seat.get_pointer().unwrap();
+        let pointer = self.pointer();
 
         // Click-to-focus and click-to-raise, before the click reaches the client.
         if state == ButtonState::Pressed && !self.session_locked() {
@@ -1091,7 +1101,7 @@ impl JffState {
         if button != BTN_LEFT && button != BTN_RIGHT {
             return false;
         }
-        let pointer = self.seat.get_pointer().unwrap();
+        let pointer = self.pointer();
         let location = pointer.current_location();
         let Some((initial_pos, size)) = self
             .desk
