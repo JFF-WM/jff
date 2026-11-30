@@ -492,6 +492,14 @@ fn tiling_containers_are_on_by_default_and_can_be_turned_off() {
 }
 
 #[test]
+fn freeze_toast_is_on_by_default_and_a_flag() {
+    assert!(Config::parse("").unwrap().freeze_toast());
+    assert!(Config::parse("freeze-toast").unwrap().freeze_toast());
+    assert!(!Config::parse("freeze-toast #false").unwrap().freeze_toast());
+    assert!(jff_wm::config::TOP_LEVEL_NODES.contains(&"freeze-toast"));
+}
+
+#[test]
 fn minimize_on_freeze_is_off_by_default_and_a_flag() {
     assert!(!Config::parse("").unwrap().minimize_on_freeze());
     assert!(Config::parse("minimize-on-freeze")

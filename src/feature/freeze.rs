@@ -501,7 +501,9 @@ impl JffState {
         match self.toggle_freeze(&window) {
             Ok(outcome) => {
                 tracing::info!("freeze: {} ({})", outcome.title, outcome.method);
-                self.show_info(&outcome.title, &outcome.detail);
+                if self.config.freeze_toast() {
+                    self.show_info(&outcome.title, &outcome.detail);
+                }
             }
             Err(why) => {
                 tracing::warn!("freeze: {name}: {why}");

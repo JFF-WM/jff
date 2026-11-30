@@ -20,7 +20,7 @@
 // top-level nodes, which are otherwise silently ignored. An unknown key INSIDE a known block
 // is an error.
 //
-// Flags (`maximize-new-windows`, `maximize-fill`, `focus-follows-mouse`, `warp-mouse-to-focus`, `minimize-on-freeze`, `no-client-decorations`, `numlock`, `include-cursor`,
+// Flags (`maximize-new-windows`, `maximize-fill`, `focus-follows-mouse`, `warp-mouse-to-focus`, `minimize-on-freeze`, `freeze-toast`, `no-client-decorations`, `numlock`, `include-cursor`,
 // `copy-to-clipboard`, `enable` in `log`, `hdr`, ...) accept a bare name (`numlock`),
 // `#true` / `#false`, `"true"` / `"false"`, `"yes"` / `"no"` or `"on"` / `"off"`.
 // Colors are written as "#rgb", "#rgba", "#rrggbb" or "#rrggbbaa".
@@ -108,6 +108,10 @@ warp-mouse-to-focus #true
 // launcher) keep running. Apps that share a cgroup with other things, like games started by
 // Steam, always get the weaker one. `#false` makes `toggle-freeze` refuse for them instead.
 // freeze-sigstop-fallback #false
+
+// `toggle-freeze` shows a toast saying what it froze or thawed (on by default). `#false` hides
+// that toast. A toast for an error (the freeze failed) is still shown.
+// freeze-toast #false
 
 // The GPU that draws everything (read at startup). By default it is the primary one, the GPU
 // the machine booted on. Every other GPU is opened too and lights the monitors wired to it, with

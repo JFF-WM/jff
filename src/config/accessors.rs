@@ -362,6 +362,12 @@ impl Config {
         self.freeze_sigstop_fallback
     }
 
+    /// Whether `toggle-freeze` shows a toast for what it froze or thawed (`freeze-toast`, on by
+    /// default). Error toasts are shown either way.
+    pub fn freeze_toast(&self) -> bool {
+        self.freeze_toast
+    }
+
     /// Whether the window under the pointer gets the keyboard (`focus-follows-mouse`, off by
     /// default).
     pub fn focus_follows_mouse(&self) -> bool {
