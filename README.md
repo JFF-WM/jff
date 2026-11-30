@@ -47,6 +47,9 @@ To read the script before running it, download it first:
   `tiling-containers` and any group of windows can tile among themselves, with
   splits you drag, names you give them, and layouts you save and bring back.
   Everything else stays floating, so you never have to pick a side.
+- **Freeze background apps:** suspend an application's processes when they're inactive
+  and resume them when you switch back. Built directly into jff, using the
+  Linux cgroup freezer with a pidfd-based fallback. No external daemon.
 - **Workspaces:** nine by default, shared across monitors, or one set per
   monitor.
 - **Overview:** every window of the current monitor as a thumbnail, with a
