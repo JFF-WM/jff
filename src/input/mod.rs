@@ -611,7 +611,15 @@ impl JffState {
             Bind::None => {}
         }
 
-        // Step 2: forward the key to the focused client.
+        // Step 2: forward the key to the focused client. Not to a frozen one: its keys would
+        // wait in the connection and all arrive at once when it thaws (see `is_frozen`). The
+        // xkb state was updated in step 1, so the modifiers stay right for the next window.
+        if keyboard
+            .current_focus()
+            .is_some_and(|focus| self.is_frozen(&focus))
+        {
+            return;
+        }
         self.input_serials
             .note(serial, keyboard.current_focus().as_ref());
         self.stamp_keyboard();
@@ -977,6 +985,10 @@ impl JffState {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
+        // A frozen app is sent nothing (see `is_frozen`).
+        if self.is_frozen(surface) {
+            return;
+        }
         self.input_serials.note(serial, Some(surface));
         let previous = keyboard.current_focus();
         if previous.as_ref() == Some(surface) {
