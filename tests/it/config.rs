@@ -550,3 +550,31 @@ fn the_starter_config_has_the_placeholder_the_installer_relies_on() {
     assert!(jff_wm::config::STARTER_CONFIG.contains("@BINDIR@/jff-settings"));
     assert!(jff_wm::config::STARTER_CONFIG.contains("@BINDIR@/jfshell"));
 }
+
+#[test]
+fn include_is_replaced_by_the_nodes_of_that_file() {
+    let dir = std::env::temp_dir().join(format!("jff-include-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("cfg")).unwrap();
+    std::fs::write(dir.join("cfg/look.kdl"), "gaps 12\nradius 7\n").unwrap();
+    std::fs::write(
+        dir.join("cfg/more.kdl"),
+        "include \"./look.kdl\"\nmaximize-fill #false\n",
+    )
+    .unwrap();
+    let main = dir.join("config.kdl");
+    let text = "workspaces 4\ninclude \"./cfg/more.kdl\"\n";
+    let (merged, files) = jff_wm::config::expand_includes(&main, text).unwrap();
+    assert_eq!(files.len(), 3);
+    let config = Config::parse(&merged).unwrap();
+    assert_eq!(config.gaps(), 12);
+    assert!(!config.maximize_fill());
+    // a missing file, a file included twice and an include without a path are errors
+    assert!(jff_wm::config::expand_includes(&main, "include \"./nope.kdl\"").is_err());
+    assert!(jff_wm::config::expand_includes(
+        &main,
+        "include \"./cfg/look.kdl\"\ninclude \"./cfg/look.kdl\""
+    )
+    .is_err());
+    assert!(jff_wm::config::expand_includes(&main, "include").is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

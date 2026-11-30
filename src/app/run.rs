@@ -472,6 +472,14 @@ fn check_config(args: &[String]) -> i32 {
             return 1;
         }
     };
+    // the files it includes are part of it
+    let text = match crate::config::expand_includes(&path, &text) {
+        Ok((text, _files)) => text,
+        Err(err) => {
+            eprintln!("{}: error: {err:#}", path.display());
+            return 1;
+        }
+    };
     match Config::check_text(&text) {
         Ok(warnings) if warnings.is_empty() => {
             println!("{}: ok", path.display());

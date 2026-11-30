@@ -5,6 +5,11 @@
 //! `jff --init-config` writes a ready-to-use starter ([`STARTER_CONFIG`]) there, never over a
 //! file that exists (`--force` moves it to `config.kdl.bak` first).
 //!
+//! The file can be split: a top-level `include \"./cfg/binds.kdl\"` is replaced by the nodes of that
+//! file, in that place (relative to the file that says it, `~/` and absolute paths work too, includes
+//! may include, up to 8 deep, a file included twice is an error). A missing file is an error.
+//! `jff check-config` and the file watcher follow the includes, so saving any of them reloads.
+//!
 //! The format is one KDL document. Top-level nodes: `workspaces` (`workspaces 9`, or `workspaces { count 9, per-output }` for a workspace of its own on every monitor), `maximize-new-windows`, `maximize-fill` (on by default: a maximized window fills the room panels leave free, with no gap, no border and square corners, off gives it `gaps`, its border and its corners back),
 //! `global-hotkeys` (xx-hotkey-v1: clients bind their own hotkeys, off by default), `window-animations { … }` (`open \"fade\"|\"zoom\"|\"slide\"|\"pop\"|\"none\"`, `open-ms`, `close-ms`), `no-client-decorations`, `drag-modifier`, `gaps`, `radius`, `popup-radius`, `border { … }`, `screenshot { … }`,
 //! `log { … }` (`enable`, `path "FILE-OR-FOLDER/"`, `level "info"|"debug"`: write jff's log to a file, off by default),
@@ -83,7 +88,7 @@
 
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, Context};
@@ -1365,6 +1370,97 @@ impl Default for Border {
     }
 }
 
+/// How deep includes may nest.
+const MAX_INCLUDE_DEPTH: usize = 8;
+
+/// Where `include "FILE"` written in the file `from` points: `~/` is the home directory, a
+/// relative path starts at the folder of `from`.
+pub fn include_path(from: &Path, file: &str) -> PathBuf {
+    if let Some(rest) = file.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    let path = Path::new(file);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        from.parent().unwrap_or_else(|| Path::new(".")).join(path)
+    }
+}
+
+/// `text` is the content of the config file `path`. Gives back the same text with every
+/// top-level `include "FILE"` replaced by the nodes of that file (and theirs), and the files
+/// read, `path` first.
+///
+/// # Errors
+///
+/// A file that can't be read or is not KDL, an `include` without a path, includes nested
+/// deeper than 8, or a file included twice (which also catches a file including itself).
+pub fn expand_includes(path: &Path, text: &str) -> anyhow::Result<(String, Vec<PathBuf>)> {
+    let mut files = vec![path.to_path_buf()];
+    let merged = expand_into(path, text, &mut files)?;
+    Ok((merged, files))
+}
+
+/// [`expand_includes`] that reports the files it got to even when it fails, which is what the
+/// file watcher needs.
+fn expand_into(path: &Path, text: &str, files: &mut Vec<PathBuf>) -> anyhow::Result<String> {
+    let doc: KdlDocument = text
+        .parse()
+        .map_err(|e: kdl::KdlError| anyhow::anyhow!("{}: {e:?}", path.display()))?;
+    if !doc.nodes().iter().any(|n| n.name().value() == "include") {
+        return Ok(text.to_owned());
+    }
+    Ok(expand_doc(&doc, path, 0, files)?.to_string())
+}
+
+fn expand_doc(
+    doc: &KdlDocument,
+    from: &Path,
+    depth: usize,
+    files: &mut Vec<PathBuf>,
+) -> anyhow::Result<KdlDocument> {
+    if depth > MAX_INCLUDE_DEPTH {
+        bail!(
+            "{}: includes are nested more than {MAX_INCLUDE_DEPTH} deep",
+            from.display()
+        );
+    }
+    let mut out = KdlDocument::new();
+    for node in doc.nodes() {
+        if node.name().value() != "include" {
+            out.nodes_mut().push(node.clone());
+            continue;
+        }
+        let file = node
+            .entries()
+            .iter()
+            .find(|entry| entry.name().is_none())
+            .and_then(|entry| entry.value().as_string())
+            .filter(|file| !file.is_empty())
+            .with_context(|| {
+                format!(
+                    "{}: include takes the path of a file, like include \"./cfg/binds.kdl\"",
+                    from.display()
+                )
+            })?;
+        let target = include_path(from, file);
+        if files.contains(&target) {
+            bail!("{} is included twice", target.display());
+        }
+        files.push(target.clone());
+        let text = std::fs::read_to_string(&target)
+            .with_context(|| format!("{}: include {file:?}", from.display()))?;
+        let inner: KdlDocument = text
+            .parse()
+            .map_err(|e: kdl::KdlError| anyhow::anyhow!("{}: {e:?}", target.display()))?;
+        let inner = expand_doc(&inner, &target, depth + 1, files)?;
+        out.nodes_mut().extend(inner.nodes().iter().cloned());
+    }
+    Ok(out)
+}
+
 /// How often the config file is looked at for changes.
 pub const CONFIG_WATCH_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -1964,6 +2060,7 @@ impl Config {
         match std::fs::read_to_string(&path) {
             Ok(text) => {
                 tracing::info!("loading config from {}", path.display());
+                let (text, _files) = expand_includes(&path, &text)?;
                 Self::parse_lenient(&text).with_context(|| format!("in {}", path.display()))
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
@@ -1987,11 +2084,25 @@ impl Config {
     /// there is no file (or no path). Follows symlinks, so a config kept elsewhere and linked
     /// in is noticed when the real file changes.
     pub fn stamp() -> Option<FileStamp> {
-        let meta = std::fs::metadata(Self::path()?).ok()?;
-        Some(FileStamp {
+        let path = Self::path()?;
+        let meta = std::fs::metadata(&path).ok()?;
+        let mut stamp = FileStamp {
             modified: meta.modified().ok(),
             len: meta.len(),
-        })
+        };
+        // the files it includes count too: saving one of them reloads the config. A file
+        // that can't be read is skipped here, `load` is the one that complains about it
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let mut files = vec![path];
+            let _ = expand_into(&files[0].clone(), &text, &mut files);
+            for file in files.iter().skip(1) {
+                if let Ok(meta) = std::fs::metadata(file) {
+                    stamp.len = stamp.len.wrapping_add(meta.len());
+                    stamp.modified = stamp.modified.max(meta.modified().ok());
+                }
+            }
+        }
+        Some(stamp)
     }
 
     /// What `jff check-config` runs. Fails with the same errors as `parse`, and on top of that

@@ -11,6 +11,10 @@
 //                             but they are only started again at the next jff start.
 //   color-representation yuv  clients tell the compositor what they can use when they connect:
 //                             programs already running keep what they were told, restart them.
+// The file can be split into several: `include "./cfg/binds.kdl"` on a line of its own is replaced
+// by the nodes of that file (the path starts at the folder of the file that says it, `~/` works,
+// includes may include up to 8 deep). jff-settings can split an existing file for you. Saving any
+// included file reloads the config.
 // Check a file without
 // starting jff with `jff check-config [FILE]`: it reports errors and warns about unknown
 // top-level nodes, which are otherwise silently ignored. An unknown key INSIDE a known block
