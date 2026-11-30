@@ -270,9 +270,34 @@ fn open(path: &Path) -> io::Result<File> {
     if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
+    // `O_NOFOLLOW`: a symlink left at the path (by someone else, when it is in a shared folder
+    // like `/tmp`) is refused, not followed to a file it points at.
     OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open;
+
+    #[test]
+    fn a_symlink_is_not_followed() {
+        let dir = std::env::temp_dir().join(format!("jff-open-nofollow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("target");
+        std::fs::write(&target, "keep").unwrap();
+        let link = dir.join("jff.log");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        assert!(open(&link).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        // A plain path is still created.
+        assert!(open(&dir.join("plain.log")).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

@@ -1,4 +1,5 @@
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -17,10 +18,23 @@ use crate::state::JffState;
 /// read after a crash that aborts (a panic in a `resource_destructor` aborts instead of
 /// unwinding, and the message would otherwise only be on stderr, which a display manager or a
 /// systemd user unit may not keep). One line per panic, appended.
-const PANIC_LOG: &str = "/tmp/jff-panic.log";
+///
+/// `$XDG_STATE_HOME/jff-wm/panic.log`, else `$XDG_RUNTIME_DIR/jff-panic.log`, else
+/// `/tmp/jff-panic.log`. The last is a shared folder, which is why the file is opened with
+/// `O_NOFOLLOW`.
+fn panic_log_path() -> PathBuf {
+    crate::desk::session_store::state_file("panic.log")
+        .or_else(|| {
+            std::env::var_os("XDG_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join("jff-panic.log"))
+        })
+        .unwrap_or_else(|| PathBuf::from("/tmp/jff-panic.log"))
+}
 
 /// Installed once, first thing. The default hook still runs: it prints the message and
-/// backtrace to stderr as usual, and this only copies the message to [`PANIC_LOG`] first.
+/// backtrace to stderr as usual, and this only copies the message to [`panic_log_path`] first.
 fn install_panic_hook() {
     static INSTALLED: OnceLock<()> = OnceLock::new();
     INSTALLED.get_or_init(|| {
@@ -41,10 +55,16 @@ fn install_panic_hook() {
                 "{} panicked at {location}: {message}\n",
                 chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
             );
+            let path = panic_log_path();
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
             let _ = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(PANIC_LOG)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&path)
                 .and_then(|mut f| {
                     use std::io::Write;
                     f.write_all(line.as_bytes())
@@ -92,7 +112,7 @@ Files:
   {panic_log}   one line per panic, appended
 ",
         version = version_line(),
-        panic_log = PANIC_LOG,
+        panic_log = panic_log_path().display(),
     )
 }
 

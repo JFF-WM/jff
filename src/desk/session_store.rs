@@ -139,8 +139,9 @@ pub fn parse_store(text: &str) -> Store {
     store
 }
 
-/// `$XDG_STATE_HOME/jff-wm/FILE`, where jff keeps its state.
-pub(super) fn state_file(file: &str) -> Option<PathBuf> {
+/// `$XDG_STATE_HOME/jff-wm/FILE` (`~/.local/state` when it is not set), where jff keeps its state
+/// and its logs. `None` without either variable.
+pub fn state_file(file: &str) -> Option<PathBuf> {
     let absolute = |name: &str| {
         std::env::var_os(name)
             .map(PathBuf::from)

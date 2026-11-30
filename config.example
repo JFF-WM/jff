@@ -380,7 +380,7 @@ screenshot {
 // Write jff's log to a file (off by default).
 log {
     enable
-    path "/tmp/"          // a file, or a folder ending in "/". Optional, default /tmp/jff.log
+    path "~/logs/"        // a file, or a folder ending in "/". Optional, default $XDG_STATE_HOME/jff-wm/jff.log
     level "debug"         // "error", "warn", "info" (default), "debug" or "trace"
 }
 

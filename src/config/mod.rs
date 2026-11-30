@@ -819,8 +819,17 @@ impl Default for ScreenshotConfig {
     }
 }
 
-/// Where the log file goes when `log { enable }` gives no `path`.
+/// Where the log file goes when `log { enable }` gives no `path` and there is no state
+/// directory (neither `XDG_STATE_HOME` nor `HOME` is set). See [`default_log_path`].
 pub const DEFAULT_LOG_PATH: &str = "/tmp/jff.log";
+
+/// Where the log file goes when `log { enable }` gives no `path`:
+/// `$XDG_STATE_HOME/jff-wm/jff.log`, which only the user can write to, and [`DEFAULT_LOG_PATH`]
+/// when there is no state directory.
+pub fn default_log_path() -> PathBuf {
+    crate::desk::session_store::state_file("jff.log")
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_LOG_PATH))
+}
 
 /// How much `log { level }` lets through. `Info` is the default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -873,7 +882,7 @@ pub struct LogConfig {
     /// Write the log to a file.
     pub enable: bool,
     /// The file, or a folder (ends with `/`, or already is one) that gets a file per session,
-    /// `jff-YYYY-MM-DD_HH-MM-SS.log`. `~/` is the home directory. `None` is [`DEFAULT_LOG_PATH`].
+    /// `jff-YYYY-MM-DD_HH-MM-SS.log`. `~/` is the home directory. `None` is [`default_log_path`].
     pub path: Option<String>,
     /// What goes into the file.
     pub level: LogLevel,
@@ -894,7 +903,7 @@ impl LogConfig {
     pub fn resolved_path(&self) -> PathBuf {
         match &self.path {
             Some(path) => expand_home(path),
-            None => PathBuf::from(DEFAULT_LOG_PATH),
+            None => default_log_path(),
         }
     }
 }
