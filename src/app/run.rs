@@ -227,7 +227,17 @@ pub fn run() -> anyhow::Result<()> {
         Generic::new(display, Interest::READ, Mode::Level),
         |_, display, state| {
             // SAFETY: the display is never dropped while the loop is running.
-            unsafe { display.get_mut().dispatch_clients(state).unwrap() };
+            let dispatched = unsafe { display.get_mut().dispatch_clients(state) };
+            if let Err(err) = dispatched {
+                // A client that breaks the protocol is disconnected inside the dispatch, so an
+                // error here means the display itself is broken. The source is level-triggered:
+                // carrying on would spin on the same error. End the session the way a signal
+                // does, instead of panicking and losing every window without the cleanup.
+                tracing::error!("wayland display dispatch failed, shutting down: {err}");
+                state.app_restore_finish();
+                state.loop_signal.stop();
+                return Ok(PostAction::Remove);
+            }
             // Smithay does not report the owner of the clipboard going away.
             state.clipboard_check_owner();
             // `done` of an information object destroys it, so it can't go out mid-request.
