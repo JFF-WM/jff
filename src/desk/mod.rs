@@ -634,12 +634,22 @@ impl<W> Desk<W> {
     /// Whether the window is maximized: in that mode, or the maximized member of a container
     /// (see [`Desk::zoom_in_container`]).
     pub fn is_maximized(&self, pred: impl Fn(&W) -> bool) -> bool {
-        self.find_by(pred).is_some_and(|e| {
-            e.mode == WindowMode::Maximized
-                || e.container
-                    .and_then(|id| self.container(id))
-                    .is_some_and(|c| c.zoomed == Some(e.id))
-        })
+        self.find_by(pred)
+            .is_some_and(|e| self.entry_is_maximized(e))
+    }
+
+    /// [`Desk::is_maximized`] for an entry already in hand. For callers that describe every
+    /// window: asking by predicate searches the stack again for each question.
+    pub fn entry_is_maximized(&self, e: &Entry<W>) -> bool {
+        e.mode == WindowMode::Maximized
+            || e.container
+                .and_then(|id| self.container(id))
+                .is_some_and(|c| c.zoomed == Some(e.id))
+    }
+
+    /// [`Desk::is_above`] for an entry already in hand.
+    pub fn entry_is_above(&self, e: &Entry<W>) -> bool {
+        self.above_of(e)
     }
 
     pub fn mode_after_fullscreen(&self, pred: impl Fn(&W) -> bool) -> WindowMode {

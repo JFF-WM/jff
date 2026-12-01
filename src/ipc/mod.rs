@@ -1648,7 +1648,7 @@ impl JffState {
                 let size = entry.window.geometry().size;
                 size.w > 0 && size.h > 0
             })
-            .map(|entry| self.window_data(&entry.window, focused.as_ref()))
+            .map(|entry| self.window_info(&entry.window, Some(entry), focused.as_ref()))
             .collect()
     }
 
@@ -1683,12 +1683,9 @@ impl JffState {
             .collect()
     }
 
-    /// The container `window` is a member of, as a window says it.
-    fn container_ref(&self, window: &Window) -> Option<ContainerRef> {
-        let container = self
-            .desk
-            .container_of(|w| w == window)
-            .and_then(|id| self.desk.container(id))?;
+    /// The container the window of `entry` is a member of, as a window says it.
+    fn container_ref(&self, entry: &crate::desk::Entry<Window>) -> Option<ContainerRef> {
+        let container = self.desk.container(entry.container?)?;
         Some(ContainerRef {
             id: container.id().get(),
             name: container.name().map(str::to_owned),
@@ -1764,13 +1761,27 @@ impl JffState {
     /// What's known about a window. `focused` is the window that has the keyboard (asked once by
     /// callers that describe many windows).
     fn window_data(&self, window: &Window, focused: Option<&Window>) -> WindowInfo {
+        let entry = self.desk.find_by(|w| w == window);
+        self.window_info(window, entry, focused)
+    }
+
+    /// [`JffState::window_data`] for a window whose desk entry is in hand (`None`: the window
+    /// is not on the desk). Everything the desk knows is read from the entry itself: asking
+    /// `Desk` by predicate searches the whole stack once per question, and this runs for every
+    /// window on every event-loop iteration (`window_list`).
+    fn window_info(
+        &self,
+        window: &Window,
+        entry: Option<&crate::desk::Entry<Window>>,
+        focused: Option<&Window>,
+    ) -> WindowInfo {
         let id = window.user_data().get::<WindowId>().map_or(0, |id| id.0);
-        let pos = self.desk.pos_of(|w| w == window).unwrap_or_default();
+        let pos = entry.map(|e| e.pos).unwrap_or_default();
         let size = window.geometry().size;
-        let maximized = self.desk.is_maximized(|w| w == window);
-        let minimized = self.desk.is_minimized(|w| w == window);
+        let maximized = entry.is_some_and(|e| self.desk.entry_is_maximized(e));
+        let minimized = entry.is_some_and(|e| e.hidden.is_some() && !e.scratch);
         let focused = focused.is_some_and(|w| w == window);
-        let workspace = self.desk.workspace_of(|w| w == window).unwrap_or(0) + 1;
+        let workspace = entry.map_or(0, |e| e.workspace) + 1;
 
         let (mut app_id, mut title, mut fullscreen, mut tag, mut icon) =
             (None, None, false, None, None);
@@ -1811,15 +1822,15 @@ impl JffState {
             fullscreen,
             focused,
             urgent: self.is_urgent(window),
-            always_on_top: self.desk.is_above(|w| w == window),
-            sticky: self.desk.is_sticky(|w| w == window),
-            scratchpad: self.desk.is_scratch(|w| w == window),
-            hidden: self.desk.is_hidden(|w| w == window),
+            always_on_top: entry.is_some_and(|e| self.desk.entry_is_above(e)),
+            sticky: entry.is_some_and(|e| e.sticky),
+            scratchpad: entry.is_some_and(|e| e.scratch),
+            hidden: entry.is_some_and(|e| e.hidden.is_some()),
             frozen: self.is_window_frozen(window),
             output,
             workspace,
             pid: self.window_pid(window),
-            container: self.container_ref(window),
+            container: entry.and_then(|e| self.container_ref(e)),
             tag,
             icon,
         }
