@@ -2,8 +2,10 @@
 //!
 //! The kernel lists a laptop's panel under `/sys/class/backlight/`. jff writes `brightness`
 //! there when the session user may (a udev rule or the `video` group), and otherwise asks
-//! logind through `busctl`, which lets the active session set it without any privilege. The
-//! maths of a step and the choice of device are the pure [`crate::primitives::brightness`].
+//! logind through `busctl`, which lets the active session set it without any privilege. That
+//! starts a process, so it runs on a worker thread (presses that pile up are folded into the
+//! last level) and the next press starts from the level on its way, not the one sysfs still
+//! shows. The maths of a step and the choice of device are the pure [`crate::primitives::brightness`].
 //!
 //! External monitors have no backlight device. When the machine has none, jff drives the
 //! monitor under the pointer over DDC/CI with `ddcutil` (VCP feature 0x10) instead. That is slow
@@ -44,10 +46,22 @@ impl Backlight {
     }
 }
 
-/// The DDC worker's way in, started on the first use.
+/// The workers' way in, started on the first use.
 #[derive(Default)]
 pub struct Brightness {
     jobs: Option<mpsc::Sender<Job>>,
+    /// The backlight worker, for when sysfs is not writable.
+    logind: Option<mpsc::Sender<(String, u32)>>,
+    /// The level last asked of the backlight worker, until it reports. The next key press
+    /// starts from it, as sysfs still shows the old level.
+    pending: Option<(String, u32)>,
+}
+
+/// What the backlight worker did.
+struct Written {
+    name: String,
+    level: u32,
+    result: Result<(), String>,
 }
 
 /// One request for the DDC worker.
@@ -115,12 +129,15 @@ pub fn find() -> Result<Backlight, String> {
     })
 }
 
-/// Write `level` to the device: straight to sysfs, else through logind.
-fn write_level(name: &str, level: u32) -> Result<(), String> {
+/// Write `level` straight to sysfs. False when the session user may not.
+fn write_sysfs(name: &str, level: u32) -> bool {
     let path = Path::new(BACKLIGHT_DIR).join(name).join("brightness");
-    if fs::write(&path, level.to_string()).is_ok() {
-        return Ok(());
-    }
+    fs::write(&path, level.to_string()).is_ok()
+}
+
+/// Write `level` to the device through logind. Starts a process and waits for it, so it runs
+/// on the backlight worker, never on the event loop.
+fn write_logind(name: &str, level: u32) -> Result<(), String> {
     let status = Command::new("busctl")
         .args([
             "call",
@@ -145,20 +162,28 @@ fn write_level(name: &str, level: u32) -> Result<(), String> {
     }
 }
 
-/// Apply `change` to the panel's backlight and return it as it is now.
-pub fn apply(change: Change) -> Result<Backlight, String> {
-    let mut device = find()?;
-    let target = match change {
-        Change::Step(direction, step) => {
-            brightness::stepped(device.current, device.max, direction, step)
+/// The backlight worker: writes through logind one at a time. Writes that piled up while one
+/// ran are folded into the last level asked for, so a held key does not queue up a process per
+/// repeat.
+fn logind_worker(jobs: mpsc::Receiver<(String, u32)>, done: LoopSender<Written>) {
+    loop {
+        let Ok(mut latest) = jobs.recv() else {
+            return;
+        };
+        while let Ok(next) = jobs.try_recv() {
+            latest = next;
         }
-        Change::Set(percent) => brightness::level_for(percent, device.max),
-    };
-    if target != device.current {
-        write_level(&device.name, target)?;
-        device.current = target;
+        let (name, level) = latest;
+        let result = write_logind(&name, level);
+        let written = Written {
+            name,
+            level,
+            result,
+        };
+        if done.send(written).is_err() {
+            return;
+        }
     }
-    Ok(device)
 }
 
 /// Run `ddcutil` with `args` and give its output.
@@ -259,12 +284,90 @@ impl JffState {
         monitor: Option<String>,
     ) -> Result<Outcome, String> {
         match find() {
-            Ok(device) => match change {
-                Some(change) => apply(change),
-                None => Ok(device),
+            Ok(device) => {
+                let device = self.with_pending(device);
+                match change {
+                    Some(change) => self.apply_backlight(device, change),
+                    None => Ok(device),
+                }
+                .map(Outcome::Done)
             }
-            .map(Outcome::Done),
             Err(_) => self.ddc_queue(change, monitor).map(Outcome::Queued),
+        }
+    }
+
+    /// `device` at the level a write still on its way will leave it at.
+    fn with_pending(&self, mut device: Backlight) -> Backlight {
+        if let Some((name, level)) = &self.brightness.pending {
+            if *name == device.name {
+                device.current = *level;
+            }
+        }
+        device
+    }
+
+    /// Apply `change` to the panel's backlight and return it as it will be.
+    fn apply_backlight(
+        &mut self,
+        mut device: Backlight,
+        change: Change,
+    ) -> Result<Backlight, String> {
+        let target = match change {
+            Change::Step(direction, step) => {
+                brightness::stepped(device.current, device.max, direction, step)
+            }
+            Change::Set(percent) => brightness::level_for(percent, device.max),
+        };
+        if target != device.current {
+            self.write_backlight(&device.name, target)?;
+            device.current = target;
+        }
+        Ok(device)
+    }
+
+    /// Write `level`: straight to sysfs when the user may, else hand it to the backlight worker
+    /// (logind), which answers when it is done.
+    fn write_backlight(&mut self, name: &str, level: u32) -> Result<(), String> {
+        if write_sysfs(name, level) {
+            self.brightness.pending = None;
+            return Ok(());
+        }
+        if self.brightness.logind.is_none() {
+            let (done, results) = channel::<Written>();
+            self.loop_handle
+                .insert_source(results, |event, _, state| {
+                    if let Event::Msg(written) = event {
+                        state.backlight_written(written);
+                    }
+                })
+                .map_err(|err| format!("no event source for the backlight: {err}"))?;
+            let (jobs, queue) = mpsc::channel();
+            std::thread::Builder::new()
+                .name("jff-backlight".into())
+                .spawn(move || logind_worker(queue, done))
+                .map_err(|err| format!("could not start the backlight worker: {err}"))?;
+            self.brightness.logind = Some(jobs);
+        }
+        let jobs = self
+            .brightness
+            .logind
+            .as_ref()
+            .ok_or_else(|| "the backlight worker is not running".to_string())?;
+        jobs.send((name.to_owned(), level))
+            .map_err(|_| "the backlight worker stopped".to_string())?;
+        self.brightness.pending = Some((name.to_owned(), level));
+        Ok(())
+    }
+
+    /// The backlight worker wrote a level, or could not.
+    fn backlight_written(&mut self, written: Written) {
+        // A newer request may be on its way already: only the last one ends the wait.
+        if self.brightness.pending == Some((written.name, written.level)) {
+            self.brightness.pending = None;
+        }
+        if let Err(why) = written.result {
+            self.brightness.pending = None;
+            self.show_error("Brightness", &why);
         }
     }
 
