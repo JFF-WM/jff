@@ -3,10 +3,13 @@
 
 use super::*;
 
+mod hdr;
 pub mod policy;
 mod scene;
 mod signalling;
 mod stats;
+mod submit;
+mod zoom;
 
 impl JffState {
     /// Draw one frame to the monitor on `crtc` and queue it for the next vblank. Does nothing
@@ -341,123 +344,34 @@ impl JffState {
         // a texture first (this, or the zoomed frame below) are the ones clients hear about.
         let mut hdr_states = None;
         let mut hdr_failed = false;
-        if let Some(hdr) = lit.hdr.as_mut().filter(|_| hdr_scanout_try.is_none()) {
-            let space = hdr.space;
-            let pass = hdr.pass;
-            // The cursor leaves the scene, it is added again below, coded.
-            let plane_cursor = if hdr_cursor_plane && !elements.is_empty() {
-                elements.remove(0);
-                named_cursor.take()
-            } else {
-                None
-            };
-            let linear = hdr_frame::linearize(&mut *renderer, std::mem::take(&mut elements), space);
-            let lights = crate::render::effects::gamut::take_content_light();
-            if !hdr
-                .frame
-                .as_ref()
-                .is_some_and(|f| f.fits(&lit.output, &pass))
-            {
-                hdr.frame = match HdrFrame::new(&mut *renderer, &lit.output, pass) {
-                    Ok(frame) => Some(frame),
-                    Err(err) => {
-                        if note_hdr_fault(&mut lit.hdr_fault, HdrFault::Target) {
-                            tracing::warn!(
-                                "monitor {}: cannot make the HDR target: {err}",
-                                lit.output.name()
-                            );
-                        }
-                        None
-                    }
-                };
-            }
-            let background = if locked {
-                LOCKED_BACKGROUND
-            } else {
-                BACKGROUND
-            };
-            let clear = hdr_frame::clear_color(space, background);
-            // zoomed: the final pass draws the part around the pointer over the whole monitor
-            if let Some(frame) = hdr.frame.as_mut() {
-                frame.set_view(zoom.as_ref().map(|plan| plan.src(output_scale)));
-            }
-            match hdr
-                .frame
-                .as_mut()
-                .map(|f| f.render(&mut *renderer, &linear, clear, &lights))
-            {
-                Some(Ok((element, states))) => {
-                    hdr.content_peak = hdr.frame.as_ref().and_then(HdrFrame::content_peak);
-                    if lit.hdr_fault.take().is_some() {
-                        tracing::info!("monitor {}: the HDR frame draws again", lit.output.name());
-                    }
-                    elements.push(JffElement::Hdr(element));
-                    hdr_states = Some(states);
-                    if let Some((cursor, millis, loc)) = plane_cursor {
-                        let picture = cursor.frame(millis);
-                        let buffer = hdr.cursor.buffer(
-                            picture.serial,
-                            &picture.pixels,
-                            picture.size,
-                            space,
-                            &pass,
-                        );
-                        match MemoryRenderBufferRenderElement::from_buffer(
-                            &mut *renderer,
-                            loc,
-                            buffer,
-                            None,
-                            None,
-                            None,
-                            Kind::Cursor,
-                        ) {
-                            // in front of the frame
-                            Ok(element) => elements.insert(0, element.into()),
-                            Err(err) => {
-                                tracing::warn!("error importing the HDR cursor image: {err:?}")
-                            }
-                        }
-                    }
-                }
-                Some(Err(err)) => {
-                    if note_hdr_fault(&mut lit.hdr_fault, HdrFault::Draw) {
-                        tracing::warn!(
-                            "monitor {}: error drawing the HDR frame: {err}",
-                            lit.output.name()
-                        );
-                    }
-                    hdr.frame = None;
-                    hdr.content_peak = None;
-                    hdr_failed = true;
-                }
-                None => hdr_failed = true,
-            }
+        if hdr_scanout_try.is_none() && lit.hdr.is_some() {
+            let hdr::HdrOutcome { states, failed } = hdr::submit_hdr(
+                &mut *renderer,
+                lit,
+                &mut elements,
+                named_cursor.take(),
+                hdr_cursor_plane,
+                zoom.as_ref(),
+                output_scale,
+                locked,
+            );
+            hdr_states = states;
+            hdr_failed = failed;
         }
 
-        // Zoomed, on a monitor that is not HDR: the scene goes into a texture of its own and the
-        // part around the pointer is drawn enlarged over the whole monitor. A pointer kept at its
-        // size stays out of the texture and goes on top.
+        // Zoomed, on a monitor that is not HDR.
         if let (Some(plan), None) = (zoom.as_ref(), lit.hdr.as_ref()) {
-            let on_top = if cursor_zoomed.is_some() {
-                cursor_len
-            } else {
-                0
-            };
-            let scene = elements.split_off(on_top);
-            let clear = if locked {
-                LOCKED_BACKGROUND
-            } else {
-                BACKGROUND
-            };
-            match self
-                .zoom
-                .magnify(&mut *renderer, &lit.output, &scene, clear, plan)
-            {
-                Some((element, states)) => {
-                    elements.push(JffElement::Magnified(element));
-                    hdr_states = Some(states);
-                }
-                None => elements.extend(scene),
+            if let Some(states) = zoom::submit_zoomed(
+                &mut self.zoom,
+                &mut *renderer,
+                lit,
+                &mut elements,
+                plan,
+                cursor_zoomed.is_some(),
+                cursor_len,
+                locked,
+            ) {
+                hdr_states = Some(states);
             }
         }
 
@@ -470,101 +384,30 @@ impl JffState {
             }
         }
 
-        let mut queued = false;
-        // Whether the cursor went to the cursor plane in the frame just built, `None` when no
-        // frame was built.
-        let mut cursor_on_plane: Option<bool> = None;
-        // How long the CPU waited for the GPU to finish the frame, if it did.
-        let mut gpu_wait = None;
-        // The window did not reach the plane: draw the frame again through the HDR path.
-        let mut retry = false;
-        if !hdr_failed {
-            match lit.compositor.render_frame(
+        let submit::Submitted {
+            queued,
+            cursor_on_plane,
+            gpu_wait,
+            retry,
+        } = if hdr_failed {
+            submit::Submitted::default()
+        } else {
+            submit::submit_plain(
                 &mut *renderer,
+                lit,
+                &mut self.session_lock,
+                &self.desk,
                 &elements,
-                if locked || scanout {
-                    LOCKED_BACKGROUND
-                } else {
-                    BACKGROUND
+                hdr_states.as_ref(),
+                hdr_scanout_try,
+                submit::Show {
+                    flags: frame_flags,
+                    presentation,
+                    scanout,
+                    locked,
                 },
-                frame_flags,
-                presentation,
-            ) {
-                Ok(res) => {
-                    cursor_on_plane = Some(res.cursor_element.is_some());
-                    // The window was tried on the plane and the compositor put it in a copy: that
-                    // copy is not PQ-encoded for the panel, so it is dropped and the frame is
-                    // drawn through the HDR path.
-                    let declined = hdr_scanout_try.is_some()
-                        && !matches!(res.primary_element, PrimaryPlaneElement::Element(_));
-                    let is_empty = res.is_empty || declined;
-                    if declined {
-                        retry = true;
-                        if let Some(key) = hdr_scanout_try {
-                            if lit.hdr_scanout.declined != Some(key) {
-                                lit.hdr_scanout.declined = Some(key);
-                                tracing::info!(
-                                    "monitor {}: a PQ window is not scanned out while HDR: the buffer did not reach the primary plane",
-                                    lit.output.name()
-                                );
-                            }
-                        }
-                    }
-                    // debug log for direct scanout changes
-                    let on_plane = matches!(res.primary_element, PrimaryPlaneElement::Element(_));
-                    if on_plane != lit.scanning_out {
-                        lit.scanning_out = on_plane;
-                        tracing::debug!(
-                            "monitor {}: primary plane now shows {} (fullscreen cover: {scanout})",
-                            lit.output.name(),
-                            if on_plane {
-                                "the client's buffer (direct scanout)"
-                            } else {
-                                "the composited frame"
-                            },
-                        );
-                    }
-                    if !declined && res.needs_sync() {
-                        if let PrimaryPlaneElement::Swapchain(element) = res.primary_element {
-                            let waited = std::time::Instant::now();
-                            if let Err(err) = element.sync.wait() {
-                                tracing::warn!("error waiting for frame completion: {err:?}");
-                            }
-                            gpu_wait = Some(waited.elapsed());
-                        }
-                    }
-                    // Nothing new to show while locked: the screen already is the lock.
-                    if is_empty && locked && !declined {
-                        self.session_lock.presented_locked(&lit.output);
-                    }
-                    if !is_empty {
-                        if let Some(dmabuf_feedback) = &lit.dmabuf_feedback {
-                            send_surface_feedback(
-                                &self.desk,
-                                &lit.output,
-                                hdr_states.as_ref().unwrap_or(&res.states),
-                                Some(dmabuf_feedback),
-                                scanout,
-                            );
-                        }
-                        let feedback = crate::protocol::presentation::take_feedback(
-                            &self.desk,
-                            &lit.output,
-                            hdr_states.as_ref().unwrap_or(&res.states),
-                        );
-                        match lit.compositor.queue_frame(feedback) {
-                            Ok(()) => {
-                                queued = true;
-                                lit.async_flip = nerd.async_flip;
-                                lit.locked_frame = locked;
-                            }
-                            Err(err) => tracing::warn!("error queueing frame: {err}"),
-                        }
-                    }
-                }
-                Err(err) => tracing::warn!("error rendering frame: {err}"),
-            }
-        }
+            )
+        };
 
         // Stats for nerds: what this frame did.
         stats::record_frame_stats(

@@ -1,0 +1,135 @@
+//! Giving a frame to the output's compositor, and queueing it for the vblank.
+
+use super::super::*;
+
+/// What came of submitting the frame.
+#[derive(Default)]
+pub(super) struct Submitted {
+    /// The frame was queued for the next vblank.
+    pub queued: bool,
+    /// Whether the cursor went to the cursor plane in the frame just built, `None` when no
+    /// frame was built.
+    pub cursor_on_plane: Option<bool>,
+    /// How long the CPU waited for the GPU to finish the frame, if it did.
+    pub gpu_wait: Option<Duration>,
+    /// The window did not reach the plane: draw the frame again through the HDR path.
+    pub retry: bool,
+}
+
+/// How the frame is shown, as `frame_policy` decided.
+pub(super) struct Show {
+    pub flags: FrameFlags,
+    pub presentation: PresentationMode,
+    /// A window is on the primary plane (direct scanout, or tried on an HDR monitor).
+    pub scanout: bool,
+    pub locked: bool,
+}
+
+/// Render `elements` through the monitor's compositor and queue the frame. A window tried on
+/// the primary plane that did not get there sets `retry`, and the caller draws the frame
+/// again.
+pub(super) fn submit_plain(
+    renderer: &mut GlesRenderer,
+    lit: &mut TtyOutput,
+    session_lock: &mut crate::protocol::session_lock::SessionLock,
+    desk: &Desk<Window>,
+    elements: &[JffElement],
+    hdr_states: Option<&RenderElementStates>,
+    hdr_scanout_try: Option<Tried>,
+    show: Show,
+) -> Submitted {
+    let Show {
+        flags: frame_flags,
+        presentation,
+        scanout,
+        locked,
+    } = show;
+    let async_flip = matches!(presentation, PresentationMode::Async);
+    let mut out = Submitted::default();
+    match lit.compositor.render_frame(
+        &mut *renderer,
+        elements,
+        if locked || scanout {
+            LOCKED_BACKGROUND
+        } else {
+            BACKGROUND
+        },
+        frame_flags,
+        presentation,
+    ) {
+        Ok(res) => {
+            out.cursor_on_plane = Some(res.cursor_element.is_some());
+            // The window was tried on the plane and the compositor put it in a copy: that
+            // copy is not PQ-encoded for the panel, so it is dropped and the frame is
+            // drawn through the HDR path.
+            let declined = hdr_scanout_try.is_some()
+                && !matches!(res.primary_element, PrimaryPlaneElement::Element(_));
+            let is_empty = res.is_empty || declined;
+            if declined {
+                out.retry = true;
+                if let Some(key) = hdr_scanout_try {
+                    if lit.hdr_scanout.declined != Some(key) {
+                        lit.hdr_scanout.declined = Some(key);
+                        tracing::info!(
+                            "monitor {}: a PQ window is not scanned out while HDR: the buffer did not reach the primary plane",
+                            lit.output.name()
+                        );
+                    }
+                }
+            }
+            // debug log for direct scanout changes
+            let on_plane = matches!(res.primary_element, PrimaryPlaneElement::Element(_));
+            if on_plane != lit.scanning_out {
+                lit.scanning_out = on_plane;
+                tracing::debug!(
+                    "monitor {}: primary plane now shows {} (fullscreen cover: {scanout})",
+                    lit.output.name(),
+                    if on_plane {
+                        "the client's buffer (direct scanout)"
+                    } else {
+                        "the composited frame"
+                    },
+                );
+            }
+            if !declined && res.needs_sync() {
+                if let PrimaryPlaneElement::Swapchain(element) = res.primary_element {
+                    let waited = std::time::Instant::now();
+                    if let Err(err) = element.sync.wait() {
+                        tracing::warn!("error waiting for frame completion: {err:?}");
+                    }
+                    out.gpu_wait = Some(waited.elapsed());
+                }
+            }
+            // Nothing new to show while locked: the screen already is the lock.
+            if is_empty && locked && !declined {
+                session_lock.presented_locked(&lit.output);
+            }
+            if !is_empty {
+                if let Some(dmabuf_feedback) = &lit.dmabuf_feedback {
+                    send_surface_feedback(
+                        desk,
+                        &lit.output,
+                        hdr_states.unwrap_or(&res.states),
+                        Some(dmabuf_feedback),
+                        scanout,
+                    );
+                }
+                let feedback = crate::protocol::presentation::take_feedback(
+                    desk,
+                    &lit.output,
+                    hdr_states.unwrap_or(&res.states),
+                );
+                match lit.compositor.queue_frame(feedback) {
+                    Ok(()) => {
+                        out.queued = true;
+                        lit.async_flip = async_flip;
+                        lit.locked_frame = locked;
+                    }
+                    Err(err) => tracing::warn!("error queueing frame: {err}"),
+                }
+            }
+        }
+        Err(err) => tracing::warn!("error rendering frame: {err}"),
+    }
+    out
+}
