@@ -2,8 +2,8 @@
 
 use jff_wm::primitives::layout::{
     arrange, bounds, carry_pos, center_in, clamp_to_rects, cycle, dialog_pos, edge_warp, fit_into,
-    hot_corner_barrier, hot_corner_rect, inside_any_corner, intersects, nearest, neighbor,
-    reachable, Direction, MonitorTarget, Rect,
+    hot_corner_barrier, hot_corner_rect, inside_any_corner, intersects, nearest, nearest_rect,
+    neighbor, reachable, Direction, MonitorTarget, Rect,
 };
 
 const A: Rect = (0, 0, 1920, 1080);
@@ -48,6 +48,15 @@ fn nearest_prefers_the_containing_monitor() {
     assert_eq!(nearest((2000.0, 10.0), &[A, B]), Some(1));
     assert_eq!(nearest((5000.0, 10.0), &[A, B]), Some(1));
     assert_eq!(nearest((0.0, 0.0), &[]), None);
+}
+
+#[test]
+fn nearest_rect_is_nearest_without_the_slice() {
+    for p in [(2000.0, 10.0), (5000.0, 10.0), (0.0, 0.0), (1920.0, 1100.0)] {
+        let by_index = nearest(p, &[A, B]).map(|i| [A, B][i]);
+        assert_eq!(nearest_rect(p, [A, B].into_iter()), by_index);
+    }
+    assert_eq!(nearest_rect((0.0, 0.0), std::iter::empty()), None);
 }
 
 #[test]

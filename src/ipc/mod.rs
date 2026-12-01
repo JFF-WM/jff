@@ -411,6 +411,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use anyhow::{bail, Context};
 use smithay::backend::input::{ButtonState, InputTime};
@@ -1602,22 +1603,30 @@ impl JffState {
     /// Every visible window, top-to-bottom stacking order. `windows`, `status` and the `watch`
     /// snapshot all come from here, so they can't disagree.
     pub(crate) fn window_list(&self) -> Vec<WindowInfo> {
+        // Not shared (nothing else holds the list): it is handed over as it is, not copied.
+        let list = self.window_list_shared();
+        Arc::try_unwrap(list).unwrap_or_else(|shared| (*shared).clone())
+    }
+
+    /// [`JffState::window_list`] without a copy: while the list is shared, every caller gets
+    /// the same one. For callers that only read it.
+    pub(crate) fn window_list_shared(&self) -> Arc<Vec<WindowInfo>> {
         {
             let memo = self
                 .window_list_memo
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             if let (true, Some(list)) = &*memo {
-                return list.clone();
+                return Arc::clone(list);
             }
         }
-        let list = self.build_window_list();
+        let list = Arc::new(self.build_window_list());
         let mut memo = self
             .window_list_memo
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if memo.0 {
-            memo.1 = Some(list.clone());
+            memo.1 = Some(Arc::clone(&list));
         }
         list
     }

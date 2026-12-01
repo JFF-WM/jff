@@ -35,6 +35,13 @@ impl JffState {
     /// stays closed until the next time. Only the monitor the pointer is on opens it, the
     /// overview takes the pointer and the keyboard.
     pub fn auto_open_overview(&mut self) {
+        // Nothing to watch for while the option is off, and this runs on every wake. What was
+        // seen is forgotten: turned on again (a config reload), a monitor is only recorded the
+        // first time, as at start-up.
+        if !self.config.overview().auto_open {
+            self.overview_auto.clear();
+            return;
+        }
         let mut seen: HashMap<String, (usize, bool)> = HashMap::new();
         let mut open_on: Option<Output> = None;
         let active = self.active_output_name();
@@ -42,7 +49,7 @@ impl JffState {
             let name = output.name();
             let state = (
                 self.desk.current_on(&name),
-                self.windows_on(output_rect(output)).is_empty(),
+                !self.has_windows_on(output_rect(output)),
             );
             // The first look at a monitor only records it: nothing opens at start-up or when a
             // monitor is plugged in.
@@ -130,14 +137,22 @@ impl JffState {
     pub(super) fn windows_on(&self, rect: Rect) -> Vec<Window> {
         self.desk
             .top_down()
-            .filter(|entry| {
-                let size = entry.window.geometry().size;
-                size.w > 0
-                    && size.h > 0
-                    && self.rect_for_window(entry.pos, (size.w, size.h)) == rect
-            })
+            .filter(|entry| self.window_is_on(entry, rect))
             .map(|entry| entry.window.clone())
             .collect()
+    }
+
+    /// Whether [`JffState::windows_on`] would find a window, without making the list.
+    fn has_windows_on(&self, rect: Rect) -> bool {
+        self.desk
+            .top_down()
+            .any(|entry| self.window_is_on(entry, rect))
+    }
+
+    /// Whether the window of `entry` has a size and sits on the monitor at `rect`.
+    fn window_is_on(&self, entry: &crate::desk::Entry<Window>, rect: Rect) -> bool {
+        let size = entry.window.geometry().size;
+        size.w > 0 && size.h > 0 && self.rect_for_window(entry.pos, (size.w, size.h)) == rect
     }
 
     /// Open the overview. No-op while a move or resize is going on. With no windows it still

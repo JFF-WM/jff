@@ -162,7 +162,10 @@ pub struct JffState {
     pub commit_batch: crate::feature::outputs::CommitBatch,
     /// `window_list` while the publishers of one event-loop iteration share it: whether
     /// sharing is on, and the list once someone asked for it (see `share_window_list`).
-    pub window_list_memo: std::sync::Mutex<(bool, Option<Vec<crate::ipc::events::WindowInfo>>)>,
+    pub window_list_memo: std::sync::Mutex<(
+        bool,
+        Option<std::sync::Arc<Vec<crate::ipc::events::WindowInfo>>>,
+    )>,
     /// The `wl_output` global of every active output, by output name.
     pub output_globals: HashMap<String, GlobalId>,
     /// Globals of unplugged outputs and who still has to acknowledge their removal: destroyed

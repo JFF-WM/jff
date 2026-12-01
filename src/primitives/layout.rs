@@ -104,6 +104,16 @@ pub fn nearest(p: (f64, f64), rects: &[Rect]) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
+/// [`nearest`] for monitors that are not in a slice: the rect itself, so a caller that has the
+/// monitors in a list of another kind does not have to copy them into a `Vec` first. The
+/// first of several equally near ones wins, as with `nearest`.
+pub fn nearest_rect(p: (f64, f64), rects: impl Iterator<Item = Rect>) -> Option<Rect> {
+    rects
+        .map(|r| (r, distance_sq(r, p)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(r, _)| r)
+}
+
 /// Keep a pointer on some monitor: unchanged when already on one, otherwise pulled to the
 /// closest point of the closest monitor.
 pub fn clamp_to_rects(p: (f64, f64), rects: &[Rect]) -> (f64, f64) {

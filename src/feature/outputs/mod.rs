@@ -345,10 +345,12 @@ impl JffState {
 
     /// Monitor a window of `size` at `pos` belongs to: the one under its center.
     pub fn rect_for_window(&self, pos: (i32, i32), size: (i32, i32)) -> Rect {
-        let rects = self.output_rects();
-        layout::nearest(layout::center(pos, size), &rects)
-            .map(|i| rects[i])
-            .unwrap_or(NO_OUTPUT)
+        // Called for every window on every event-loop iteration (`window_list`): no `Vec`.
+        layout::nearest_rect(
+            layout::center(pos, size),
+            self.outputs.iter().map(output_rect),
+        )
+        .unwrap_or(NO_OUTPUT)
     }
 
     /// Start using a monitor: advertise it, lay it out with the others.

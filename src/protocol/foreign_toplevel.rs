@@ -71,6 +71,18 @@ struct Info {
 }
 
 impl Info {
+    /// Whether this is what [`Info::from_window`] makes of `window`, found without copying the
+    /// strings: most windows are the same as last time, on every event-loop iteration.
+    fn is_same_as(&self, window: &WindowInfo, minimized: bool) -> bool {
+        self.title == window.title.as_deref().unwrap_or_default()
+            && self.app_id == window.app_id.as_deref().unwrap_or_default()
+            && self.output == window.output
+            && self.maximized == window.maximized
+            && self.minimized == minimized
+            && self.fullscreen == window.fullscreen
+            && self.activated == window.focused
+    }
+
     fn from_window(window: &WindowInfo, minimized: bool) -> Self {
         Self {
             title: window.title.clone().unwrap_or_default(),
@@ -194,7 +206,7 @@ impl JffState {
             return;
         }
 
-        let windows = self.window_list();
+        let windows = self.window_list_shared();
         let parents = self.window_parents();
         let minimized: Vec<u64> = self
             .desk
@@ -202,8 +214,8 @@ impl JffState {
             .filter(|entry| entry.hidden.is_some())
             .filter_map(|entry| entry.window.user_data().get::<WindowId>().map(|id| id.0))
             .collect();
-        let outputs = self.outputs.clone();
-        let display = self.display_handle.clone();
+        let outputs = self.outputs.as_slice();
+        let display = &self.display_handle;
         let ft = &mut self.foreign_toplevel;
 
         // Windows that went away.
@@ -219,15 +231,16 @@ impl JffState {
         ft.rectangles
             .retain(|id, _| windows.iter().any(|v| v.id == *id));
 
-        for window in &windows {
-            let info = Info::from_window(window, minimized.contains(&window.id));
+        for window in windows.iter() {
+            let hidden = minimized.contains(&window.id);
             match ft.toplevels.iter_mut().find(|t| t.id == window.id) {
                 // Not new: send what changed.
                 Some(toplevel) => {
                     toplevel.handles.retain(|(_, handle)| handle.is_alive());
-                    if toplevel.last == info {
+                    if toplevel.last.is_same_as(window, hidden) {
                         continue;
                     }
+                    let info = Info::from_window(window, hidden);
                     for (_, handle) in &toplevel.handles {
                         send_changes(handle, Some(&toplevel.last), &info, &outputs);
                     }
@@ -237,7 +250,7 @@ impl JffState {
                 None => {
                     let mut toplevel = Toplevel {
                         id: window.id,
-                        last: info,
+                        last: Info::from_window(window, hidden),
                         parent: None,
                         handles: Vec::new(),
                     };
