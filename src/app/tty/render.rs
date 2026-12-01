@@ -3,6 +3,7 @@
 
 use super::*;
 
+pub mod policy;
 mod signalling;
 
 impl JffState {
@@ -577,58 +578,27 @@ impl JffState {
                 },
             );
         }
-        let frame_flags = if direct_scanout {
-            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
-        } else if hdr_scanout_try.is_some() {
-            // Only a buffer in the swapchain's format, and no plane for the cursor: its pixels
-            // would not be taken as PQ.
-            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT
-        } else if flush_scanout {
-            // A maximized window filling an SDR monitor: its buffer may go to the primary plane
-            // in any format, a toast or panel above it may take an overlay plane, and the
-            // cursor its own. When one of them cannot, the compositor draws the frame.
-            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY
-                | FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT
-                | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
-        } else if hdr_space.is_none() {
-            // A composited frame on an SDR monitor. Elements may go to the primary, overlay
-            // and cursor planes. The cursor on its own plane means moving the pointer neither
-            // redraws the desktop nor puts the cursor in the frame. The cursor elements are
-            // plain surface or memory elements drawn outside the colour-conversion scope, so
-            // the plane shows what the renderer would have, and the CRTC gamma (night light)
-            // applies to every plane. Screencopy and screenshots build their own frame and are
-            // not affected. If a plane cannot take an element, the compositor draws it into the
-            // frame as before.
-            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT
-                | FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT
-                | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
-        } else {
-            // An HDR monitor: the frame is composited into its own texture and encoded by the
-            // final pass, which a cursor on a plane would skip. A cursor that is coded on its
-            // own (`hdr_cursor_plane`) may take the plane, nothing else may.
-            if hdr_cursor_plane {
-                FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
-            } else {
-                FrameFlags::empty()
-            }
-        };
-
-        let cursor_plane_allowed = frame_flags.contains(FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT);
-
-        // Tearing: a fullscreen window covering the monitor that asked for it. The compositor
-        // falls back to a vsync flip when the frame can't be flipped async.
-        let presentation = if scanout
+        // Which planes may take what the frame holds, and whether it waits for the vblank. A
+        // fullscreen window covering the monitor that asked for tearing gets it.
+        let tearing = scanout
             && self.config.allow_tearing()
             && crate::protocol::layer_shell::fullscreen_wants_tearing(
                 &self.desk,
                 rect,
                 self.config.force_tearing(),
-            ) {
-            PresentationMode::Async
-        } else {
-            PresentationMode::VSync
-        };
-
+            );
+        let policy::FramePolicy {
+            flags: frame_flags,
+            presentation,
+        } = policy::frame_policy(&policy::PolicyInput {
+            direct_scanout,
+            hdr_scanout_try: hdr_scanout_try.is_some(),
+            flush_scanout,
+            hdr: hdr_space.is_some(),
+            hdr_cursor_plane,
+            tearing,
+        });
+        let cursor_plane_allowed = frame_flags.contains(FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT);
         let nerd_async = matches!(presentation, PresentationMode::Async);
 
         // HDR: composite in the working space, then hand the output's compositor the one

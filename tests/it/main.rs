@@ -24,6 +24,7 @@ mod desk;
 mod desk_container;
 mod edid;
 mod frame_clock;
+mod frame_policy;
 mod gamut;
 mod geom;
 mod grab_move;

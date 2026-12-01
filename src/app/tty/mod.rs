@@ -15,7 +15,7 @@
 mod cross_gpu;
 mod device;
 mod events;
-mod render;
+pub mod render;
 mod startup;
 
 use std::collections::{HashMap, HashSet};
