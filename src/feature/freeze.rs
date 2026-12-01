@@ -214,14 +214,8 @@ fn send_signal(fd: &OwnedFd, signal: libc::c_int) -> std::io::Result<()> {
 
 /// Whether the process has exited (a pidfd is readable then), a zombie included.
 fn exited(fd: &OwnedFd) -> bool {
-    let mut poll = libc::pollfd {
-        fd: fd.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: one valid `pollfd`, timeout 0 so it never blocks.
-    let rc = unsafe { libc::poll(&mut poll, 1, 0) };
-    rc > 0 && poll.revents & libc::POLLIN != 0
+    crate::sys::poll_in(fd, Duration::ZERO)
+        .is_ok_and(|ready| ready.contains(rustix::event::PollFlags::IN))
 }
 
 /// The pid the pidfd was made for, from its `fdinfo`. `None` when the process is gone and

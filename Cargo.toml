@@ -39,6 +39,8 @@ wayland-client = "0.31"
 signal-hook = "0.3"
 # Ask the satellite to stop with SIGTERM (`feature/xwayland.rs`).
 libc = "0.2"
+# Safe `pipe2`, `poll`, `pidfd_open` and `fstat` (`sys.rs`). Smithay already depends on it.
+rustix = { version = "1", features = ["event", "fs", "pipe", "process"] }
 
 [dependencies.smithay]
 git = "https://github.com/killown/smithay"

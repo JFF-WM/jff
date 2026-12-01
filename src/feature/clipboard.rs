@@ -7,7 +7,7 @@
 
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -411,14 +411,7 @@ impl JffState {
 /// another process, and it stays blocking: the file description is shared with the app, and
 /// an app that wrote to a non-blocking pipe would get `EAGAIN` it does not expect.
 fn make_pipe() -> Option<(OwnedFd, OwnedFd)> {
-    let mut fds: [libc::c_int; 2] = [-1, -1];
-    // SAFETY: `fds` has room for the two descriptors `pipe2` writes.
-    let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
-    if rc != 0 {
-        return None;
-    }
-    // SAFETY: `pipe2` succeeded, so both are open descriptors that nothing else owns.
-    Some(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+    crate::sys::pipe_cloexec().ok()
 }
 
 /// Read `read_end` on a thread of its own and answer on `sender`. False when the thread could
@@ -456,7 +449,7 @@ fn read_all(mut file: File, max_bytes: usize, timeout: Duration) -> Option<Vec<u
     let mut chunk = [0u8; 64 * 1024];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() || !wait_readable(file.as_raw_fd(), left) {
+        if left.is_zero() || !wait_readable(&file, left) {
             return None;
         }
         match file.read(&mut chunk) {
@@ -476,19 +469,13 @@ fn read_all(mut file: File, max_bytes: usize, timeout: Duration) -> Option<Vec<u
 }
 
 /// Wait until `fd` has data or hangs up. False on a timeout or an error.
-fn wait_readable(fd: RawFd, timeout: Duration) -> bool {
-    let millis = i32::try_from(timeout.as_millis().max(1)).unwrap_or(i32::MAX);
-    let mut poll_fd = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
+fn wait_readable(fd: impl AsFd, timeout: Duration) -> bool {
+    let timeout = timeout.max(Duration::from_millis(1));
     loop {
-        // SAFETY: one valid `pollfd`, and a count of 1.
-        let rc = unsafe { libc::poll(&mut poll_fd, 1, millis) };
-        if rc < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-            continue;
+        match crate::sys::poll_in(&fd, timeout) {
+            Ok(ready) => return !ready.is_empty(),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
         }
-        return rc > 0;
     }
 }

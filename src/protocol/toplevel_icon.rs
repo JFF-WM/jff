@@ -229,6 +229,11 @@ fn read_picture(buffer: &WlBuffer) -> Option<(Vec<u8>, u32, u32)> {
         if stride < width * 4 || offset + stride * (height - 1) + width * 4 > len {
             return None;
         }
+        // SAFETY: `ptr` and `len` come from `with_buffer_contents` and are valid for this
+        // closure only, the slice does not leave it. The check above keeps every row read
+        // (`offset + stride * (height - 1) + width * 4`) inside `len`. The client may change
+        // the pool meanwhile, which only changes pixel values, and a truncated pool is
+        // handled by Smithay's SIGBUS guard around the closure.
         let pool = unsafe { std::slice::from_raw_parts(ptr, len) };
         let mut rgba = Vec::with_capacity(width * height * 4);
         for y in 0..height {

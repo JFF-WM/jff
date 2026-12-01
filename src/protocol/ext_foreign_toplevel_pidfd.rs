@@ -65,23 +65,12 @@ pub fn peer_pidfd(stream: &std::os::unix::net::UnixStream) -> Option<OwnedFd> {
 
 /// A pidfd for `pid` from `pidfd_open(2)`, the fallback for a kernel without `SO_PEERPIDFD`.
 pub(crate) fn open_pidfd(pid: u32) -> Option<OwnedFd> {
-    // SAFETY: `pidfd_open` only reads its two integer arguments.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
-    if fd < 0 {
-        return None;
-    }
-    // SAFETY: on success the kernel made a new descriptor that nothing else owns.
-    Some(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) })
+    crate::sys::pidfd_open(pid).ok()
 }
 
 /// The pidfs inode of a pidfd: a 64-bit id the kernel never gives to a second process.
-pub fn pidfd_inode(fd: &impl AsRawFd) -> Option<u64> {
-    // SAFETY: `stat` is plain data and `fstat` fills it for an open descriptor.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
-        return None;
-    }
-    Some(st.st_ino as u64)
+pub fn pidfd_inode(fd: &impl AsFd) -> Option<u64> {
+    crate::sys::inode(fd).ok()
 }
 
 /// Whether pidfds have their own inode each (pidfs, Linux 6.9+). Before that every pidfd shares
@@ -97,8 +86,7 @@ pub(crate) fn pidfs_supported() -> bool {
         };
         // Any other process will do: the parent first (same user almost always), pid 1 as the
         // fallback. Without a second process to compare with, the feature stays off.
-        // SAFETY: `getppid` takes no arguments and cannot fail.
-        let parent = unsafe { libc::getppid() } as u32;
+        let parent = std::os::unix::process::parent_id();
         [parent, 1]
             .into_iter()
             .filter(|&pid| pid != 0 && pid != me)
@@ -117,34 +105,22 @@ pub fn process_state(pid: u32, proc_id: Option<u64>) -> ProcessState {
     if !pidfs_supported() {
         return ProcessState::Unknown;
     }
-    // SAFETY: `pidfd_open` only reads its two integer arguments.
-    let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
-    if raw < 0 {
-        return if std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-            ProcessState::Dead
-        } else {
-            ProcessState::Unknown
-        };
-    }
-    // SAFETY: on success the kernel made a new descriptor that nothing else owns.
-    let fd = unsafe { OwnedFd::from_raw_fd(raw as libc::c_int) };
+    let fd = match crate::sys::pidfd_open(pid) {
+        Ok(fd) => fd,
+        Err(err) if err.raw_os_error() == Some(libc::ESRCH) => return ProcessState::Dead,
+        Err(_) => return ProcessState::Unknown,
+    };
     match pidfd_inode(&fd) {
         Some(id) if id == proc_id => {}
         // A different process has the pid now.
         Some(_) => return ProcessState::Dead,
         None => return ProcessState::Unknown,
     }
-    let mut poll = libc::pollfd {
-        fd: fd.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: one valid `pollfd`, timeout 0 so it never blocks.
-    let rc = unsafe { libc::poll(&mut poll, 1, 0) };
-    match rc {
-        r if r > 0 && poll.revents & libc::POLLIN != 0 => ProcessState::Dead,
-        r if r >= 0 => ProcessState::Alive,
-        _ => ProcessState::Unknown,
+    // Readable once the process exited.
+    match crate::sys::poll_in(&fd, std::time::Duration::ZERO) {
+        Ok(ready) if ready.contains(rustix::event::PollFlags::IN) => ProcessState::Dead,
+        Ok(_) => ProcessState::Alive,
+        Err(_) => ProcessState::Unknown,
     }
 }
 
