@@ -125,16 +125,24 @@ impl crate::state::JffState {
     /// drawing while one may be waiting. (Smithay's `CommitTimerBarrierState` may be able to
     /// say when the next one is due, which would be more precise, but I did not verify it.)
     pub(crate) fn commit_timers_in_use(&self) -> bool {
-        let mut used = false;
+        let mut pending = false;
         for output in &self.outputs {
+            if pending {
+                break;
+            }
             self.for_each_shown_surface(output, |_, states| {
-                used |= states
-                    .data_map
-                    .get::<CommitTimerBarrierStateUserData>()
-                    .is_some();
+                if pending {
+                    return;
+                }
+                // Only a timed commit that is still waiting needs the monitor to keep drawing:
+                // a client that merely *can* use commit timing (a video at 24 fps on a 144 Hz
+                // monitor) no longer pins the monitor at its full refresh rate.
+                if let Some(timer) = states.data_map.get::<CommitTimerBarrierStateUserData>() {
+                    pending = timer.lock().unwrap().next_deadline().is_some();
+                }
             });
         }
-        used
+        pending
     }
 
     /// Clear the wp_fifo_v1 barriers of everything shown on `output`, so the commits waiting on

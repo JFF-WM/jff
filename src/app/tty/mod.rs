@@ -19,6 +19,7 @@ pub mod render;
 mod startup;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
@@ -143,6 +144,25 @@ type GbmDrmCompositor = DrmCompositor<
     DeviceFd,
 >;
 
+/// Every distinct feedback handed out so far, see [`intern_dmabuf_feedback`].
+static INTERNED_FEEDBACK: Mutex<Vec<DmabufFeedback>> = Mutex::new(Vec::new());
+
+/// Return the shared instance of `feedback`, adding it on first sight.
+///
+/// Smithay skips `set_feedback` through `Arc::ptr_eq`, and compares the format tables
+/// entry by entry when the pointers differ. A surface keeps the instance it was created with
+/// when an equal one is set, so equal feedbacks held in separate allocations (the global's
+/// default, each monitor's render feedback) cost that deep comparison for every surface on
+/// every frame. One instance per distinct content keeps every comparison on the pointer path.
+pub(crate) fn intern_dmabuf_feedback(feedback: DmabufFeedback) -> DmabufFeedback {
+    let mut known = INTERNED_FEEDBACK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = known.iter().find(|known| **known == feedback) {
+        return existing.clone();
+    }
+    known.push(feedback.clone());
+    feedback
+}
+
 /// The two dmabuf feedbacks a monitor's surfaces can get.
 struct SurfaceDmabufFeedback {
     /// What the renderer can import. For surfaces that get composited.
@@ -197,9 +217,11 @@ fn build_dmabuf_feedback(
         scanout_formats.len(),
         overlay_formats.len(),
     );
-    let render = DmabufFeedbackBuilder::new(main_device, texture_formats.iter().copied())
-        .build()
-        .ok()?;
+    let render = intern_dmabuf_feedback(
+        DmabufFeedbackBuilder::new(main_device, texture_formats.iter().copied())
+            .build()
+            .ok()?,
+    );
     let scanout = if scanout_formats.is_empty() && overlay_formats.is_empty() {
         render.clone()
     } else {
@@ -220,7 +242,7 @@ fn build_dmabuf_feedback(
                 0..=u32::MAX,
             );
         }
-        builder.build().ok()?
+        intern_dmabuf_feedback(builder.build().ok()?)
     };
     Some(SurfaceDmabufFeedback { render, scanout })
 }
@@ -234,9 +256,11 @@ fn render_only_feedback(
 ) -> Option<SurfaceDmabufFeedback> {
     let main_device = render_node?.dev_id();
     let formats: FormatSet = renderer.dmabuf_formats().into_iter().collect();
-    let render = DmabufFeedbackBuilder::new(main_device, formats.iter().copied())
-        .build()
-        .ok()?;
+    let render = intern_dmabuf_feedback(
+        DmabufFeedbackBuilder::new(main_device, formats.iter().copied())
+            .build()
+            .ok()?,
+    );
     Some(SurfaceDmabufFeedback {
         render: render.clone(),
         scanout: render,

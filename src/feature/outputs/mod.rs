@@ -1,7 +1,6 @@
 //! Monitors in the shared desktop space: where each one sits, and what that means for windows
 //! and the pointer. Backend-agnostic, the TTY backend calls in when monitors come and go.
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::Ordering;
@@ -582,7 +581,7 @@ impl JffState {
         outputs: &[(&Output, Rect)],
         covers: &[Option<WindowId>],
     ) -> u64 {
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = FastHasher::default();
         outputs.len().hash(&mut hasher);
         for (output, rect) in outputs {
             output.name().hash(&mut hasher);
@@ -746,6 +745,42 @@ fn set_suspended(toplevel: &smithay::wayland::shell::xdg::ToplevelSurface, suspe
     }
 }
 
+/// A small non-cryptographic hasher (FxHash). The signatures below only tell whether something
+/// changed since the last pass, so SipHash's protection against crafted input buys nothing,
+/// and they are computed on every frame.
+#[derive(Default)]
+struct FastHasher(u64);
+
+impl std::hash::Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            self.write_u64(u64::from_le_bytes(<[u8; 8]>::try_from(chunk).unwrap()));
+        }
+        for &byte in chunks.remainder() {
+            self.write_u64(u64::from(byte));
+        }
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_u16(&mut self, n: u16) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
 /// Whether a commit may ask for frames on the monitors that show its window only, instead of on
 /// all of them. Off unless `JFF_NARROW_REDRAW` is set: see `JffState::queue_redraw_for_commit`.
 fn narrow_redraws() -> bool {
@@ -859,7 +894,7 @@ impl JffState {
     /// where each window is and what room it takes with its popups, which one has the focus.
     /// A batch of requests that leaves it as it was has only changed buffers.
     fn scene_signature(&self) -> u64 {
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = FastHasher::default();
         self.outputs.len().hash(&mut hasher);
         for output in &self.outputs {
             output.name().hash(&mut hasher);

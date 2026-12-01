@@ -411,6 +411,10 @@ pub struct JffState {
     pub last_snapshot: Option<crate::ipc::events::Snapshot>,
     /// Events that are not a change of the snapshot (button presses), sent with the next diff.
     pub pending_events: Vec<crate::ipc::events::Event>,
+    /// When the event loop last built a snapshot for the watchers (see `publish_events_paced`).
+    pub events_published_at: Option<Instant>,
+    /// A timer is set to wake the loop when the wait before the next snapshot is over.
+    pub events_timer_armed: bool,
     /// Id of the window an interactive move grab is dragging, for the `drag` watch event.
     pub dragging_window: Option<u64>,
 
@@ -554,7 +558,8 @@ impl JffState {
             let feedback = match render_node {
                 Ok(Some(node)) => DmabufFeedbackBuilder::new(node.dev_id(), formats.clone())
                     .build()
-                    .ok(),
+                    .ok()
+                    .map(crate::app::tty::intern_dmabuf_feedback),
                 _ => None,
             };
             match feedback {
@@ -803,6 +808,8 @@ impl JffState {
             next_subscriber_id: 1,
             last_snapshot: None,
             pending_events: Vec::new(),
+            events_published_at: None,
+            events_timer_armed: false,
             dragging_window: None,
             desk,
             popups: PopupManager::default(),

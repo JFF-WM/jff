@@ -2340,6 +2340,42 @@ impl JffState {
         self.subscribers_changed();
     }
 
+    /// [`Self::publish_events`] for the event loop: at most once per `EVENTS_MIN_GAP`.
+    ///
+    /// Every wakeup used to build a full snapshot (every window, popup, layer and output) and
+    /// diff it, and a video wakes the loop on every commit and every vblank. A pass that is
+    /// turned away sets a timer, so the loop wakes once the wait is over and the last change
+    /// still goes out on an idle screen (same pattern as `app_restore_flush_soon`).
+    pub fn publish_events_paced(&mut self) {
+        if self.subscribers.is_empty() {
+            self.pending_events.clear();
+            return;
+        }
+        const EVENTS_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(33);
+        let now = std::time::Instant::now();
+        if let Some(last) = self.events_published_at {
+            let waited = now.duration_since(last);
+            if waited < EVENTS_MIN_GAP {
+                if !self.events_timer_armed {
+                    self.events_timer_armed = true;
+                    let timer = smithay::reexports::calloop::timer::Timer::from_duration(
+                        EVENTS_MIN_GAP - waited,
+                    );
+                    let armed = self.loop_handle.insert_source(timer, |_, _, state| {
+                        state.events_timer_armed = false;
+                        smithay::reexports::calloop::timer::TimeoutAction::Drop
+                    });
+                    if armed.is_err() {
+                        self.events_timer_armed = false;
+                    }
+                }
+                return;
+            }
+        }
+        self.events_published_at = Some(now);
+        self.publish_events();
+    }
+
     /// Queue a `click` event for watchers: the button, where the pointer was, and what was
     /// under it (a window, a panel's namespace, a panel's menu, or nothing). Costs one
     /// `is_empty()` check while nobody watches.
