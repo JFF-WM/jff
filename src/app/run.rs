@@ -1,16 +1,19 @@
+use std::cell::{Cell, RefCell};
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use smithay::backend::renderer::ImportMemWl;
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
+use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction};
 use smithay::reexports::wayland_server::Display;
 use smithay::wayland::socket::ListeningSocketSource;
 
-use crate::config::{Action, Config, ConfigWatch, CONFIG_WATCH_INTERVAL};
+use crate::config::{Action, Config, ConfigWatch, DirWatcher, CONFIG_WATCH_INTERVAL};
 use crate::input::spawn_command;
 use crate::state::JffState;
 
@@ -197,7 +200,7 @@ pub fn run() -> anyhow::Result<()> {
     crate::render::effects::rounded::set_maximize_fill(config.maximize_fill());
 
     // Remember the file as it is read now, so saving it later is noticed.
-    let mut config_watch = ConfigWatch::new(Config::stamp());
+    let config_watch = ConfigWatch::new(Config::stamp());
     match Config::path() {
         Some(path) => tracing::info!("watching {} for changes", path.display()),
         None => tracing::info!("no config path, not watching for changes"),
@@ -274,21 +277,8 @@ pub fn run() -> anyhow::Result<()> {
         },
     )?;
 
-    // Apply the config when the file is saved: one stat of the file twice a second. A timer
-    // rather than inotify, which would lose the file when an editor saves by replacing it.
-    event_loop
-        .handle()
-        .insert_source(
-            Timer::from_duration(CONFIG_WATCH_INTERVAL),
-            move |_, _, state| {
-                if config_watch.poll(Config::stamp()) {
-                    tracing::info!("config file changed");
-                    state.reload_config();
-                }
-                TimeoutAction::ToDuration(CONFIG_WATCH_INTERVAL)
-            },
-        )
-        .map_err(|e| anyhow::anyhow!("failed to insert the config watcher: {}", e.error))?;
+    // Apply the config when the file is saved.
+    watch_config(&event_loop.handle(), config_watch)?;
 
     // The insert error holds the winit loop, which isn't Send, so anyhow can't wrap it directly.
     if let Some(winit_loop) = winit_loop {
@@ -531,4 +521,137 @@ fn check_config(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// How long after something happened to the config file it is looked at first. The second look,
+/// [`CONFIG_WATCH_INTERVAL`] later, is the one that has to find it unchanged.
+const CONFIG_FIRST_LOOK: Duration = Duration::from_millis(100);
+
+/// What follows the config file: [`DirWatcher`] says when something happened to it, and the
+/// settle logic of [`ConfigWatch`] says when it has been saved for good.
+struct ConfigWatcher {
+    watch: RefCell<ConfigWatch>,
+    /// `None` where inotify can't be had: the file is looked at twice a second, then.
+    dirs: RefCell<Option<DirWatcher>>,
+    /// A timer is looking at the file until it holds still.
+    checking: Cell<bool>,
+}
+
+/// Apply the config when the file is saved. Nothing runs while the file is left alone: inotify
+/// on the directories of the file and of the files it includes (not on the file, which an editor
+/// that saves by replacing it would lose) wakes a timer that checks the file until it holds
+/// still. Without inotify it looks at the file twice a second.
+fn watch_config(
+    handle: &LoopHandle<'static, JffState>,
+    config_watch: ConfigWatch,
+) -> anyhow::Result<()> {
+    let mut dirs = match DirWatcher::new() {
+        Ok(dirs) => Some(dirs),
+        Err(err) => {
+            tracing::warn!("inotify is not available ({err}), looking at the config file");
+            None
+        }
+    };
+    if dirs
+        .as_mut()
+        .is_some_and(|dirs| dirs.watch(&Config::watched_files()) == 0)
+    {
+        tracing::warn!("cannot watch the directory of the config file, looking at the file");
+        dirs = None;
+    }
+    let wake = dirs.as_ref().and_then(|dirs| dirs.poll_fd().ok());
+    if wake.is_none() {
+        dirs = None;
+    }
+    let watcher = Rc::new(ConfigWatcher {
+        watch: RefCell::new(config_watch),
+        dirs: RefCell::new(dirs),
+        checking: Cell::new(false),
+    });
+    let Some(wake) = wake else {
+        return poll_config(handle, watcher);
+    };
+    let woken = watcher.clone();
+    handle
+        .insert_source(
+            Generic::new(wake, Interest::READ, Mode::Level),
+            move |_, _, state| {
+                let mut drained = crate::config::Drained::default();
+                let mut lost = false;
+                if let Some(dirs) = woken.dirs.borrow_mut().as_mut() {
+                    drained = dirs.drain();
+                    // The directories are not the same any more (or events were lost).
+                    lost = drained.rewatch && dirs.watch(&Config::watched_files()) == 0;
+                }
+                if lost {
+                    // The directory is gone. Only looking at the file will see it come back.
+                    tracing::warn!("the config directory is gone, looking at the config file");
+                    *woken.dirs.borrow_mut() = None;
+                    if let Err(err) = poll_config(&state.loop_handle, woken.clone()) {
+                        tracing::warn!("config changes are not followed: {err:#}");
+                    }
+                    return Ok(PostAction::Remove);
+                }
+                if drained.changed {
+                    look_at_config(&state.loop_handle, &woken);
+                }
+                Ok(PostAction::Continue)
+            },
+        )
+        .map_err(|e| anyhow::anyhow!("failed to insert the config watcher: {}", e.error))?;
+    Ok(())
+}
+
+/// Look at the config file now, and again until it holds still (or is back to what was loaded).
+fn look_at_config(handle: &LoopHandle<'static, JffState>, watcher: &Rc<ConfigWatcher>) {
+    if watcher.checking.replace(true) {
+        return;
+    }
+    let timer_watcher = watcher.clone();
+    let started = handle.insert_source(
+        Timer::from_duration(CONFIG_FIRST_LOOK),
+        move |_, _, state| {
+            let w = &timer_watcher;
+            let reload = w.watch.borrow_mut().poll(Config::stamp());
+            if reload {
+                tracing::info!("config file changed");
+                state.reload_config();
+                // it may include other files now
+                if let Some(dirs) = w.dirs.borrow_mut().as_mut() {
+                    dirs.watch(&Config::watched_files());
+                }
+            }
+            if w.watch.borrow().is_settling() {
+                TimeoutAction::ToDuration(CONFIG_WATCH_INTERVAL)
+            } else {
+                w.checking.set(false);
+                TimeoutAction::Drop
+            }
+        },
+    );
+    if let Err(err) = started {
+        watcher.checking.set(false);
+        tracing::warn!("cannot look at the config file: {}", err.error);
+    }
+}
+
+/// Look at the config file twice a second, for good: one stat of the file and of what it
+/// includes, where inotify can't tell.
+fn poll_config(
+    handle: &LoopHandle<'static, JffState>,
+    watcher: Rc<ConfigWatcher>,
+) -> anyhow::Result<()> {
+    handle
+        .insert_source(
+            Timer::from_duration(CONFIG_WATCH_INTERVAL),
+            move |_, _, state| {
+                if watcher.watch.borrow_mut().poll(Config::stamp()) {
+                    tracing::info!("config file changed");
+                    state.reload_config();
+                }
+                TimeoutAction::ToDuration(CONFIG_WATCH_INTERVAL)
+            },
+        )
+        .map_err(|e| anyhow::anyhow!("failed to insert the config watcher: {}", e.error))?;
+    Ok(())
 }

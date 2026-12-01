@@ -114,9 +114,11 @@ use crate::primitives::zoom::{self, Pan, PointerStyle, Tracking};
 
 mod accessors;
 mod parse;
+mod watch;
 
 use self::parse::*;
 pub use self::parse::{closest, edit_distance, parse_color};
+pub use self::watch::{DirWatcher, Drained};
 
 /// Default number of workspaces.
 pub const DEFAULT_WORKSPACES: usize = 9;
@@ -1513,6 +1515,11 @@ impl ConfigWatch {
         }
     }
 
+    /// A change was seen and is waiting to hold still: the file has to be looked at again.
+    pub fn is_settling(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// `true` when the file has changed and then held still: read the config again now.
     pub fn poll(&mut self, now: Option<FileStamp>) -> bool {
         if now == self.loaded {
@@ -2100,6 +2107,19 @@ impl Config {
             .filter(|p| p.is_absolute())
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
         Some(base.join("jff").join("config.kdl"))
+    }
+
+    /// The config file and the files it includes, for [`DirWatcher`] to watch the directories
+    /// of. The same files [`Self::stamp`] looks at.
+    pub fn watched_files() -> Vec<PathBuf> {
+        let Some(path) = Self::path() else {
+            return Vec::new();
+        };
+        let mut files = vec![path.clone()];
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let _ = expand_into(&path, &text, &mut files);
+        }
+        files
     }
 
     /// What the config file looks like on disk right now, for [`ConfigWatch`]. `None` when
