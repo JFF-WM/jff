@@ -4,6 +4,7 @@
 use super::*;
 
 pub mod policy;
+mod scene;
 mod signalling;
 mod stats;
 
@@ -246,300 +247,36 @@ impl JffState {
                 .is_some_and(|plan| plan.output == lit.output);
         let mut nerd = stats::NerdFrame::new(window, overlay);
 
-        // A fullscreen window exactly the size of the monitor hides everything behind it. The
-        // frame then holds only that window (plus cursor and overlay layer), so DrmCompositor
-        // can show the client's buffer on the primary plane without a copy.
-        let mut direct_scanout = false;
-        // A maximized window drawn flush that fills the monitor: its buffer may take the primary
-        // plane, but the frame is built as usual (toasts, panels and popups stay).
-        let mut flush_scanout = false;
-        // An HDR output whose fullscreen window is tried on the primary plane this frame.
-        let mut hdr_scanout_try: Option<Tried> = None;
-        // Blur is of the wallpaper alone unless `behind-windows` is set: a copy of the frame
-        // is taken once the background layers are drawn, and the window blurs read that.
-        let blur_config = (!self.config.blur().off).then(|| self.config.blur());
-        let snapshot = blur_config
-            .filter(|b| !b.behind_windows)
-            .map(|_| WallpaperSnapshot::for_output(&lit.output.name()));
-        if locked {
-            // locked: lock surface only
-            elements.extend(crate::protocol::session_lock::lock_surface_elements(
-                &mut *renderer,
-                &self.session_lock,
-                &lit.output,
+        let scene::SceneFlags {
+            direct_scanout,
+            flush_scanout,
+            hdr_scanout_try,
+        } = scene::collect_scene_elements(
+            &mut *renderer,
+            lit,
+            &mut self.closing,
+            &mut nerd,
+            &mut elements,
+            scene::Scene {
+                desk: &self.desk,
+                config: &self.config,
+                session_lock: &self.session_lock,
+                focused: self.focused_window.as_ref(),
+                frozen,
+                overview: overview.as_ref(),
+                fullscreen: &fullscreen,
+                rect,
+                origin,
                 scale,
-            ));
-        } else if let Some(ui) = frozen {
-            elements.extend(screenshot_elements(&mut *renderer, ui));
-        } else {
-            // the monitor showing the overview draws thumbnails instead of windows
-            let overview_here = overview.as_ref().filter(|plan| plan.output == lit.output);
-            // a thumbnail dragged onto another monitor stays on top there
-            if overview_here.is_none() {
-                if let Some(plan) = &overview {
-                    elements.extend(overview_drag_elements(
-                        &mut *renderer,
-                        plan,
-                        origin,
-                        rect,
-                        blur_config,
-                        snapshot.as_ref(),
-                    ));
-                }
-            }
-            // With a fullscreen window on top only the overlay layer stays in front of it.
-            // An HDR output composites into its own texture, so a window goes to the plane only
-            // when `hdr_scanout::decide` says its buffer can reach the panel as it is.
-            let covering = overview_here.is_none() && fullscreen_covers(&self.desk, rect);
-            nerd.overview = overview_here.is_some();
-            // A zoomed frame is drawn from a texture of its own, so a window can't go to the plane.
-            direct_scanout = hdr_space.is_none() && covering && !nerd.overlay && zoom.is_none();
-            // `ALLOW_PRIMARY_PLANE_SCANOUT` takes only a buffer in the swapchain's format, and
-            // an opaque client buffer is exported as XRGB, which never matches the ARGB
-            // swapchain. A maximized window that fills the monitor needs `_ANY` like a
-            // fullscreen one, or it is never scanned out.
-            let flush_cover = overview_here.is_none() && flush_covers(&self.desk, rect);
-            flush_scanout = hdr_space.is_none()
-                && !direct_scanout
-                && flush_cover
-                && !nerd.overlay
-                && zoom.is_none();
-            // The overlay's verdict counts a maximized window that fills the monitor too.
-            nerd.covering = covering || flush_cover;
-            if nerd.overlay && hdr_space.is_none() {
-                // without the overlay the frame would be tried on the plane
-                nerd.alt = Some(nerd.covering);
-            }
-            let mut scanout_blocked = None;
-            // The light levels the connector should state: the client's while its buffer goes to the plane.
-            let mut content = (None, None);
-            if hdr_space.is_some() && hdr_pq && covering {
-                if let Some(surface) = fullscreen_surface(&self.desk, rect) {
-                    let (tag, buffer_format) = surface_scanout_facts(&surface);
-                    let current = lit.compositor.current_color_state();
-                    let facts = Facts {
-                        covering,
-                        over: if layers_shown(&lit.output, layers_above(&fullscreen, rect, false)) {
-                            Some(Over::Layer)
-                        } else if !input_popups.is_empty() {
-                            Some(Over::Popup)
-                        } else if !elements.is_empty() {
-                            Some(Over::Cursor)
-                        } else if !self.osd.is_empty() {
-                            Some(Over::Toast)
-                        } else if nerd.overlay {
-                            Some(Over::StatsOverlay)
-                        } else {
-                            None
-                        },
-                        // A night light tint is drawn by the final pass, which the plane skips.
-                        effects: !crate::render::effects::yuv::corrections(&surface).is_empty()
-                            || !crate::render::effects::pixel_alpha::modes(&surface).is_empty()
-                            || lit.night_gain != [1.0; 3]
-                            || zoom.is_some(),
-                        tag,
-                        buffer_format,
-                        swapchain_format: lit.compositor.format() as u32,
-                        signalled: current == lit.compositor.pending_color_state()
-                            && current == lit.color_target,
-                    };
-                    if nerd.overlay {
-                        let without = Facts {
-                            over: facts.over.filter(|over| *over != Over::StatsOverlay),
-                            ..facts
-                        };
-                        nerd.alt = Some(hdr_scanout::decide(&without).is_ok());
-                    }
-                    let key = Tried {
-                        surface: surface.id().protocol_id(),
-                        format: buffer_format,
-                        subsurfaces: surface_count(&surface),
-                    };
-                    match hdr_scanout::decide(&facts) {
-                        Ok(()) => {
-                            lit.hdr_scanout.reason = None;
-                            if key.was_declined(lit.hdr_scanout.declined) {
-                                scanout_blocked = Some(None);
-                            } else {
-                                hdr_scanout_try = Some(key);
-                                content = facts
-                                    .tag
-                                    .map_or((None, None), |tag| (tag.max_cll, tag.max_fall));
-                            }
-                        }
-                        // The levels are on their way to the connector, keep them until they land.
-                        Err(Decline::SignalPending) => {
-                            content = lit.hdr_content;
-                            scanout_blocked = Some(Some(Decline::SignalPending));
-                        }
-                        Err(decline) => scanout_blocked = Some(Some(decline)),
-                    }
-                }
-            }
-            if hdr_space.is_some() && !covering {
-                lit.hdr_scanout = HdrScanout::default();
-            }
-            if content != lit.hdr_content {
-                lit.hdr_content = content;
-                if let Some(plan) = lit.hdr_plan {
-                    lit.color_target = hdr_color_state(&plan.with_content(content.0, content.1));
-                    lit.color_dirty = true;
-                    lit.queue_redraw();
-                }
-            }
-            if let Some(reason) = scanout_blocked.flatten() {
-                if nerd.window.is_some() {
-                    nerd.decline = Some(reason.to_string());
-                }
-                if lit.hdr_scanout.reason != Some(reason) {
-                    lit.hdr_scanout.reason = Some(reason);
-                    if reason.is_notable() {
-                        tracing::info!(
-                            "monitor {}: a PQ window is not scanned out while HDR: {reason}",
-                            lit.output.name()
-                        );
-                    } else {
-                        tracing::debug!(
-                            "monitor {}: no direct scanout while HDR: {reason}",
-                            lit.output.name()
-                        );
-                    }
-                }
-            }
-            // Blur is opt-in, and never with a window going straight to the primary plane: the
-            // blur needs the frame composited.
-            let blur = (!direct_scanout && hdr_scanout_try.is_none() && !self.config.blur().off)
-                .then(|| self.config.blur());
-            if let Some(plan) = overview_here {
-                elements.extend(overview_ripple_elements(&mut *renderer, plan));
-            }
-            let above = layers_above(&fullscreen, rect, overview_here.is_some());
-            elements.extend(layer_elements(
-                &mut *renderer,
-                &lit.output,
-                above,
-                blur,
-                self.config.blur_layers(),
-                self.config.popup_radius(),
-            ));
-            // popups of layers below the windows draw above them, except over a fullscreen
-            // window: only the overlay layer is in front of that
-            if !(direct_scanout || hdr_scanout_try.is_some()) {
-                elements.extend(layer_popup_elements(
-                    &mut *renderer,
-                    &lit.output,
-                    &BELOW_WINDOWS,
-                    blur,
-                    self.config.blur_layers(),
-                    self.config.popup_radius(),
-                ));
-            }
-            if let Some(plan) = overview_here {
-                elements.extend(overview_elements(
-                    &mut *renderer,
-                    plan,
-                    origin,
-                    blur,
-                    snapshot.as_ref(),
-                ));
-            } else {
-                let radius = self.config.radius();
-                let popup_radius = self.config.popup_radius();
-                let border = self.config.border();
-                let animate = self.config.window_animations();
-                let (open_time, close_time) = self.config.window_animation_times();
-                let open_style = self.config.window_open_style();
-                let now = anim_now;
-                // windows that were just closed, fading out, are on top
-                crate::feature::window_anim::ghost_elements(
-                    &mut *renderer,
-                    &mut self.closing,
-                    self.desk.current_on(&lit.output.name()),
-                    origin,
-                    close_time,
-                    now,
-                    &mut elements,
-                );
-                let mut backdrop = crate::feature::containers::Backdrop::of_focused(
-                    &self.config,
-                    &self.desk,
-                    self.focused_window.as_ref(),
-                );
-                for entry in self.desk.top_down() {
-                    let geo = entry.window.geometry();
-                    let drawn = crate::feature::containers::drawn_pos(&self.desk, entry);
-                    if let Some(backdrop) = backdrop.as_mut() {
-                        if backdrop.hides(entry, drawn, (geo.size.w, geo.size.h)) {
-                            continue;
-                        }
-                    }
-                    let window_origin: Point<i32, Logical> = Point::from(drawn) - geo.loc;
-                    let bbox = entry.window.bbox();
-                    let area = (
-                        window_origin.x + bbox.loc.x,
-                        window_origin.y + bbox.loc.y,
-                        bbox.size.w,
-                        bbox.size.h,
-                    );
-                    // on another monitor
-                    if !layout::intersects(area, rect) {
-                        continue;
-                    }
-                    let size = entry.window.geometry().size;
-                    let is_covering = (drawn.0, drawn.1, size.w, size.h) == rect;
-                    // Popups and the window, each with its blur right behind it. A window tried on
-                    // the primary plane is not converted: its buffer goes to the panel as it is.
-                    window_elements(
-                        &mut *renderer,
-                        &entry.window,
-                        window_origin - origin,
-                        self.config.blur_for_window(
-                            blur,
-                            &crate::feature::overview_mode::app_id_of(&entry.window),
-                        ),
-                        snapshot.as_ref(),
-                        radius,
-                        popup_radius,
-                        if hdr_scanout_try.is_some() && is_covering {
-                            None
-                        } else {
-                            color
-                        },
-                        BorderPaint::of(border, &entry.window, self.focused_window.as_ref()),
-                        (if animate {
-                            crate::feature::window_anim::open_frame(
-                                open_style,
-                                entry.shown,
-                                now,
-                                open_time,
-                            )
-                        } else {
-                            crate::feature::window_anim::OpenFrame::DONE
-                        })
-                        .with_opacity(entry.opacity),
-                        &mut elements,
-                    );
-                    // nothing below the covering window goes in the frame
-                    if is_covering {
-                        if direct_scanout || hdr_scanout_try.is_some() {
-                            break;
-                        }
-                    }
-                }
-            }
-            // Wallpapers and desktop widgets are behind everything.
-            if !(direct_scanout || hdr_scanout_try.is_some()) {
-                // The wallpaper copy sits between the bottom and background layers.
-                elements.extend(below_windows_elements(
-                    &mut *renderer,
-                    &lit.output,
-                    blur,
-                    self.config.blur_layers(),
-                    snapshot.as_ref().map(|s| (s, (rect.2, rect.3).into())),
-                    !(blur.is_some() && overview_here.is_some_and(|p| p.draws_bottom_layer())),
-                ));
-            }
-        }
+                color,
+                hdr_pq,
+                locked,
+                zoomed: zoom.is_some(),
+                popups: !input_popups.is_empty(),
+                toasts: !self.osd.is_empty(),
+                anim_now,
+            },
+        );
 
         // no toasts over direct scanout, the lock screen or the frozen screenshot
         let scanout = direct_scanout || hdr_scanout_try.is_some();
