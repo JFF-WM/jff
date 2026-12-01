@@ -5,6 +5,7 @@ use super::*;
 
 pub mod policy;
 mod signalling;
+mod stats;
 
 impl JffState {
     /// Draw one frame to the monitor on `crtc` and queue it for the next vblank. Does nothing
@@ -831,94 +832,39 @@ impl JffState {
             }
         }
 
-        // Stats for nerds: what this frame did, as the overlay and `jff msg stats` show it. The
-        // numbers are rebuilt a few times a second, not per frame.
+        // Stats for nerds: what this frame did.
         if let Some((surface, win)) = &nerd_window {
-            if queued {
-                let name = lit.output.name();
-                // The vblank this frame was drawn for. Under VRR or tearing the flip does not
-                // wait for one, and after an idle spell the frame clock is not to be trusted.
-                let refresh = lit.refresh();
-                let predicted = if lit.vrr_on || nerd_async {
-                    None
-                } else {
-                    nerd::countable_prediction(lit.last_vblank, presented_at, refresh)
-                };
-                self.stats.note_queued(&name, predicted, refresh);
-                let spent = cost_from.elapsed();
-                self.stats.note_cost(
-                    &name,
-                    crate::protocol::presentation::monotonic_now(),
-                    nerd::FrameCost {
-                        cpu: spent.saturating_sub(gpu_wait.unwrap_or_default()),
-                        gpu_wait,
-                    },
-                );
-            }
-            if self.stats.due(std::time::Instant::now()) {
-                // fullscreen, or maximized and drawn flush: either may go to the plane
-                let nerd_flush = self
-                    .focused_window
-                    .as_ref()
-                    .is_some_and(crate::render::effects::rounded::is_flush);
-                let path = if lit.scanning_out {
-                    nerd::Path::Direct
-                } else {
-                    nerd::Path::Composited(if locked {
-                        nerd::Why::Locked
-                    } else if frozen.is_some() {
-                        nerd::Why::Screenshot
-                    } else if nerd_overview {
-                        nerd::Why::Overview
-                    } else if !(win.fullscreen || nerd_flush) {
-                        nerd::Why::NotFullscreen
-                    } else if !nerd_covering {
-                        nerd::Why::NotCovering
-                    } else if nerd_overlay {
-                        nerd::Why::StatsOverlay
-                    } else if let Some(text) = nerd_decline.take() {
-                        nerd::Why::Hdr(text)
-                    } else if layers_shown(&lit.output, layers_above(&fullscreen, rect, false)) {
-                        nerd::Why::LayerOver
-                    } else if !input_popups.is_empty() {
-                        nerd::Why::PopupOver
-                    } else {
-                        nerd::Why::PlaneRefused
-                    })
-                };
-                let cursor = cursor_on_plane.map(|on_plane| {
-                    if !cursor_near {
-                        nerd::Cursor::Elsewhere
-                    } else if cursor_len == 0 {
-                        nerd::Cursor::Hidden
-                    } else if on_plane {
-                        nerd::Cursor::Hardware
-                    } else {
-                        nerd::Cursor::Software(if lit.hdr.is_some() && !cursor_plane_allowed {
-                            nerd::CursorWhy::Hdr
-                        } else if zoom.is_some() && cursor_zoomed.is_none() {
-                            nerd::CursorWhy::Zoomed
-                        } else {
-                            nerd::CursorWhy::PlaneRefused
-                        })
-                    }
-                });
-                let snapshot = stats_snapshot(
+            stats::record_frame_stats(
+                &mut self.stats,
+                &self.config,
+                lit,
+                stats::FrameStats {
                     surface,
                     win,
-                    lit,
-                    &self.config,
-                    path,
-                    nerd_alt,
-                    nerd_async,
-                    cursor,
-                );
-                self.stats.store(
-                    snapshot,
-                    std::time::Instant::now(),
-                    crate::protocol::presentation::monotonic_now(),
-                );
-            }
+                    focused: self.focused_window.as_ref(),
+                    queued,
+                    presented_at,
+                    cost_from,
+                    gpu_wait,
+                    async_flip: nerd_async,
+                    locked,
+                    frozen: frozen.is_some(),
+                    overview: nerd_overview,
+                    covering: nerd_covering,
+                    overlay: nerd_overlay,
+                    decline: nerd_decline.take(),
+                    alt: nerd_alt,
+                    fullscreen: &fullscreen,
+                    rect,
+                    popups: !input_popups.is_empty(),
+                    cursor_on_plane,
+                    cursor_near,
+                    cursor_len,
+                    cursor_plane_allowed,
+                    zoomed: zoom.is_some(),
+                    cursor_on_top: cursor_zoomed.is_some(),
+                },
+            );
         }
 
         if queued {
