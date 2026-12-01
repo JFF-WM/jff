@@ -226,28 +226,25 @@ impl JffState {
         // (cursor stays on top)
         let frozen = self.screenshot.as_ref().filter(|ui| ui.shows(&lit.output));
         // The stats overlay follows the window the user works in, on the monitor that has it.
-        let nerd_window = if self.stats.active() {
+        let window = if self.stats.active() {
             crate::feature::stats::followed_window(self.focused_window.as_ref(), &self.desk, rect)
         } else {
             None
         };
-        if let Some((surface, _)) = &nerd_window {
+        if let Some((surface, _)) = &window {
             self.stats
                 .follow(surface.id().protocol_id(), &lit.output.name());
         }
         // Drawn over the window, so the frame has to be composited: no direct scanout while it
         // is on screen. The overlay says so.
-        let nerd_overlay = nerd_window.is_some()
+        let overlay = window.is_some()
             && self.stats.drawn()
             && !locked
             && frozen.is_none()
             && !overview
                 .as_ref()
                 .is_some_and(|plan| plan.output == lit.output);
-        let mut nerd_covering = false;
-        let mut nerd_overview = false;
-        let mut nerd_decline: Option<String> = None;
-        let mut nerd_alt: Option<bool> = None;
+        let mut nerd = stats::NerdFrame::new(window, overlay);
 
         // A fullscreen window exactly the size of the monitor hides everything behind it. The
         // frame then holds only that window (plus cursor and overlay layer), so DrmCompositor
@@ -294,9 +291,9 @@ impl JffState {
             // An HDR output composites into its own texture, so a window goes to the plane only
             // when `hdr_scanout::decide` says its buffer can reach the panel as it is.
             let covering = overview_here.is_none() && fullscreen_covers(&self.desk, rect);
-            nerd_overview = overview_here.is_some();
+            nerd.overview = overview_here.is_some();
             // A zoomed frame is drawn from a texture of its own, so a window can't go to the plane.
-            direct_scanout = hdr_space.is_none() && covering && !nerd_overlay && zoom.is_none();
+            direct_scanout = hdr_space.is_none() && covering && !nerd.overlay && zoom.is_none();
             // `ALLOW_PRIMARY_PLANE_SCANOUT` takes only a buffer in the swapchain's format, and
             // an opaque client buffer is exported as XRGB, which never matches the ARGB
             // swapchain. A maximized window that fills the monitor needs `_ANY` like a
@@ -305,13 +302,13 @@ impl JffState {
             flush_scanout = hdr_space.is_none()
                 && !direct_scanout
                 && flush_cover
-                && !nerd_overlay
+                && !nerd.overlay
                 && zoom.is_none();
             // The overlay's verdict counts a maximized window that fills the monitor too.
-            nerd_covering = covering || flush_cover;
-            if nerd_overlay && hdr_space.is_none() {
+            nerd.covering = covering || flush_cover;
+            if nerd.overlay && hdr_space.is_none() {
                 // without the overlay the frame would be tried on the plane
-                nerd_alt = Some(nerd_covering);
+                nerd.alt = Some(nerd.covering);
             }
             let mut scanout_blocked = None;
             // The light levels the connector should state: the client's while its buffer goes to the plane.
@@ -330,7 +327,7 @@ impl JffState {
                             Some(Over::Cursor)
                         } else if !self.osd.is_empty() {
                             Some(Over::Toast)
-                        } else if nerd_overlay {
+                        } else if nerd.overlay {
                             Some(Over::StatsOverlay)
                         } else {
                             None
@@ -346,12 +343,12 @@ impl JffState {
                         signalled: current == lit.compositor.pending_color_state()
                             && current == lit.color_target,
                     };
-                    if nerd_overlay {
+                    if nerd.overlay {
                         let without = Facts {
                             over: facts.over.filter(|over| *over != Over::StatsOverlay),
                             ..facts
                         };
-                        nerd_alt = Some(hdr_scanout::decide(&without).is_ok());
+                        nerd.alt = Some(hdr_scanout::decide(&without).is_ok());
                     }
                     let key = Tried {
                         surface: surface.id().protocol_id(),
@@ -391,8 +388,8 @@ impl JffState {
                 }
             }
             if let Some(reason) = scanout_blocked.flatten() {
-                if nerd_window.is_some() {
-                    nerd_decline = Some(reason.to_string());
+                if nerd.window.is_some() {
+                    nerd.decline = Some(reason.to_string());
                 }
                 if lit.hdr_scanout.reason != Some(reason) {
                     lit.hdr_scanout.reason = Some(reason);
@@ -553,8 +550,8 @@ impl JffState {
             elements.splice(osd_at..osd_at, toasts);
         }
         // the stats overlay, above the toasts
-        if nerd_overlay {
-            let inset = match &nerd_window {
+        if nerd.overlay {
+            let inset = match &nerd.window {
                 Some((_, win)) => crate::feature::stats::overlay_inset(&lit.output, win, rect),
                 None => (0, 0, rect.2),
             };
@@ -600,7 +597,7 @@ impl JffState {
             tearing,
         });
         let cursor_plane_allowed = frame_flags.contains(FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT);
-        let nerd_async = matches!(presentation, PresentationMode::Async);
+        nerd.async_flip = matches!(presentation, PresentationMode::Async);
 
         // HDR: composite in the working space, then hand the output's compositor the one
         // element that encodes the result for the signal. The states of what was composited in
@@ -821,7 +818,7 @@ impl JffState {
                         match lit.compositor.queue_frame(feedback) {
                             Ok(()) => {
                                 queued = true;
-                                lit.async_flip = nerd_async;
+                                lit.async_flip = nerd.async_flip;
                                 lit.locked_frame = locked;
                             }
                             Err(err) => tracing::warn!("error queueing frame: {err}"),
@@ -833,39 +830,30 @@ impl JffState {
         }
 
         // Stats for nerds: what this frame did.
-        if let Some((surface, win)) = &nerd_window {
-            stats::record_frame_stats(
-                &mut self.stats,
-                &self.config,
-                lit,
-                stats::FrameStats {
-                    surface,
-                    win,
-                    focused: self.focused_window.as_ref(),
-                    queued,
-                    presented_at,
-                    cost_from,
-                    gpu_wait,
-                    async_flip: nerd_async,
-                    locked,
-                    frozen: frozen.is_some(),
-                    overview: nerd_overview,
-                    covering: nerd_covering,
-                    overlay: nerd_overlay,
-                    decline: nerd_decline.take(),
-                    alt: nerd_alt,
-                    fullscreen: &fullscreen,
-                    rect,
-                    popups: !input_popups.is_empty(),
-                    cursor_on_plane,
-                    cursor_near,
-                    cursor_len,
-                    cursor_plane_allowed,
-                    zoomed: zoom.is_some(),
-                    cursor_on_top: cursor_zoomed.is_some(),
-                },
-            );
-        }
+        stats::record_frame_stats(
+            &mut self.stats,
+            &self.config,
+            lit,
+            &mut nerd,
+            stats::FrameStats {
+                focused: self.focused_window.as_ref(),
+                queued,
+                presented_at,
+                cost_from,
+                gpu_wait,
+                locked,
+                frozen: frozen.is_some(),
+                fullscreen: &fullscreen,
+                rect,
+                popups: !input_popups.is_empty(),
+                cursor_on_plane,
+                cursor_near,
+                cursor_len,
+                cursor_plane_allowed,
+                zoomed: zoom.is_some(),
+                cursor_on_top: cursor_zoomed.is_some(),
+            },
+        );
 
         if queued {
             // The frame goes out with the next vblank, so the timer that stood in for it is

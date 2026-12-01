@@ -4,11 +4,43 @@
 use super::super::*;
 use crate::primitives::layout::Rect;
 
-/// What the frame turned out to be, as far as the stats overlay cares.
-pub(super) struct FrameStats<'a> {
+/// What the stats overlay learns while the frame is built, before anything is queued.
+pub(super) struct NerdFrame {
     /// The window the overlay follows, and what is known about it.
-    pub surface: &'a WlSurface,
-    pub win: &'a crate::feature::stats::WindowFacts,
+    pub window: Option<(WlSurface, crate::feature::stats::WindowFacts)>,
+    /// The overlay itself is drawn over the window.
+    pub overlay: bool,
+    /// A fullscreen or flush window covers the monitor.
+    pub covering: bool,
+    /// The overview is open on this monitor.
+    pub overview: bool,
+    /// Why the HDR path refused to put the window on the plane.
+    pub decline: Option<String>,
+    /// Whether the window would be scanned out without the overlay.
+    pub alt: Option<bool>,
+    /// The frame is shown without waiting for the vblank.
+    pub async_flip: bool,
+}
+
+impl NerdFrame {
+    pub fn new(
+        window: Option<(WlSurface, crate::feature::stats::WindowFacts)>,
+        overlay: bool,
+    ) -> Self {
+        Self {
+            window,
+            overlay,
+            covering: false,
+            overview: false,
+            decline: None,
+            alt: None,
+            async_flip: false,
+        }
+    }
+}
+
+/// What is known about the frame once it has been drawn.
+pub(super) struct FrameStats<'a> {
     /// The window the user works in, to tell a maximized window drawn flush.
     pub focused: Option<&'a Window>,
     /// The frame went to the display.
@@ -19,21 +51,9 @@ pub(super) struct FrameStats<'a> {
     pub cost_from: std::time::Instant,
     /// How long the CPU waited for the GPU, if it did.
     pub gpu_wait: Option<Duration>,
-    /// The frame was shown without waiting for the vblank.
-    pub async_flip: bool,
     pub locked: bool,
     /// An area screenshot replaced layers and windows.
     pub frozen: bool,
-    /// The overview is open on this monitor.
-    pub overview: bool,
-    /// A fullscreen or flush window covers the monitor.
-    pub covering: bool,
-    /// The overlay itself is drawn over the window.
-    pub overlay: bool,
-    /// Why the HDR path refused to put the window on the plane.
-    pub decline: Option<String>,
-    /// Whether the window would be scanned out without the overlay.
-    pub alt: Option<bool>,
     /// The monitors a fullscreen window covers, and this monitor's rectangle.
     pub fullscreen: &'a [Rect],
     pub rect: Rect,
@@ -56,24 +76,21 @@ pub(super) fn record_frame_stats(
     stats: &mut crate::feature::stats::StatsOverlay,
     config: &Config,
     lit: &TtyOutput,
+    nerd: &mut NerdFrame,
     frame: FrameStats<'_>,
 ) {
+    let Some((surface, win)) = &nerd.window else {
+        return;
+    };
+    let async_flip = nerd.async_flip;
     let FrameStats {
-        surface,
-        win,
         focused,
         queued,
         presented_at,
         cost_from,
         gpu_wait,
-        async_flip,
         locked,
         frozen,
-        overview,
-        covering,
-        overlay,
-        mut decline,
-        alt,
         fullscreen,
         rect,
         popups,
@@ -117,15 +134,15 @@ pub(super) fn record_frame_stats(
             nerd::Why::Locked
         } else if frozen {
             nerd::Why::Screenshot
-        } else if overview {
+        } else if nerd.overview {
             nerd::Why::Overview
         } else if !(win.fullscreen || flush) {
             nerd::Why::NotFullscreen
-        } else if !covering {
+        } else if !nerd.covering {
             nerd::Why::NotCovering
-        } else if overlay {
+        } else if nerd.overlay {
             nerd::Why::StatsOverlay
-        } else if let Some(text) = decline.take() {
+        } else if let Some(text) = nerd.decline.take() {
             nerd::Why::Hdr(text)
         } else if layers_shown(&lit.output, layers_above(fullscreen, rect, false)) {
             nerd::Why::LayerOver
@@ -152,7 +169,9 @@ pub(super) fn record_frame_stats(
             })
         }
     });
-    let snapshot = stats_snapshot(surface, win, lit, config, path, alt, async_flip, cursor);
+    let snapshot = stats_snapshot(
+        surface, win, lit, config, path, nerd.alt, async_flip, cursor,
+    );
     stats.store(
         snapshot,
         std::time::Instant::now(),
