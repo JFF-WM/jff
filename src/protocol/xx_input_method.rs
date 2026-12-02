@@ -605,6 +605,7 @@ impl Dispatch<XxInputMethodV1, ImData> for JffState {
             super::xx_keyboard_filter::release(&mut inner, false)
         };
         state.xx_keyboard_filter_forward_all(pending);
+        state.sync_key_repeat();
         if state
             .text_input
             .xx_input_method

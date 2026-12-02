@@ -303,6 +303,7 @@ impl JffState {
         let focus_changed = self.keyboard_focus != focus;
         if focus_changed {
             tracing::debug!("keyboard focus: {:?} -> {:?}", self.keyboard_focus, focus);
+            self.key_repeat_stop();
         }
 
         // A menu belongs to its window: when the window loses the keyboard, the menu closes and

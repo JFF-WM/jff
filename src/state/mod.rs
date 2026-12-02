@@ -448,6 +448,8 @@ pub struct JffState {
     /// Keys whose press was kept from clients (a binding, the overview): their release is kept
     /// from clients too.
     pub suppressed_keys: std::collections::HashSet<Keycode>,
+    /// The key the compositor repeats while an input method holds a keyboard filter.
+    pub key_repeat: crate::input::repeat::KeyRepeat,
     /// Keys a `forward-key` binding handed to a window: the release goes to the same window.
     pub forwarded_keys: HashMap<Keycode, WlSurface>,
     /// The keymap of a virtual keyboard that is on the seat right now, `None` while the seat
@@ -825,6 +827,7 @@ impl JffState {
             swallowed_buttons: Default::default(),
             locked_pointer_under: None,
             suppressed_keys: Default::default(),
+            key_repeat: Default::default(),
             forwarded_keys: Default::default(),
             active_virtual_keymap: None,
             keyboard_focus: KeyboardFocus::Nobody,
@@ -1036,7 +1039,7 @@ impl JffState {
         };
         let new = self.config.keyboard().clone();
         if (new.repeat_delay, new.repeat_rate) != (old.repeat_delay, old.repeat_rate) {
-            keyboard.change_repeat_info(new.repeat_rate, new.repeat_delay);
+            self.advertise_repeat_info();
         }
         if new.keymap_differs(old) {
             if let Err(err) = keyboard.set_xkb_config(self, new.xkb_config()) {

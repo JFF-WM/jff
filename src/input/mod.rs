@@ -2,6 +2,7 @@
 
 mod devices;
 pub mod grabs;
+pub mod repeat;
 pub mod serials;
 mod tablet;
 mod touch;
@@ -437,6 +438,9 @@ impl JffState {
             return;
         };
         let serial = SERIAL_COUNTER.next_serial();
+        if key_state == KeyState::Released {
+            self.key_repeat_released(key_code);
+        }
 
         // Step 1: update xkb state and catch compositor keybinds. Bindings come from
         // config.kdl (see config.rs). Ctrl+Alt+F1..F12 switch VT (TTY backend only).
@@ -626,6 +630,10 @@ impl JffState {
         // Step 2: forward the key to the focused client. Not to a frozen one: its keys would
         // wait in the connection and all arrive at once when it thaws (see `is_frozen`). The
         // xkb state was updated in step 1, so the modifiers stay right for the next window.
+        // A key that changed a modifier (Shift, Caps Lock) does not repeat.
+        if key_state == KeyState::Pressed && !mods_changed {
+            self.key_repeat_start(key_code);
+        }
         // An input method that bound a keyboard filter sees the key first and answers later.
         if self.xx_keyboard_filter_take(&keyboard, key_code, key_state, serial, time, mods_changed)
         {

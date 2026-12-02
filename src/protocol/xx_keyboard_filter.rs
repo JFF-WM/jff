@@ -8,8 +8,9 @@
 //!
 //! Compositor shortcuts never get here, they are handled before. Keys still waiting when the
 //! input method deactivates are passed through on the next key (or at once on unbind and when
-//! the input method goes away). Not done: the `wrong_seat` error (there is one seat), and
-//! compositor-side key repeat, so the filter client's own repeat is not filtered.
+//! the input method goes away). While a filter is bound the compositor repeats keys itself, see
+//! `input/repeat.rs`, so a held key is filtered like the first press. Not done: the `wrong_seat`
+//! error (there is one seat).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -94,6 +95,18 @@ pub(super) fn release(inner: &mut Inner, notify: bool) -> Vec<Pending> {
 }
 
 impl JffState {
+    /// An input method holds a keyboard filter.
+    pub(crate) fn xx_keyboard_filter_bound(&self) -> bool {
+        self.text_input
+            .xx_input_method
+            .current
+            .as_ref()
+            .is_some_and(|shared| {
+                let inner = shared.inner.lock().unwrap();
+                inner.available && inner.filter.is_some()
+            })
+    }
+
     /// A key from the keyboard. Returns `true` when the filter has it and the caller must not
     /// forward it.
     pub(crate) fn xx_keyboard_filter_take(
@@ -217,7 +230,7 @@ impl GlobalDispatch<XxKeyboardFilterManagerV1, ()> for JffState {
 
 impl Dispatch<XxKeyboardFilterManagerV1, ()> for JffState {
     fn request(
-        _state: &mut JffState,
+        state: &mut JffState,
         _client: &Client,
         resource: &XxKeyboardFilterManagerV1,
         request: xx_keyboard_filter_manager_v1::Request,
@@ -264,6 +277,7 @@ impl Dispatch<XxKeyboardFilterManagerV1, ()> for JffState {
         if let Some(data) = filter.data::<FilterData>() {
             *data.0.lock().unwrap() = Some(shared);
         }
+        state.sync_key_repeat();
     }
 }
 
@@ -286,6 +300,7 @@ fn unbind(state: &mut JffState, data: &FilterData, resource: &XxKeyboardFilterV1
         }
     };
     state.xx_keyboard_filter_forward_all(pending);
+    state.sync_key_repeat();
 }
 
 impl Dispatch<XxKeyboardFilterV1, FilterData> for JffState {
