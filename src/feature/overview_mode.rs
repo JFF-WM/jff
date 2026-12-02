@@ -818,6 +818,10 @@ impl JffState {
         cells.extend(peeks.iter().map(|(_, _, cell)| shift(*cell)));
         let mut thumbs: Vec<Vec<(Window, Thumb)>> = cells.iter().map(|_| Vec::new()).collect();
         for entry in self.desk.all_top_down() {
+            // A minimized window (or one in the scratchpad) is out of sight, also in a frame.
+            if entry.hidden.is_some() {
+                continue;
+            }
             let Some(i) = peeks
                 .iter()
                 .position(|(_, workspace, _)| *workspace == entry.workspace)
@@ -1001,6 +1005,9 @@ impl JffState {
         }
         let monitor = output_rect(&ov.output);
         for entry in self.desk.all_top_down() {
+            if entry.hidden.is_some() {
+                continue;
+            }
             let Some(list) = out.get_mut(entry.workspace) else {
                 continue;
             };
