@@ -18,6 +18,7 @@ use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::{layer_map_for_output, Window, WindowSurfaceType};
 use smithay::output::Output;
+use smithay::reexports::wayland_server::backend::GlobalId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::utils::{Logical, Physical, Point, Rectangle, Scale};
@@ -41,6 +42,9 @@ pub struct TextInput {
     popups: Vec<PopupSurface>,
     /// `xx_input_method_manager_v2`, the input method that talks the xx protocol.
     pub xx_input_method: crate::protocol::xx_input_method::XxInputMethod,
+    /// `xx_keyboard_filter_manager_v1`, only has to stay alive: it owns the global.
+    #[allow(dead_code)]
+    xx_keyboard_filter: GlobalId,
 }
 
 impl TextInput {
@@ -53,6 +57,7 @@ impl TextInput {
             }),
             popups: Vec::new(),
             xx_input_method: crate::protocol::xx_input_method::XxInputMethod::new(display),
+            xx_keyboard_filter: crate::protocol::xx_keyboard_filter::create_global(display),
         }
     }
 

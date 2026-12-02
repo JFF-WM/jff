@@ -62,7 +62,7 @@ pub struct XxInputMethod {
     #[allow(dead_code)]
     global: GlobalId,
     /// The input method that got the seat, until it goes away.
-    current: Option<Arc<Shared>>,
+    pub(super) current: Option<Arc<Shared>>,
 }
 
 impl XxInputMethod {
@@ -217,19 +217,21 @@ struct Popup {
 }
 
 #[derive(Default)]
-struct Inner {
+pub(super) struct Inner {
     object: Option<XxInputMethodV1>,
     /// False for an input method that arrived second: nothing is sent to it.
-    available: bool,
+    pub(super) available: bool,
     /// The number of `done` events sent, what `commit` serials are compared to.
     serial: u32,
     /// Between `activate` and `deactivate`.
-    active: bool,
+    pub(super) active: bool,
     /// The surface of the text input that activated it.
     parent: Option<WlSurface>,
     /// The text cursor, in the coordinates of `parent`.
     cursor: Rectangle<i32, Logical>,
     popups: Vec<Popup>,
+    /// The keyboard it bound with xx-keyboard-filter-v1, if any.
+    pub(super) filter: Option<super::xx_keyboard_filter::Filter>,
 }
 
 impl Inner {
@@ -264,8 +266,8 @@ impl Inner {
 
 /// Shared between the resource's dispatch and the hook Smithay calls.
 #[derive(Default)]
-struct Shared {
-    inner: Mutex<Inner>,
+pub(super) struct Shared {
+    pub(super) inner: Mutex<Inner>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -303,6 +305,9 @@ impl ExternalInputMethod for Sink {
         inner.active = false;
         inner.parent = None;
         inner.popups.clear();
+        if let Some(filter) = inner.filter.as_mut() {
+            filter.deactivate();
+        }
         if let Some(object) = &inner.object {
             object.deactivate();
         }
@@ -372,6 +377,12 @@ pub struct ImData {
     handle: Option<InputMethodHandle>,
     /// What was registered on the seat, when this one got it.
     sink: Mutex<Option<Arc<dyn ExternalInputMethod>>>,
+}
+
+impl ImData {
+    pub(super) fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
 }
 
 /// User data of an `xx_input_popup_positioner_v1`.
@@ -584,13 +595,16 @@ impl Dispatch<XxInputMethodV1, ImData> for JffState {
         if let Some(handle) = &data.handle {
             handle.clear_external(&sink);
         }
-        {
+        let pending = {
             let mut inner = data.shared.inner.lock().unwrap();
             inner.available = false;
             inner.active = false;
             inner.parent = None;
             inner.popups.clear();
-        }
+            // `false`: the client may be going away, no `leave` can be sent to it.
+            super::xx_keyboard_filter::release(&mut inner, false)
+        };
+        state.xx_keyboard_filter_forward_all(pending);
         if state
             .text_input
             .xx_input_method

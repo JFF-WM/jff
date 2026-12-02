@@ -13,7 +13,7 @@ use smithay::backend::input::{
     PointerMotionEvent,
 };
 use smithay::desktop::{Window, WindowSurfaceType};
-use smithay::input::keyboard::KeyboardSource;
+use smithay::input::keyboard::{KeyboardHandle, KeyboardSource};
 use smithay::input::pointer::{
     AxisFrame, ButtonEvent, Focus, GestureHoldBeginEvent, GestureHoldEndEvent,
     GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent as PinchUpdate,
@@ -626,6 +626,24 @@ impl JffState {
         // Step 2: forward the key to the focused client. Not to a frozen one: its keys would
         // wait in the connection and all arrive at once when it thaws (see `is_frozen`). The
         // xkb state was updated in step 1, so the modifiers stay right for the next window.
+        // An input method that bound a keyboard filter sees the key first and answers later.
+        if self.xx_keyboard_filter_take(&keyboard, key_code, key_state, serial, time, mods_changed)
+        {
+            return;
+        }
+        self.forward_key_to_focus(&keyboard, key_code, key_state, serial, time, mods_changed);
+    }
+
+    /// Hand a key to the focused client (not a frozen one, see `is_frozen`).
+    pub(crate) fn forward_key_to_focus(
+        &mut self,
+        keyboard: &KeyboardHandle<JffState>,
+        key_code: Keycode,
+        key_state: KeyState,
+        serial: Serial,
+        time: InputTime,
+        mods_changed: bool,
+    ) {
         if keyboard
             .current_focus()
             .is_some_and(|focus| self.is_frozen(&focus))
