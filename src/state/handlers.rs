@@ -95,6 +95,9 @@ impl CompositorHandler for JffState {
             root = parent;
         }
 
+        // A barrier of wp_fifo_v1 only shows up through a commit: mark the tree it is in.
+        crate::protocol::presentation::note_fifo_commit(surface, &root);
+
         // A commit can map a subsurface or popup, or a panel: it has to hear which monitor it
         // is on, which the signature of `refresh_window_outputs` cannot see. Only that kind of
         // commit asks for the pass: a video's frames do not.

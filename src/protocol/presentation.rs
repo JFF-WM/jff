@@ -93,7 +93,19 @@ impl crate::state::JffState {
     /// Call `f` for every surface shown on `output` (windows with their subsurfaces, and the
     /// monitor's layer-shell surfaces). Windows on other monitors and on hidden workspaces are
     /// skipped: they keep their barriers and timers until they're shown.
-    fn for_each_shown_surface(&self, output: &Output, mut f: impl FnMut(&WlSurface, &SurfaceData)) {
+    fn for_each_shown_surface(&self, output: &Output, f: impl FnMut(&WlSurface, &SurfaceData)) {
+        self.for_each_shown_tree(output, |_| true, f);
+    }
+
+    /// [`JffState::for_each_shown_surface`], but only the trees whose root surface `wanted`
+    /// says yes to. Walking a tree locks every surface in it, so a caller that can tell from the
+    /// root alone that nothing in the tree is of interest saves the walk.
+    fn for_each_shown_tree(
+        &self,
+        output: &Output,
+        wanted: impl Fn(&WlSurface) -> bool,
+        mut f: impl FnMut(&WlSurface, &SurfaceData),
+    ) {
         let rect = output_rect(output);
         for entry in self.desk.top_down() {
             let size = entry.window.geometry().size;
@@ -101,11 +113,22 @@ impl crate::state::JffState {
             if !layout::intersects(area, rect) {
                 continue;
             }
+            // A window without a toplevel is always walked: there is no root to ask about.
+            if entry
+                .window
+                .toplevel()
+                .is_some_and(|toplevel| !wanted(toplevel.wl_surface()))
+            {
+                continue;
+            }
             entry
                 .window
                 .with_surfaces(|surface, states| f(surface, states));
         }
         for layer in layer_map_for_output(output).layers() {
+            if !wanted(layer.wl_surface()) {
+                continue;
+            }
             layer.with_surfaces(|surface, states| f(surface, states));
         }
     }
@@ -151,7 +174,8 @@ impl crate::state::JffState {
     /// found nothing new to show (the committed content is already on screen).
     pub fn release_fifo_barriers(&mut self, output: &Output) {
         let mut clients: HashMap<ClientId, Client> = HashMap::new();
-        self.for_each_shown_surface(output, |surface, states| {
+        // A barrier only exists in a tree that `note_fifo_commit` saw it in.
+        self.for_each_shown_tree(output, uses_fifo, |surface, states| {
             if signal_fifo_barrier(states) {
                 if let Some(client) = surface.client() {
                     clients.insert(client.id(), client);
@@ -186,6 +210,34 @@ impl crate::state::JffState {
 /// Set on a surface the first time a fifo barrier of it is released: it uses wp_fifo_v1.
 /// (The barrier itself is gone once released, so this is what remembers it.)
 struct FifoSeen;
+
+/// Set on the root of a surface tree once a barrier has been seen on one of its surfaces, see
+/// [`note_fifo_commit`]. Most trees never get one, and the per-frame release skips those.
+struct FifoTree;
+
+/// Whether a barrier has ever been seen in the tree of `root`.
+fn uses_fifo(root: &WlSurface) -> bool {
+    with_states(root, |states| states.data_map.get::<FifoTree>().is_some())
+}
+
+/// A commit of `surface`, in the tree of `root`, was applied. A barrier reaches the current
+/// state of a surface only through such a commit, so noting it here means every tree that can
+/// hold a barrier is marked before [`JffState::release_fifo_barriers`] has to look for it.
+pub fn note_fifo_commit(surface: &WlSurface, root: &WlSurface) {
+    let has_barrier = with_states(surface, |states| {
+        states
+            .cached_state
+            .get::<FifoBarrierCachedState>()
+            .current()
+            .barrier
+            .is_some()
+    });
+    if has_barrier {
+        with_states(root, |states| {
+            states.data_map.insert_if_missing_threadsafe(|| FifoTree);
+        });
+    }
+}
 
 /// Which of wp_fifo_v1, wp_commit_timing_v1 and wp_linux_drm_syncobj_v1 `surface` uses, for the
 /// stats overlay. Explicit sync is judged by the last commit having an acquire point, the other

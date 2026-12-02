@@ -916,7 +916,7 @@ impl JffState {
             self.desk.is_visible(entry).hash(&mut hasher);
             // The titles of the tabs of a container are drawn by jff.
             if let (Some(_), Some(toplevel)) = (entry.container, toplevel) {
-                crate::feature::osd::toplevel_names(toplevel.wl_surface()).hash(&mut hasher);
+                crate::feature::osd::hash_toplevel_names(toplevel.wl_surface(), &mut hasher);
             }
         }
         self.focused_window

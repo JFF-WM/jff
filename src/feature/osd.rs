@@ -702,11 +702,27 @@ fn key_of(id: &ObjectId) -> u64 {
 }
 
 fn clean(text: &str) -> String {
+    // Most names have nothing to replace: one copy, not a rebuilt string and then another.
+    if !text.chars().any(char::is_control) {
+        return text.trim().to_owned();
+    }
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
         .trim()
         .to_owned()
+}
+
+/// Feed the app id and the title of a toplevel to `hasher`, for a caller that only needs to
+/// notice that either changed. It reads the names as the client sent them and makes no strings.
+pub(crate) fn hash_toplevel_names(surface: &WlSurface, hasher: &mut impl Hasher) {
+    with_states(surface, |states| {
+        if let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() {
+            let data = data.lock().unwrap();
+            data.app_id.hash(hasher);
+            data.title.hash(hasher);
+        }
+    });
 }
 
 pub(crate) fn toplevel_names(surface: &WlSurface) -> (String, String) {
