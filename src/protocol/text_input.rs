@@ -1,4 +1,5 @@
-//! `zwp_text_input_manager_v3` and `zwp_input_method_manager_v2`: how an on-screen keyboard or
+//! `zwp_text_input_manager_v3` and `zwp_input_method_manager_v2` (and `xx_input_method_manager_v2`,
+//! in `xx_input_method.rs`, on the same seat hook): how an on-screen keyboard or
 //! input method (fcitx5, ibus, ...) types into a window, and how a window tells it where the
 //! text cursor is.
 //!
@@ -38,6 +39,8 @@ pub struct TextInput {
     input_method_manager: InputMethodManagerState,
     /// Candidate windows input methods have open, oldest first.
     popups: Vec<PopupSurface>,
+    /// `xx_input_method_manager_v2`, the input method that talks the xx protocol.
+    pub xx_input_method: crate::protocol::xx_input_method::XxInputMethod,
 }
 
 impl TextInput {
@@ -49,6 +52,7 @@ impl TextInput {
                 !crate::state::is_sandboxed(client)
             }),
             popups: Vec::new(),
+            xx_input_method: crate::protocol::xx_input_method::XxInputMethod::new(display),
         }
     }
 
@@ -158,6 +162,12 @@ pub fn place_input_popups(
             pos,
         });
     }
+    // The popups of an `xx_input_method_v1`, placed by their positioner.
+    placed.extend(
+        crate::protocol::xx_input_method::place_popups(&text_input.xx_input_method, desk, outputs)
+            .into_iter()
+            .map(|(surface, pos)| PlacedPopup { surface, pos }),
+    );
     placed
 }
 

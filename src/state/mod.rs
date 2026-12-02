@@ -307,7 +307,7 @@ pub struct JffState {
     /// global alive, `WaylandSurfaceRenderElement` applies the multiplier when drawing.
     #[allow(dead_code)]
     pub alpha_modifier_state: AlphaModifierState,
-    /// zwp_text_input_v3 / zwp_input_method_v2 (input methods and on-screen keyboards).
+    /// zwp_text_input_v3 / zwp_input_method_v2 / xx_input_method_v1 (input methods and on-screen keyboards).
     pub text_input: TextInput,
     /// wp_fractional_scale_v1: tells each surface the scale of the monitor it's on. The
     /// preferred scale is kept current in `refresh_window_outputs`.
