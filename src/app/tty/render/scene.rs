@@ -5,6 +5,23 @@
 use super::super::*;
 use super::stats::NerdFrame;
 use crate::primitives::layout::Rect;
+use smithay::backend::renderer::element::Element;
+
+/// Whether one of `elements` has an opaque region that covers the whole monitor (`size` pixels),
+/// so that everything behind them is hidden. It asks what `OutputDamageTracker` asks to leave
+/// hidden elements out of the draw, so the two agree: a translucent window, rounded corners
+/// or a margin report no such region. This only saves collecting what the tracker would skip.
+fn hides_everything(elements: &[JffElement], scale: Scale<f64>, size: (i32, i32)) -> bool {
+    let screen = Rectangle::<i32, Physical>::from_size(Size::from(size));
+    elements.iter().any(|element| {
+        let at = element.geometry(scale);
+        element.opaque_regions(scale).iter().any(|region| {
+            let mut region = *region;
+            region.loc += at.loc;
+            region.contains_rect(screen)
+        })
+    })
+}
 
 /// What the scene is built from, read only.
 #[derive(Clone, Copy)]
@@ -258,6 +275,8 @@ pub(super) fn collect_scene_elements(
                 config.popup_radius(),
             ));
         }
+        // Set when a window in front hides everything behind it, see `hides_everything`.
+        let mut hidden_below = false;
         if let Some(plan) = overview_here {
             elements.extend(overview_elements(
                 &mut *renderer,
@@ -286,6 +305,9 @@ pub(super) fn collect_scene_elements(
             );
             let mut backdrop =
                 crate::feature::containers::Backdrop::of_focused(config, desk, focused);
+            // A window whose opaque region covers the monitor hides the windows behind it
+            // (and the wallpaper), which then need not be collected.
+            let frame_px = crate::feature::outputs::frame_size(&lit.output);
             for entry in desk.top_down() {
                 let geo = entry.window.geometry();
                 let drawn = crate::feature::containers::drawn_pos(desk, entry);
@@ -308,6 +330,7 @@ pub(super) fn collect_scene_elements(
                 }
                 let size = entry.window.geometry().size;
                 let is_covering = (drawn.0, drawn.1, size.w, size.h) == rect;
+                let first_of_window = elements.len();
                 // Popups and the window, each with its blur right behind it. A window tried on
                 // the primary plane is not converted: its buffer goes to the panel as it is.
                 window_elements(
@@ -346,10 +369,17 @@ pub(super) fn collect_scene_elements(
                         break;
                     }
                 }
+                if let Some(size) = frame_px {
+                    if hides_everything(&elements[first_of_window..], scale, size) {
+                        hidden_below = true;
+                        break;
+                    }
+                }
             }
         }
-        // Wallpapers and desktop widgets are behind everything.
-        if !(direct_scanout || hdr_scanout_try.is_some()) {
+        // Wallpapers and desktop widgets are behind everything. With blur on they stay: a window
+        // in front of the one that hides them may blur the copy of the wallpaper.
+        if !(direct_scanout || hdr_scanout_try.is_some() || (hidden_below && blur.is_none())) {
             // The wallpaper copy sits between the bottom and background layers.
             elements.extend(below_windows_elements(
                 &mut *renderer,

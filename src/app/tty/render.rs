@@ -14,7 +14,12 @@ mod zoom;
 impl JffState {
     /// Draw one frame to the monitor on `crtc` and queue it for the next vblank. Does nothing
     /// unless a frame was asked for (`Queued`, or `WaitingForEstimatedVBlankAndQueued`).
-    pub(super) fn render_crtc(&mut self, dev: DeviceId, crtc: crtc::Handle) {
+    pub(super) fn render_crtc(
+        &mut self,
+        dev: DeviceId,
+        crtc: crtc::Handle,
+        fullscreen: &[crate::primitives::layout::Rect],
+    ) {
         let Backend::Tty(tty) = &mut self.backend else {
             return;
         };
@@ -44,11 +49,11 @@ impl JffState {
         let anim_now = std::time::Instant::now()
             + presented_at.saturating_sub(crate::protocol::presentation::monotonic_now());
 
-        self.reconcile_window_workspaces();
-        self.refresh_window_outputs();
+        // `reconcile_window_workspaces`, `refresh_window_outputs` and `fullscreen_rects` ran once
+        // for the whole pass, see `redraw_queued_outputs`. The overview plan steps animations and
+        // drags, so it stays per frame.
         // Needs &mut self, so it has to happen before the backend is borrowed. May end the overview.
         let overview = self.overview_plan();
-        let fullscreen = self.fullscreen_rects();
         self.release_commit_timers(&output, presented_at);
         // Needs &mut self too: the part of the monitor the zoom shows follows the pointer.
         let zoom = self.zoom_plan(&output, anim_now);
@@ -73,7 +78,7 @@ impl JffState {
         };
 
         // What the monitor is told besides pixels: VRR, HDR signalling, content type.
-        signalling::sync_signalling(lit, drm, &self.desk, &fullscreen);
+        signalling::sync_signalling(lit, drm, &self.desk, fullscreen);
 
         // Everything is placed in logical pixels, the output's tracker scales it to the panel.
         let output_scale = lit.output.current_scale().fractional_scale();
@@ -267,7 +272,7 @@ impl JffState {
                 focused: self.focused_window.as_ref(),
                 frozen,
                 overview: overview.as_ref(),
-                fullscreen: &fullscreen,
+                fullscreen,
                 rect,
                 origin,
                 scale,
@@ -423,7 +428,7 @@ impl JffState {
                 gpu_wait,
                 locked,
                 frozen: frozen.is_some(),
-                fullscreen: &fullscreen,
+                fullscreen,
                 rect,
                 popups: !input_popups.is_empty(),
                 cursor_on_plane,

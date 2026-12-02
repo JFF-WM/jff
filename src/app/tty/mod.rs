@@ -1141,17 +1141,30 @@ impl JffState {
     /// Draw a frame on every monitor that asked for one. The event loop calls it after each
     /// pass, once everything the pass did (commits, input, vblanks) has been applied.
     pub fn redraw_queued_outputs(&mut self) {
-        let keys: Vec<OutputKey> = match &self.backend {
+        let queued: Vec<(OutputKey, bool)> = match &self.backend {
             Backend::Tty(tty) => tty
                 .outputs
                 .iter()
                 .filter(|(_, lit)| lit.redraw_is_queued())
-                .map(|(&key, _)| key)
+                .map(|(&key, lit)| (key, lit.via_primary))
                 .collect(),
             _ => return,
         };
-        for (dev, crtc) in keys {
-            self.render_crtc(dev, crtc);
+        if queued.is_empty() {
+            return;
+        }
+        // What every frame of this pass reads is the same for all monitors, so it is worked out
+        // once here instead of once per monitor. A monitor on another GPU only copies the
+        // primary's frame and needs none of it.
+        let fullscreen = if queued.iter().any(|&(_, via_primary)| !via_primary) {
+            self.reconcile_window_workspaces();
+            self.refresh_window_outputs();
+            self.fullscreen_rects()
+        } else {
+            Vec::new()
+        };
+        for ((dev, crtc), _) in queued {
+            self.render_crtc(dev, crtc, &fullscreen);
         }
     }
 

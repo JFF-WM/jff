@@ -2357,7 +2357,10 @@ impl JffState {
 
     /// Whether the publishers may run now. If not, a timer wakes the loop when they may.
     fn publish_due(&mut self) -> bool {
-        const EVENTS_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(33);
+        // Watchers (the shell's bar, taskbar, overview) don't need more than ~10 updates a
+        // second, and each pass builds a full snapshot, so a video playing on any output
+        // would otherwise pay for it at 30 Hz.
+        const EVENTS_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(100);
         let now = std::time::Instant::now();
         if let Some(last) = self.events_published_at {
             let waited = now.duration_since(last);
