@@ -42,9 +42,7 @@ impl JffState {
             self.overview_auto.clear();
             return;
         }
-        let mut seen: HashMap<String, (usize, bool)> = HashMap::new();
         let mut open_on: Option<Output> = None;
-        let active = self.active_output_name();
         for output in &self.outputs {
             let name = output.name();
             let state = (
@@ -53,13 +51,32 @@ impl JffState {
             );
             // The first look at a monitor only records it: nothing opens at start-up or when a
             // monitor is plugged in.
-            let arrived = state.1 && self.overview_auto.get(&name).is_some_and(|b| *b != state);
-            if arrived && name == active {
+            let seen = self
+                .overview_auto
+                .iter_mut()
+                .find(|(seen, _)| *seen == name);
+            let arrived = match seen {
+                Some((_, last)) => {
+                    let changed = *last != state;
+                    *last = state;
+                    state.1 && changed
+                }
+                None => {
+                    self.overview_auto.push((name.clone(), state));
+                    false
+                }
+            };
+            // The monitor the pointer is on, looked up only when one has just become empty.
+            if arrived && open_on.is_none() && name == self.active_output_name() {
                 open_on = Some(output.clone());
             }
-            seen.insert(name, state);
         }
-        self.overview_auto = seen;
+        // A monitor that went away is forgotten, so it is only recorded when it comes back.
+        if self.overview_auto.len() != self.outputs.len() {
+            let outputs = &self.outputs;
+            self.overview_auto
+                .retain(|(name, _)| outputs.iter().any(|output| output.name() == *name));
+        }
 
         let Some(output) = open_on else {
             return;

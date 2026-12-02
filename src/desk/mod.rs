@@ -115,10 +115,11 @@ pub struct Desk<W> {
     /// Every monitor has its own shown workspace (`shown`) instead of all of them showing
     /// `current`.
     per_output: bool,
-    /// The workspace each monitor shows, by name, with per-output workspaces. A monitor that's
+    /// The workspace each monitor shows, by name, with per-output workspaces (a short list: a
+    /// lookup is a few string compares, no hashing). A monitor that's
     /// not in here shows `current`. Kept for monitors that are unplugged, they pick up where
     /// they were when plugged back in.
-    shown: HashMap<String, usize>,
+    shown: Vec<(String, usize)>,
     /// The way a window that joins a container on a monitor is split off, by monitor name (the
     /// `split` of the config). A monitor that's not in here splits along the longer side.
     splits: HashMap<String, Axis>,
@@ -138,7 +139,7 @@ impl<W> Default for Desk<W> {
             entries: Vec::new(),
             current: 0,
             per_output: false,
-            shown: HashMap::new(),
+            shown: Vec::new(),
             splits: HashMap::new(),
             containers: Vec::new(),
             next_window: 0,
@@ -235,7 +236,10 @@ impl<W> Desk<W> {
     /// The workspace shown on the monitor `output` (0-based).
     pub fn current_on(&self, output: &str) -> usize {
         if self.per_output {
-            self.shown.get(output).copied().unwrap_or(self.current)
+            self.shown
+                .iter()
+                .find(|(name, _)| name == output)
+                .map_or(self.current, |(_, workspace)| *workspace)
         } else {
             self.current
         }
@@ -245,7 +249,10 @@ impl<W> Desk<W> {
     /// Doesn't touch the windows.
     pub fn set_current_on(&mut self, output: &str, workspace: usize) {
         if self.per_output {
-            self.shown.insert(output.to_owned(), workspace);
+            match self.shown.iter_mut().find(|(name, _)| name == output) {
+                Some((_, shown)) => *shown = workspace,
+                None => self.shown.push((output.to_owned(), workspace)),
+            }
         } else {
             self.current = workspace;
         }
@@ -560,7 +567,7 @@ impl<W> Desk<W> {
             container.workspace = container.workspace.min(last);
         }
         self.current = self.current.min(last);
-        for shown in self.shown.values_mut() {
+        for (_, shown) in &mut self.shown {
             *shown = (*shown).min(last);
         }
         self.follow_shown();

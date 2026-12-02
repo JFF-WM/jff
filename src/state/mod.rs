@@ -431,7 +431,7 @@ pub struct JffState {
     pub swipe: crate::primitives::swipe::SwipeTracker,
     /// For `overview { auto-open }`: per monitor, the workspace it showed and whether that had no
     /// windows, as of the last look. The overview opens when this turns into "empty".
-    pub overview_auto: HashMap<String, (usize, bool)>,
+    pub overview_auto: Vec<(String, (usize, bool))>,
     /// Whether the pointer may start a hot corner dwell on its next entry into a corner. Cleared
     /// when the dwell fires (or the entry was blocked), set again once the pointer leaves.
     pub hot_corner_armed: bool,
@@ -819,7 +819,7 @@ impl JffState {
             overview: None,
             overview_scroll: Default::default(),
             swipe: Default::default(),
-            overview_auto: HashMap::new(),
+            overview_auto: Vec::new(),
             hot_corner_armed: true,
             hot_corner_timer: None,
             closing: Vec::new(),
