@@ -8,10 +8,15 @@
 //! new keymap, and the configured one comes back when the virtual keyboard goes away or when a
 //! real key is pressed ([`JffState::restore_seat_keymap`]).
 //!
+//! An input method that grabbed the keyboard sends the keys it does not use through its own
+//! virtual keyboard. Those skip the bindings and the xkb state (the grab saw the real key
+//! already) and go to the focused client past the grab, see `forward_key_bypassing_grab`.
+//!
 //! The global is hidden from sandboxed clients, see `JffState::new`.
 
 use smithay::backend::input::{Event, InputEvent, KeyboardKeyEvent};
 use smithay::input::keyboard::KeymapFile;
+use smithay::wayland::input_method::InputMethodSeat;
 use smithay::wayland::virtual_keyboard::{VirtualKeyboardBackend, VirtualKeyboardHandler};
 
 use crate::state::JffState;
@@ -23,6 +28,19 @@ impl VirtualKeyboardHandler for JffState {
                 // Idle tools count this as input, like a real keyboard.
                 self.idle_notifier_state.notify_activity(&self.seat);
                 let device = Event::device(&event);
+                // An input method that grabbed the keyboard (fcitx5) types the keys it does not
+                // use through a virtual keyboard of its own. Those go straight to the client:
+                // sent through the grab again they would loop, and being held by two sources
+                // at once the press never reached the client at all.
+                let grab_client = self.seat.input_method().keyboard_grab_client();
+                if grab_client.is_some() && grab_client == device.client() {
+                    self.forward_key_bypassing_grab(
+                        event.key_code(),
+                        event.state(),
+                        Event::time(&event),
+                    );
+                    return;
+                }
                 self.activate_virtual_keymap(device.keymap());
                 self.keyboard_key(
                     device.source(),

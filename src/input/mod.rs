@@ -664,6 +664,34 @@ impl JffState {
         keyboard.input_forward(self, key_code, key_state, serial, time, mods_changed);
     }
 
+    /// Hand a key an input method forwarded through its own virtual keyboard to the focused
+    /// client, past the input method's keyboard grab. The grab already saw the physical key, so
+    /// this one must not run the bindings or the xkb state again, and must not go back to the
+    /// grab: it would be forwarded again, forever.
+    pub(crate) fn forward_key_bypassing_grab(
+        &mut self,
+        key_code: Keycode,
+        key_state: KeyState,
+        time: InputTime,
+    ) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        if keyboard
+            .current_focus()
+            .is_some_and(|focus| self.is_frozen(&focus))
+        {
+            return;
+        }
+        let serial = SERIAL_COUNTER.next_serial();
+        self.input_serials
+            .note(serial, keyboard.current_focus().as_ref());
+        self.stamp_keyboard();
+        // The grab got the modifiers and the focus did not, so they are sent along: a repeated
+        // `modifiers` event is harmless.
+        keyboard.input_forward_bypassing_grab(self, key_code, key_state, serial, time, true);
+    }
+
     /// The pointer moved by `delta`, as a mouse or touchpad reports it (and as a
     /// `zwlr_virtual_pointer_v1` does): pointer constraints, the hot-corner barrier and the
     /// clients under the pointer are handled here.
