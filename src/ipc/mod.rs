@@ -2340,17 +2340,23 @@ impl JffState {
         self.subscribers_changed();
     }
 
-    /// [`Self::publish_events`] for the event loop: at most once per `EVENTS_MIN_GAP`.
+    /// The watcher-facing publishers for the event loop: IPC events and the toplevel list, at
+    /// most once per `EVENTS_MIN_GAP`.
     ///
-    /// Every wakeup used to build a full snapshot (every window, popup, layer and output) and
-    /// diff it, and a video wakes the loop on every commit and every vblank. A pass that is
-    /// turned away sets a timer, so the loop wakes once the wait is over and the last change
-    /// still goes out on an idle screen (same pattern as `app_restore_flush_soon`).
-    pub fn publish_events_paced(&mut self) {
-        if self.subscribers.is_empty() {
-            self.pending_events.clear();
-            return;
+    /// Every wakeup used to build a full snapshot (every window, popup, layer and output), diff
+    /// it, and compare every window's title, and a video wakes the loop on every commit and
+    /// every vblank. A pass that is turned away sets a timer, so the loop wakes once the wait
+    /// is over and the last change still goes out on an idle screen (same pattern as
+    /// `app_restore_flush_soon`).
+    pub fn publish_paced(&mut self) {
+        if self.publish_due() {
+            self.publish_events();
+            self.publish_ext_foreign_toplevels();
         }
+    }
+
+    /// Whether the publishers may run now. If not, a timer wakes the loop when they may.
+    fn publish_due(&mut self) -> bool {
         const EVENTS_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(33);
         let now = std::time::Instant::now();
         if let Some(last) = self.events_published_at {
@@ -2369,11 +2375,11 @@ impl JffState {
                         self.events_timer_armed = false;
                     }
                 }
-                return;
+                return false;
             }
         }
         self.events_published_at = Some(now);
-        self.publish_events();
+        true
     }
 
     /// Queue a `click` event for watchers: the button, where the pointer was, and what was

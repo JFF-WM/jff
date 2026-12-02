@@ -129,6 +129,9 @@ pub struct StatsOverlay {
     /// When the snapshot was last rebuilt.
     built: Option<Instant>,
     last: Option<Snapshot>,
+    /// `last` is newer than `painted`: only then is the text built and compared again.
+    /// It used to be built on every frame, a few times a second would do.
+    dirty: bool,
     painted: Option<Painted>,
 }
 
@@ -160,6 +163,7 @@ impl StatsOverlay {
             in_flight_commit: None,
             built: None,
             last: None,
+            dirty: false,
             painted: None,
         }
     }
@@ -230,6 +234,7 @@ impl StatsOverlay {
         self.in_flight_commit = None;
         self.built = None;
         self.last = None;
+        self.dirty = false;
         self.painted = None;
     }
 
@@ -354,6 +359,7 @@ impl StatsOverlay {
         snapshot.tearing = self.tearing.summary(mono);
         self.built = Some(now);
         self.last = Some(snapshot);
+        self.dirty = true;
     }
 
     /// The last snapshot as JSON, for `jff msg stats`.
@@ -370,6 +376,10 @@ impl StatsOverlay {
     /// The picture of the last snapshot, repainted when its text changed. `None` while the
     /// font loads or when there is no snapshot yet.
     fn picture(&mut self, fonts: &Fonts) -> Option<(&MemoryRenderBuffer, i32)> {
+        if !self.dirty && self.painted.is_some() {
+            return self.painted.as_ref().map(|p| (&p.buffer, p.width));
+        }
+        self.dirty = false;
         let snapshot = self.last.as_ref()?;
         let sections = crate::primitives::stats::sections(snapshot);
         let header = if snapshot.app_id.is_empty() {

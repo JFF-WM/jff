@@ -267,6 +267,31 @@ fn render_only_feedback(
     })
 }
 
+/// When dmabuf feedback was last sent for a monitor, kept in its user data.
+struct FeedbackSentAt(std::sync::Mutex<Option<std::time::Instant>>);
+
+/// Whether it is time to send feedback again on `output`. Smithay's `send_dmabuf_feedback` runs
+/// for every surface of every window on every frame and spends its time comparing format sets,
+/// but what it sends only changes when a window goes on or off a plane, which can wait a
+/// little. The scanout bookkeeping (`update_surface_primary_scanout_output`) still runs on
+/// every frame.
+fn feedback_due(output: &Output) -> bool {
+    const EVERY: Duration = Duration::from_millis(100);
+    output
+        .user_data()
+        .insert_if_missing_threadsafe(|| FeedbackSentAt(std::sync::Mutex::new(None)));
+    let Some(slot) = output.user_data().get::<FeedbackSentAt>() else {
+        return true;
+    };
+    let mut last = slot.0.lock().unwrap();
+    let now = std::time::Instant::now();
+    if last.is_some_and(|at| now.duration_since(at) < EVERY) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
 /// After a frame: note which surfaces ended up on a plane and send each the matching feedback.
 /// A scanned-out fullscreen client gets the scanout tranche, and drops back to the render one
 /// once something covers it. Without `feedback` only the monitor a surface is shown on is noted.
@@ -278,7 +303,7 @@ fn send_surface_feedback(
     only_topmost: bool,
 ) {
     let rect = output_rect(output);
-    let select = feedback.map(|feedback| {
+    let select = feedback.filter(|_| feedback_due(output)).map(|feedback| {
         move |surface: &WlSurface, _: &SurfaceData| {
             select_dmabuf_feedback(surface, states, &feedback.render, &feedback.scanout)
         }
