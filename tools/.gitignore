@@ -25,6 +25,13 @@
 !*.py
 !*.pyi
 
+# C and Makefile files
+!*.c
+!Makefile
+
+# Markdown files
+!*.md
+
 # Block Rust build output (must come after !*/ and !*.rs)
 /target/
 **/*.rs.bk
