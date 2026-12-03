@@ -1,3 +1,16 @@
+# Allow only directories and current root files
+/*
+!/*/
+!/.gitignore
+!/build.rs
+!/Cargo.lock
+!/Cargo.toml
+!/config.example
+!/install.sh
+!/LICENSE
+!/Makefile
+!/README.md
+
 # Build artifacts
 /target/
 **/*.rs.bk
