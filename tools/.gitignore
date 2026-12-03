@@ -1,0 +1,46 @@
+# Ignore everything by default, then allow directory traversal
+*
+!*/
+!.gitignore
+
+# Rust project files
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!rustfmt.toml
+!clippy.toml
+!.cargo/
+!.cargo/**
+!*.rs
+
+# Python project files
+!pyproject.toml
+!setup.py
+!setup.cfg
+!requirements*.txt
+!Pipfile
+!Pipfile.lock
+!poetry.lock
+!uv.lock
+!*.py
+!*.pyi
+
+# Block Rust build output (must come after !*/ and !*.rs)
+/target/
+**/*.rs.bk
+*.pdb
+
+# Block Python caches, virtualenvs, and build/dist artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
