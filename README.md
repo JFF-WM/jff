@@ -4,8 +4,9 @@
   <tr>
     <td><img src="resources/jff.svg" width="200"></td>
     <td align="center">
-      A hybrid tiling-and-stacking Wayland compositor that started as
-      "just for fun" and kept growing.
+      A hybrid floating-and-tiling Wayland compositor built so you can actually
+      enjoy your desktop and play games instead of spending all your time on
+      setup and config.
     </td>
   </tr>
 </table>
