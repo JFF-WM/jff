@@ -243,6 +243,13 @@ pub(super) fn parse_keyboard(node: &KdlNode) -> anyhow::Result<KeyboardConfig> {
             "repeat-delay" => config.repeat_delay = int_arg(child, MAX_REPEAT_DELAY)?,
             "repeat-rate" => config.repeat_rate = int_arg(child, MAX_REPEAT_RATE)?,
             "numlock" => config.numlock = flag_value(child)?,
+            "accent-picker" => {
+                config.engine.accent = parse_accent_picker(child).context("in accent-picker")?
+            }
+            "emoji-picker" => {
+                config.engine.emoji = parse_emoji_picker(child).context("in emoji-picker")?
+            }
+            "tap-hold" => config.engine.tap_hold = parse_tap_hold(child).context("in tap-hold")?,
             other => bail!("unknown keyboard setting {other:?}"),
         }
     }
@@ -1561,4 +1568,171 @@ pub(super) fn parse_action(node: &KdlNode) -> anyhow::Result<Action> {
         "quit" => no_args(Action::Quit),
         other => bail!("unknown action {other:?}"),
     }
+}
+
+fn string_args(node: &KdlNode) -> anyhow::Result<Vec<String>> {
+    let name = node.name().value();
+    positional(node)
+        .into_iter()
+        .map(|value| {
+            value
+                .as_string()
+                .map(str::to_owned)
+                .with_context(|| format!("{name} takes strings"))
+        })
+        .collect()
+}
+
+fn one_char(word: &str) -> anyhow::Result<char> {
+    let mut chars = word.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => Ok(c),
+        _ => bail!("{word:?} is not a single character"),
+    }
+}
+
+/// `accent-picker`, `accent-picker #false`, or a block with `hold-ms N` and `letter "e" "è" ...`.
+/// `None` when it is off.
+pub(super) fn parse_accent_picker(
+    node: &KdlNode,
+) -> anyhow::Result<Option<crate::primitives::accent_picker::AccentConfig>> {
+    let mut on = true;
+    let mut config = crate::primitives::accent_picker::AccentConfig::default();
+    if !positional(node).is_empty() {
+        on = flag_value(node)?;
+    }
+    for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
+        match child.name().value() {
+            "hold-ms" => {
+                let ms = int_arg(child, 5_000)?;
+                if ms < 50 {
+                    bail!("hold-ms takes a number from 50 to 5000");
+                }
+                config.hold_ms = ms as u64;
+            }
+            "letter" => {
+                let words = string_args(child)?;
+                let Some((base, variants)) = words.split_first() else {
+                    bail!("letter takes a letter and its accents");
+                };
+                let base = one_char(base)?;
+                if variants.len() > 9 {
+                    bail!("letter takes at most nine accents, one per number key");
+                }
+                let variants = variants
+                    .iter()
+                    .map(|v| one_char(v))
+                    .collect::<anyhow::Result<Vec<char>>>()?;
+                config.map.retain(|(b, _)| *b != base);
+                if !variants.is_empty() {
+                    config.map.push((base, variants));
+                }
+            }
+            "off" => on = !flag_value(child)?,
+            other => bail!("unknown accent-picker setting {other:?}"),
+        }
+    }
+    Ok(on.then_some(config))
+}
+
+/// `emoji-picker`, `emoji-picker #false`, or a block with `columns N`, `max-results N`,
+/// `preedit`, `keys "." ","` (the keys that open it with Super held).
+pub(super) fn parse_emoji_picker(
+    node: &KdlNode,
+) -> anyhow::Result<Option<crate::primitives::emoji_picker::EmojiConfig>> {
+    let mut on = true;
+    let mut config = crate::primitives::emoji_picker::EmojiConfig::default();
+    if !positional(node).is_empty() {
+        on = flag_value(node)?;
+    }
+    for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
+        match child.name().value() {
+            "columns" => {
+                let n = int_arg(child, 32)?;
+                if n < 1 {
+                    bail!("columns takes a number from 1 to 32");
+                }
+                config.columns = n as u32;
+            }
+            "max-results" => {
+                let n = int_arg(child, 5000)?;
+                if n < 1 {
+                    bail!("max-results takes a number from 1 to 5000");
+                }
+                config.max_results = n as usize;
+            }
+            "preedit" => config.preedit = flag_value(child)?,
+            "keys" => {
+                let keys = string_args(child)?
+                    .iter()
+                    .map(|k| one_char(k))
+                    .collect::<anyhow::Result<Vec<char>>>()?;
+                if keys.is_empty() {
+                    bail!("keys takes at least one character");
+                }
+                config.keys = keys;
+            }
+            "off" => on = !flag_value(child)?,
+            other => bail!("unknown emoji-picker setting {other:?}"),
+        }
+    }
+    Ok(on.then_some(config))
+}
+
+/// `tap-hold { key "capslock" { tap "escape", hold "ctrl" }  layer "nav" { map "i" "up" } }`.
+/// A key holds either a key (`hold "ctrl"`) or a layer (`hold-layer "nav"`).
+pub(super) fn parse_tap_hold(
+    node: &KdlNode,
+) -> anyhow::Result<crate::primitives::tap_hold::TapHoldConfig> {
+    use crate::primitives::tap_hold::{key_code, Hold, Layer, TapHoldBinding, TapHoldConfig};
+    let code = |name: &str| key_code(name).with_context(|| format!("{name:?} is not a key name"));
+    let mut config = TapHoldConfig::default();
+    for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
+        match child.name().value() {
+            "key" => {
+                let key = code(&string_arg(child)?)?;
+                let (mut tap, mut hold, mut term_ms) = (key, None, 200u64);
+                for setting in child.children().map(KdlDocument::nodes).unwrap_or_default() {
+                    match setting.name().value() {
+                        "tap" => tap = code(&string_arg(setting)?)?,
+                        "hold" => hold = Some(Hold::Key(code(&string_arg(setting)?)?)),
+                        "hold-layer" => hold = Some(Hold::Layer(string_arg(setting)?)),
+                        "term-ms" => {
+                            let ms = int_arg(setting, 2_000)?;
+                            if ms < 20 {
+                                bail!("term-ms takes a number from 20 to 2000");
+                            }
+                            term_ms = ms as u64;
+                        }
+                        other => bail!("unknown key setting {other:?}"),
+                    }
+                }
+                let hold = hold.context("key needs `hold` or `hold-layer`")?;
+                config.bindings.push(TapHoldBinding {
+                    key,
+                    tap,
+                    hold,
+                    term_ms,
+                });
+            }
+            "layer" => {
+                let name = string_arg(child)?;
+                let mut map = Vec::new();
+                for setting in child.children().map(KdlDocument::nodes).unwrap_or_default() {
+                    if setting.name().value() != "map" {
+                        bail!("unknown layer setting {:?}", setting.name().value());
+                    }
+                    let words = string_args(setting)?;
+                    let [from, to] = words.as_slice() else {
+                        bail!("map takes two key names: the key and what it becomes");
+                    };
+                    map.push((code(from)?, code(to)?));
+                }
+                config.layers.push(Layer { name, map });
+            }
+            other => bail!("unknown tap-hold setting {other:?}"),
+        }
+    }
+    config.validate().map_err(|e| anyhow::anyhow!(e))?;
+    Ok(config)
 }

@@ -294,6 +294,13 @@ impl JffState {
                 .elements(&mut *renderer, &lit.output, pointer, &mut toasts);
             elements.splice(osd_at..osd_at, toasts);
         }
+        if !scanout && !locked && frozen.is_none() && self.key_popup.is_open() {
+            let mut popup = Vec::new();
+            let fonts = self.osd.fonts();
+            self.key_popup
+                .elements(&mut *renderer, &lit.output, fonts, &mut popup);
+            elements.splice(osd_at..osd_at, popup);
+        }
         // the stats overlay, above the toasts
         if nerd.overlay {
             let inset = match &nerd.window {

@@ -385,7 +385,7 @@ impl Fonts {
     }
 }
 
-fn locate(pattern: &str) -> Option<PathBuf> {
+pub(crate) fn locate(pattern: &str) -> Option<PathBuf> {
     let output = Command::new("fc-match")
         .args(["-f", "%{file}", pattern])
         .output()

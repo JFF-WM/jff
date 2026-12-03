@@ -400,6 +400,51 @@ keyboard {
     repeat-delay 300    // ms before a held key repeats, 200 by default
     repeat-rate 40      // repeats per second, 25 by default
     //numlock #true     // Num Lock state at startup and after a keymap change, on by default
+
+    // Press-and-hold accents, the emoji picker and tap-hold layers. All three are off until named.
+    // None of them does anything in a game: a window whose content type is `game`, one that holds
+    // a shortcuts inhibitor, or one that locks or confines the pointer gets every key straight
+    // through, with no delay. When such a game opens its chat (text input on, pointer released)
+    // they work again, and stop the moment the chat closes. The pickers also need a text field
+    // (`zwp_text_input_v3`) on the focused window.
+    //
+    // Hold a letter for `hold-ms`: jff draws the accents above the text cursor (a desktop shell
+    // is told too, see `jff msg watch keyboard`). 1-9, Left/Right + Enter/Space or a click
+    // chooses, Escape closes.
+    // While it is on, jff repeats held keys itself (clients are told to stop), except in a game.
+    //accent-picker {
+    //    hold-ms 350
+    //    letter "e" "è" "é" "ê" "ë"      // replaces the built-in accents of "e"; at most nine
+    //}
+    //
+    // Super+. or Super+; opens a search grid at the text cursor. Type to filter, arrows or Tab to
+    // move, Enter or a click to insert, Escape to close, Backspace on an empty search too.
+    //emoji-picker {
+    //    columns 8
+    //    max-results 48
+    //    preedit #true                   // show the search text underlined in the field
+    //    keys "." ";"                    // the characters that open it with Super held
+    //}
+    //
+    // Tap and hold, as in QMK. `hold` presses a key while held, `hold-layer` applies a layer of
+    // `map FROM TO` pairs. Another key pressed while one waits makes it a hold (for a layer, only
+    // when the layer maps that key). A compositor hotkey stops the waiting until all keys are up.
+    //tap-hold {
+    //    key "capslock" {
+    //        tap "escape"
+    //        hold "ctrl"
+    //    }
+    //    key "space" {
+    //        hold-layer "nav"
+    //        term-ms 200
+    //    }
+    //    layer "nav" {
+    //        map "i" "up"
+    //        map "j" "left"
+    //        map "k" "down"
+    //        map "l" "right"
+    //    }
+    //}
 }
 
 // Pointer devices (TTY session only, a nested jff has no libinput devices). `touchpad` applies to

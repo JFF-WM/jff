@@ -127,6 +127,32 @@ pub struct PlacedPopup {
     pos: Point<i32, Logical>,
 }
 
+/// Where the text cursor of the focused text field is, in desktop coordinates, as far as the
+/// compositor was told: by the active `xx_input_method_v1` session, or by a `zwp_input_method_v2`
+/// candidate popup. `None` when no input method is running: `zwp_text_input_v3`'s
+/// `set_cursor_rectangle` reaches the compositor only through one of those.
+pub fn caret_rect(
+    text_input: &TextInput,
+    desk: &Desk<Window>,
+    outputs: &[Output],
+) -> Option<Rectangle<i32, Logical>> {
+    if let Some(rect) =
+        crate::protocol::xx_input_method::caret(&text_input.xx_input_method, desk, outputs)
+    {
+        return Some(rect);
+    }
+    text_input
+        .popups()
+        .iter()
+        .filter(|popup| popup.alive())
+        .find_map(|popup| {
+            let parent = popup.get_parent()?;
+            let parent_rect = surface_rect(desk, outputs, &parent.surface)?;
+            let cursor = popup.text_input_rectangle();
+            Some(Rectangle::new(parent_rect.loc + cursor.loc, cursor.size))
+        })
+}
+
 /// Work out where candidate windows go. Free function over the fields it needs, so it can run
 /// while the renderer borrows another part of the state.
 pub fn place_input_popups(

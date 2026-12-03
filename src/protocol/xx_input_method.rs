@@ -736,6 +736,24 @@ impl Dispatch<XxInputPopupSurfaceV2, PopupData> for JffState {
 // Rendering
 // ---------------------------------------------------------------------------------------------
 
+/// The text cursor of the active input-method session, in desktop coordinates.
+pub fn caret(
+    xx: &XxInputMethod,
+    desk: &Desk<Window>,
+    outputs: &[Output],
+) -> Option<Rectangle<i32, Logical>> {
+    let shared = xx.current.as_ref()?;
+    let inner = shared.inner.lock().unwrap();
+    if !inner.active {
+        return None;
+    }
+    let parent_rect = surface_rect(desk, outputs, inner.parent.as_ref()?)?;
+    Some(Rectangle::new(
+        parent_rect.loc + inner.cursor.loc,
+        inner.cursor.size,
+    ))
+}
+
 /// The popups of the input method, and where their top-left goes, in desktop coordinates. Only
 /// popups the client acknowledged a configure sequence of are included.
 pub fn place_popups(

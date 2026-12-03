@@ -1,4 +1,5 @@
-//! Key repeat made by the compositor, used while an input method holds a keyboard filter.
+//! Key repeat made by the compositor, used while an input method holds a keyboard filter, or
+//! while the key engine's accent or emoji picker is on (see `key_glue::key_repeat_wanted`).
 //!
 //! A client repeats a held key on its own, from events the filter never sees. So while a filter is
 //! bound every `wl_keyboard` is told `repeat_info` with rate 0 and jff repeats the key itself,
@@ -12,20 +13,23 @@ use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::utils::SERIAL_COUNTER;
 
+use crate::input::key_glue::KeyInfo;
 use crate::state::JffState;
 
 /// The key being repeated and the timer that repeats it.
 #[derive(Default)]
 pub struct KeyRepeat {
     held: Option<(Keycode, RegistrationToken)>,
+    /// What the held key typed: its repeats carry no keysym of their own.
+    info: Option<KeyInfo>,
     /// The clients were told to stop repeating on their own.
     clients_silenced: bool,
 }
 
 impl JffState {
     /// A key that went to the client was pressed: repeat it after the configured delay.
-    pub(crate) fn key_repeat_start(&mut self, key: Keycode) {
-        if !self.xx_keyboard_filter_bound() {
+    pub(crate) fn key_repeat_start(&mut self, key: Keycode, info: KeyInfo) {
+        if !self.key_repeat_wanted() {
             return;
         }
         self.key_repeat_stop();
@@ -49,7 +53,10 @@ impl JffState {
                     TimeoutAction::Drop
                 });
         match timer {
-            Ok(token) => self.key_repeat.held = Some((key, token)),
+            Ok(token) => {
+                self.key_repeat.held = Some((key, token));
+                self.key_repeat.info = Some(info);
+            }
             Err(_) => tracing::warn!("key repeat timer not started"),
         }
     }
@@ -78,13 +85,21 @@ impl JffState {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return false;
         };
-        if !self.xx_keyboard_filter_bound() {
+        if !self.key_repeat_wanted() {
             return false;
         }
         let (serial, time) = (SERIAL_COUNTER.next_serial(), InputTime::now());
-        if !self.xx_keyboard_filter_take(&keyboard, key, KeyState::Pressed, serial, time, false) {
-            self.forward_key_to_focus(&keyboard, key, KeyState::Pressed, serial, time, false);
-        }
+        let info = self.key_repeat.info.unwrap_or(KeyInfo::OTHER);
+        self.route_key(
+            &keyboard,
+            key,
+            KeyState::Pressed,
+            serial,
+            time,
+            false,
+            true,
+            info,
+        );
         true
     }
 
@@ -92,7 +107,7 @@ impl JffState {
     /// are told who repeats from now on. That is done from the event loop, not here, because
     /// this can run while a client is being destroyed and no event may be sent to it then.
     pub(crate) fn sync_key_repeat(&mut self) {
-        if !self.xx_keyboard_filter_bound() {
+        if !self.key_repeat_wanted() {
             self.key_repeat_stop();
         }
         self.loop_handle
@@ -101,7 +116,7 @@ impl JffState {
 
     /// Tell the clients to stop repeating while a filter is bound, and to repeat again after.
     fn advertise_key_repeat(&mut self) {
-        let silenced = self.xx_keyboard_filter_bound();
+        let silenced = self.key_repeat_wanted();
         if silenced != self.key_repeat.clients_silenced {
             self.key_repeat.clients_silenced = silenced;
             self.advertise_repeat_info();

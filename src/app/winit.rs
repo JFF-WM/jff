@@ -496,6 +496,15 @@ impl JffState {
                     elements.splice(osd_at..osd_at, toasts);
                 }
             }
+            if !locked && frozen.is_none() && self.key_popup.is_open() {
+                if let Some(output) = &layer_output {
+                    let mut popup = Vec::new();
+                    let fonts = self.osd.fonts();
+                    self.key_popup
+                        .elements(&mut *renderer, output, fonts, &mut popup);
+                    elements.splice(osd_at..osd_at, popup);
+                }
+            }
         }
 
         // HDR: composite in the working space, then draw the one element that codes the result.

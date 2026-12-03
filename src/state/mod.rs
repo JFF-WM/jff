@@ -220,6 +220,8 @@ pub struct JffState {
     /// pointer until it is put down (see `feature/containers.rs`, `TileMoveGrab`).
     pub tile_carry: Option<crate::feature::containers::TileCarry>,
     pub osd: crate::feature::osd::Osd,
+    /// The accent popup, drawn by the compositor (see `feature/key_popup.rs`).
+    pub key_popup: crate::feature::key_popup::KeyPopup,
     /// `close-kill`: windows asked to close and the processes that are never killed (see
     /// `feature/close_watch.rs`).
     pub close_watch: crate::feature::close_watch::CloseWatch,
@@ -450,6 +452,8 @@ pub struct JffState {
     pub suppressed_keys: std::collections::HashSet<Keycode>,
     /// The key the compositor repeats while an input method holds a keyboard filter.
     pub key_repeat: crate::input::repeat::KeyRepeat,
+    /// Accents, emoji and tap-hold layers (see `input/key_glue.rs`).
+    pub key_glue: crate::input::key_glue::KeyGlue,
     /// Keys a `forward-key` binding handed to a window: the release goes to the same window.
     pub forwarded_keys: HashMap<Keycode, WlSurface>,
     /// The keymap of a virtual keyboard that is on the seat right now, `None` while the seat
@@ -697,6 +701,7 @@ impl JffState {
             None => OutputDamageTracker::new((0, 0), 1.0, Transform::Normal),
         };
 
+        let key_engine_config = config.keyboard().engine.clone();
         let mut state = Self {
             display_handle,
             loop_signal,
@@ -733,6 +738,7 @@ impl JffState {
             dnd_icon: None,
             tile_carry: None,
             osd: crate::feature::osd::Osd::new(config.osd().font.clone()),
+            key_popup: crate::feature::key_popup::KeyPopup::default(),
             close_watch: crate::feature::close_watch::CloseWatch::default(),
             freezer: crate::feature::freeze::Freezer::default(),
             layout_memory: crate::primitives::layout_memory::LayoutMemory::default(),
@@ -828,6 +834,7 @@ impl JffState {
             locked_pointer_under: None,
             suppressed_keys: Default::default(),
             key_repeat: Default::default(),
+            key_glue: crate::input::key_glue::KeyGlue::new(key_engine_config),
             forwarded_keys: Default::default(),
             active_virtual_keymap: None,
             keyboard_focus: KeyboardFocus::Nobody,

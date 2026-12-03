@@ -2,6 +2,7 @@
 
 mod devices;
 pub mod grabs;
+pub mod key_glue;
 pub mod repeat;
 pub mod serials;
 mod tablet;
@@ -200,12 +201,17 @@ impl JffState {
                 // A real key while a virtual keyboard's keymap is on the seat: back to the
                 // configured one first.
                 self.restore_seat_keymap();
-                self.keyboard_key(
-                    KeyboardSource::MAIN,
-                    event.key_code(),
-                    event.state(),
-                    Event::time(&event),
-                );
+                // Tap-hold keys are resolved before xkb sees them.
+                if self.key_glue.engine.tap_hold_enabled() {
+                    self.key_engine_physical(event.key_code(), event.state());
+                } else {
+                    self.keyboard_key(
+                        KeyboardSource::MAIN,
+                        event.key_code(),
+                        event.state(),
+                        Event::time(&event),
+                    );
+                }
             }
 
             InputEvent::PointerMotionAbsolute { event } => {
@@ -457,6 +463,13 @@ impl JffState {
         } else {
             Vec::new()
         };
+        // What the key typed and the modifiers held, for the pickers (set in the closure below).
+        let key_typed: std::cell::Cell<
+            Option<(
+                smithay::input::keyboard::Keysym,
+                crate::primitives::key_types::Mods,
+            )>,
+        > = std::cell::Cell::new(None);
         let Some((bind, mods_changed)) =
             keyboard.input_intercept(source, self, key_code, key_state, |state, mods, handle| {
                 // While the overview is open it gets first pick, and keeps releases
@@ -489,6 +502,15 @@ impl JffState {
                     };
                 }
                 state.hotkey_input_seen(Some(key_code));
+                key_typed.set(Some((
+                    handle.modified_sym(),
+                    crate::primitives::key_types::Mods {
+                        shift: mods.shift,
+                        ctrl: mods.ctrl,
+                        alt: mods.alt,
+                        logo: mods.logo,
+                    },
+                )));
                 let bind = (|| {
                     let raw = handle.modified_sym().raw();
                     // XF86Switch_VT_1 ..= XF86Switch_VT_12
@@ -608,10 +630,13 @@ impl JffState {
                 return;
             }
             Bind::Action(action) => {
+                // A hotkey chord: tap-hold must not hold keys back from here on.
+                self.key_engine_hotkey();
                 self.run_action(action);
                 return;
             }
             Bind::Vt(vt) => {
+                self.key_engine_hotkey();
                 self.change_vt(vt);
                 return;
             }
@@ -631,15 +656,26 @@ impl JffState {
         // wait in the connection and all arrive at once when it thaws (see `is_frozen`). The
         // xkb state was updated in step 1, so the modifiers stay right for the next window.
         // A key that changed a modifier (Shift, Caps Lock) does not repeat.
+        let info = key_typed
+            .take()
+            .map_or(key_glue::KeyInfo::OTHER, |(sym, mods)| {
+                key_glue::key_info(sym, mods)
+            });
         if key_state == KeyState::Pressed && !mods_changed {
-            self.key_repeat_start(key_code);
+            self.key_repeat_start(key_code, info);
         }
-        // An input method that bound a keyboard filter sees the key first and answers later.
-        if self.xx_keyboard_filter_take(&keyboard, key_code, key_state, serial, time, mods_changed)
-        {
-            return;
-        }
-        self.forward_key_to_focus(&keyboard, key_code, key_state, serial, time, mods_changed);
+        // The key engine (accents, emoji) sees the key first, then an input method that bound a
+        // keyboard filter, then the client.
+        self.route_key(
+            &keyboard,
+            key_code,
+            key_state,
+            serial,
+            time,
+            mods_changed,
+            false,
+            info,
+        );
     }
 
     /// Hand a key to the focused client (not a frozen one, see `is_frozen`).
@@ -895,6 +931,9 @@ impl JffState {
     ) {
         self.cursor_pointer_activity();
         self.hotkey_input_seen(None);
+        if self.key_popup_button(button, state) {
+            return;
+        }
         // Mouse bindings (MouseBack, MouseForward): the press runs the action, and both
         // press and release are kept from clients so none sees half a click.
         match state {
@@ -1347,6 +1386,9 @@ impl JffState {
                 self.xx_capture_color
                     .set_enabled(&self.display_handle, offered);
                 self.apply_keyboard_config(&old_keyboard);
+                if self.config.keyboard().engine != old_keyboard.engine {
+                    self.key_engine_reload();
+                }
                 if *self.config.input() != old_input {
                     self.apply_input_config();
                 }

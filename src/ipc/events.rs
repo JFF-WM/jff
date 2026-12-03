@@ -931,6 +931,9 @@ pub enum Event {
     },
     /// A mouse button was pressed (not part of the snapshot diff, queued by the input code).
     Click(ClickInfo),
+    /// The accent or emoji popup opened, changed, closed, or put text in a field. Queued by
+    /// the key engine, not diffed: the steps of a popup can all happen within one iteration.
+    KeyPopup(crate::primitives::key_types::ShellEvent),
     /// The layout in use changed, or the keymap got other layouts.
     KeyboardLayout(KeyboardInfo),
 }
@@ -972,7 +975,7 @@ impl Event {
             Event::LayerOpened(_) | Event::LayerClosed { .. } => Group::Layers,
             Event::Click(_) => Group::Clicks,
             Event::DbusAnnotation(_) | Event::DbusAnnotationRemoved { .. } => Group::DbusAnnotation,
-            Event::KeyboardLayout(_) => Group::Keyboard,
+            Event::KeyboardLayout(_) | Event::KeyPopup(_) => Group::Keyboard,
         }
     }
 
@@ -1089,6 +1092,7 @@ impl Event {
                 format!("{{\"event\":\"layer-opened\",{}}}", layer.members())
             }
             Event::LayerClosed { id } => format!("{{\"event\":\"layer-closed\",\"id\":{id}}}"),
+            Event::KeyPopup(popup) => popup.to_json(),
             Event::Click(click) => format!("{{\"event\":\"click\",{}}}", click.members()),
             Event::KeyboardLayout(keyboard) => {
                 format!("{{\"event\":\"keyboard-layout\",{}}}", keyboard.members())

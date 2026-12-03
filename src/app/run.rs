@@ -361,6 +361,8 @@ pub fn run() -> anyhow::Result<()> {
         // Settle the state first (popups, focus, resize...), then publish it to clients.
         state.popups.cleanup();
         state.update_keyboard_focus();
+        // After the focus settled: a half-done accent, emoji or tap-hold ends cleanly.
+        state.key_engine_tick();
         state.reap_globals();
         state.update_resize();
         state.update_idle_inhibited();

@@ -60,6 +60,8 @@
 //! hotkeys                    the global hotkeys clients bound (xx-hotkey-v1): who, which trigger, whether it is held
 //! keyboard-layouts           the layouts of the keyboard's keymap and the one in use
 //! switch-layout next|prev|N|CODE  make another layout the one in use (N counts from 1, CODE is `us`, `br`, ...)
+//! key-popup-pick N        the shell's click on cell N (from 0) of the open accent or emoji popup
+//! key-popup-dismiss       the shell closes the open accent or emoji popup
 //! hdr on|off|toggle [MONITOR]    turn HDR on a monitor on or off
 //! sdr-white [+|-]NITS [MONITOR]  SDR white on an HDR monitor, in cd/m²
 //! hdr-set MONITOR KEY VALUE...   change one HDR setting of a monitor (see below)
@@ -258,6 +260,10 @@
 //! dbus-annotation-removed  id                                  dbus-annotation
 //! click            button, x, y, target, + see below         clicks
 //! keyboard-layout  active, layouts (see `keyboard-layouts`)  keyboard
+//! key-popup-open   kind, caret, base, uppercase, query, columns, selected, items  keyboard
+//! key-popup-update kind, base, uppercase, query, columns, selected, items         keyboard
+//! key-popup-close  kind, reason (committed, dismissed, context)                   keyboard
+//! key-text-commit  kind, text, delete_before (bytes deleted before the cursor)    keyboard
 //! ```
 //!
 //! A popup (menu, popover) belongs to a `window` or to a `layer` (the id of a panel), the other
@@ -572,6 +578,10 @@ pub enum Request {
     KeyboardLayouts,
     /// `switch-layout next|prev|N|CODE`: make another layout the one in use.
     SwitchLayout(LayoutTarget),
+    /// `key-popup-pick N`: the shell clicked cell N of the open accent or emoji popup.
+    KeyPopupPick(usize),
+    /// `key-popup-dismiss`: the shell closed the open popup.
+    KeyPopupDismiss,
     Focused,
     Info(Option<u64>),
     Close(Option<u64>),
@@ -891,6 +901,17 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("switch-layout", [word]) => {
             return Ok(Request::SwitchLayout(LayoutTarget::parse(word)?));
         }
+        ("key-popup-pick", [n]) => {
+            let n = n
+                .parse::<usize>()
+                .map_err(|_| "key-popup-pick needs a cell number from 0".to_string())?;
+            return Ok(Request::KeyPopupPick(n));
+        }
+        ("key-popup-pick", _) => return Err("key-popup-pick needs a cell number".to_string()),
+        ("key-popup-dismiss", []) => return Ok(Request::KeyPopupDismiss),
+        ("key-popup-dismiss", _) => {
+            return Err("key-popup-dismiss takes no arguments".to_string());
+        }
         ("switch-layout", _) => {
             return Err(
                 "switch-layout needs next, prev, a layout number or a layout code".to_string(),
@@ -1141,6 +1162,14 @@ impl JffState {
             Request::SwitchLayout(target) => {
                 let keyboard = self.switch_keyboard_layout(&target)?;
                 Ok(keyboard_reply(&keyboard))
+            }
+            Request::KeyPopupPick(index) => {
+                self.key_popup_pick(index);
+                Ok("{\"ok\":true}\n".to_string())
+            }
+            Request::KeyPopupDismiss => {
+                self.key_popup_dismiss();
+                Ok("{\"ok\":true}\n".to_string())
             }
             Request::Focused => Ok(match self.focused_window() {
                 Some(window) => {

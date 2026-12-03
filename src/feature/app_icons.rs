@@ -246,7 +246,7 @@ fn render_svg(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// A PNG as straight-alpha 8-bit RGBA.
-fn decode(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+pub(crate) fn decode(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     // The decoder wants something it can read by line and seek in: a slice in a cursor.
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);

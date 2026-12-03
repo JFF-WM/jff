@@ -721,6 +721,8 @@ pub struct KeyboardConfig {
     pub repeat_rate: i32,
     /// Num Lock state at startup and after a keymap change.
     pub numlock: bool,
+    /// Press-and-hold accents, the emoji picker and tap-hold layers. All off by default.
+    pub engine: crate::primitives::key_engine::KeyEngineConfig,
 }
 
 impl Default for KeyboardConfig {
@@ -734,6 +736,7 @@ impl Default for KeyboardConfig {
             repeat_delay: DEFAULT_REPEAT_DELAY,
             repeat_rate: DEFAULT_REPEAT_RATE,
             numlock: true,
+            engine: Default::default(),
         }
     }
 }

@@ -217,7 +217,7 @@ pub(crate) fn spawn_detached_pid(argv: &[String], cwd: Option<&str>) -> std::io:
     Ok(pid)
 }
 
-fn home() -> Option<PathBuf> {
+pub(crate) fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -225,7 +225,7 @@ fn home() -> Option<PathBuf> {
 
 /// An absolute path from an environment variable, or `None` when unset, empty or relative (the
 /// XDG rules say to ignore those).
-fn absolute_env(name: &str) -> Option<PathBuf> {
+pub(crate) fn absolute_env(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
