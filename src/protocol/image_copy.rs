@@ -11,6 +11,16 @@
 //! the window is (other workspace, covered by another window). The session ends when the
 //! window closes.
 //!
+//! The whole desktop (`ext_desktop_image_capture_source_manager_v1`, bindings in
+//! `ext_desktop_image_capture_source_bindings.rs`, not in a published wayland-protocols yet):
+//! one picture of every monitor that is on, laid out as they are in the shared space. The
+//! picture is as big as the box around all monitors, at the highest scale of any of them. Each
+//! monitor is drawn as `capture_output` draws it and copied in at its place (a monitor of a
+//! lower scale is stretched, nearest pixel), what no monitor covers is transparent black. It is
+//! 8 bits and `wl_shm` only: no HDR picture (monitors may differ in HDR mode, so there is no
+//! one working space for the whole) and no dmabuf. Damage is worked out on the pixels, as for
+//! a window. The session ends when the last monitor is switched off or removed.
+//!
 //! Pictures: a frame is a render of the monitor (or window), the same as
 //! `JffState::capture_output` in `screenshot.rs`, so a capture shows exactly what a screenshot
 //! shows (no overview). Buffers offered: `Argb8888` and `Xrgb8888`, and for a monitor in HDR mode
@@ -68,16 +78,19 @@ use smithay::backend::renderer::utils::{with_renderer_surface_state, CommitCount
 use smithay::desktop::{PopupManager, Window};
 use smithay::input::pointer::{CursorIcon, PointerHandle};
 use smithay::output::{Output, WeakOutput};
+use smithay::reexports::wayland_server::backend::GlobalId;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_pointer::WlPointer;
 use smithay::reexports::wayland_server::protocol::wl_shm;
-use smithay::reexports::wayland_server::DisplayHandle;
+use smithay::reexports::wayland_server::{
+    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New,
+};
 use smithay::utils::{Buffer as BufferCoords, IsAlive, Rectangle, Size, Transform};
 use smithay::wayland::compositor::{with_surface_tree_downward, TraversalAction};
 use smithay::wayland::dmabuf::get_dmabuf;
 use smithay::wayland::foreign_toplevel_list::ForeignToplevelHandle;
 use smithay::wayland::image_capture_source::{
-    ImageCaptureSource, ImageCaptureSourceHandler, ImageCaptureSourceState,
+    ImageCaptureSource, ImageCaptureSourceData, ImageCaptureSourceHandler, ImageCaptureSourceState,
     OutputCaptureSourceHandler, OutputCaptureSourceState, ToplevelCaptureSourceHandler,
     ToplevelCaptureSourceState,
 };
@@ -89,6 +102,10 @@ use smithay::wayland::shm::{with_buffer_contents, with_buffer_contents_mut};
 
 use std::sync::Arc;
 
+use super::ext_desktop_image_capture_source_bindings::server::{
+    ext_desktop_image_capture_source_manager_v1::{self, ExtDesktopImageCaptureSourceManagerV1},
+    ext_image_capture_source_v1::ExtImageCaptureSourceV1,
+};
 use crate::app::Backend;
 use crate::feature::outputs::{frame_size, output_rect};
 use crate::feature::screenshot::{Captured, DamageTrack, HdrCaptured};
@@ -132,6 +149,8 @@ enum Seen {
     Output(u64),
     /// The commit counters of the window's surfaces and those of its menus.
     Window(Vec<CommitCounter>),
+    /// Where each monitor is and how many frames were sent to it.
+    Desktop(Vec<(Area, u64)>),
 }
 
 /// The pixels of a picture that differ from the last one, as a box.
@@ -266,6 +285,9 @@ pub struct ImageCopy {
     image_capture_source: ImageCaptureSourceState,
     output_capture_source: OutputCaptureSourceState,
     toplevel_capture_source: ToplevelCaptureSourceState,
+    /// Only has to stay alive: the global of `ext_desktop_image_capture_source_manager_v1`,
+    /// which Smithay has no state for.
+    _desktop_capture_source: GlobalId,
     image_copy_capture: ImageCopyCaptureState,
     sessions: Vec<CaptureSession>,
     cursor_sessions: Vec<CursorCapture>,
@@ -282,7 +304,7 @@ pub struct ImageCopy {
 }
 
 impl ImageCopy {
-    /// Create the protocol globals. All three are hidden from sandboxed clients: together they
+    /// Create the protocol globals. All four are hidden from sandboxed clients: together they
     /// read the picture of any monitor or window.
     pub fn new(display: &DisplayHandle) -> Self {
         Self {
@@ -295,6 +317,8 @@ impl ImageCopy {
                 display,
                 |client| !is_sandboxed(client),
             ),
+            _desktop_capture_source: display
+                .create_global::<JffState, ExtDesktopImageCaptureSourceManagerV1, ()>(1, ()),
             image_copy_capture: ImageCopyCaptureState::new_with_filter::<JffState, _>(
                 display,
                 |client| !is_sandboxed(client),
@@ -355,6 +379,108 @@ impl ImageCopy {
 enum Target {
     Output(Output),
     Window(Window),
+    /// Every monitor that is on, in one picture.
+    Desktop,
+}
+
+/// An area of the shared space or of a picture: x, y, width, height (`feature::outputs::Rect`).
+type Area = (i32, i32, i32, i32);
+
+/// Largest side of a picture of the whole desktop, in pixels (a transient output's limit).
+const MAX_DESKTOP_SIDE: i32 = 16384;
+
+/// Set on a source made for the whole desktop.
+struct DesktopSource;
+
+/// How the monitors sit in a picture of the whole desktop.
+#[derive(Debug, PartialEq)]
+struct DesktopLayout {
+    /// Pixels per logical pixel: the highest scale of any monitor.
+    scale: f64,
+    /// Top-left corner of the box around all monitors, in logical pixels.
+    origin: (i32, i32),
+    /// Size of the picture, in pixels.
+    size: (i32, i32),
+}
+
+/// The layout for monitors given as their area in the shared space and their scale. `None`
+/// when there is none (or the picture would be empty or beyond `MAX_DESKTOP_SIDE`).
+fn desktop_layout(monitors: &[(Area, f64)]) -> Option<DesktopLayout> {
+    let mut monitors = monitors.iter().filter(|((_, _, w, h), _)| *w > 0 && *h > 0);
+    let &((x, y, w, h), scale) = monitors.next()?;
+    let (mut left, mut top, mut right, mut bottom) = (x, y, x + w, y + h);
+    let mut scale = scale;
+    for &((x, y, w, h), s) in monitors {
+        left = left.min(x);
+        top = top.min(y);
+        right = right.max(x + w);
+        bottom = bottom.max(y + h);
+        scale = scale.max(s);
+    }
+    let width = (f64::from(right - left) * scale).round() as i32;
+    let height = (f64::from(bottom - top) * scale).round() as i32;
+    if width <= 0 || height <= 0 || width > MAX_DESKTOP_SIDE || height > MAX_DESKTOP_SIDE {
+        return None;
+    }
+    Some(DesktopLayout {
+        scale,
+        origin: (left, top),
+        size: (width, height),
+    })
+}
+
+impl DesktopLayout {
+    /// Where the monitor at `area` goes in the picture, in pixels. Both edges are rounded, not
+    /// the size, so neighbours that touch in the shared space touch in the picture.
+    fn place(&self, area: Area) -> Area {
+        let edge = |at: i32, origin: i32| (f64::from(at - origin) * self.scale).round() as i32;
+        let left = edge(area.0, self.origin.0);
+        let top = edge(area.1, self.origin.1);
+        let right = edge(area.0 + area.2, self.origin.0);
+        let bottom = edge(area.1 + area.3, self.origin.1);
+        (left, top, right - left, bottom - top)
+    }
+}
+
+/// Copy `src` into the RGBA `canvas` (`canvas_w` x `canvas_h` pixels) so it fills `dst`,
+/// stretched to it (nearest pixel) when the sizes differ. What sticks out of the canvas is cut.
+fn blit_scaled(canvas: &mut [u8], canvas_w: usize, canvas_h: usize, src: &Captured, dst: Area) {
+    let (dx, dy, dw, dh) = dst;
+    let (sw, sh) = (src.width as usize, src.height as usize);
+    if dw <= 0 || dh <= 0 || sw == 0 || sh == 0 || src.rgba.len() < sw * sh * 4 {
+        return;
+    }
+    let (dw_px, dh_px) = (dw as usize, dh as usize);
+    for oy in 0..dh {
+        let y = dy + oy;
+        if y < 0 || y as usize >= canvas_h {
+            continue;
+        }
+        let sy = (oy as usize * sh / dh_px).min(sh - 1);
+        let src_row = &src.rgba[sy * sw * 4..(sy + 1) * sw * 4];
+        if dw_px == sw {
+            // Same width: the row is copied whole (what sticks out left or right is cut).
+            let from = dx.max(0);
+            let to = (dx + dw).min(canvas_w as i32);
+            if to > from {
+                let first = (from - dx) as usize;
+                let count = (to - from) as usize;
+                let at = (y as usize * canvas_w + from as usize) * 4;
+                canvas[at..at + count * 4]
+                    .copy_from_slice(&src_row[first * 4..(first + count) * 4]);
+            }
+            continue;
+        }
+        for ox in 0..dw {
+            let x = dx + ox;
+            if x < 0 || x as usize >= canvas_w {
+                continue;
+            }
+            let sx = (ox as usize * sw / dw_px).min(sw - 1);
+            let at = (y as usize * canvas_w + x as usize) * 4;
+            canvas[at..at + 4].copy_from_slice(&src_row[sx * 4..sx * 4 + 4]);
+        }
+    }
 }
 
 /// Where a capture source is in the shared space and how big its picture is.
@@ -463,13 +589,18 @@ impl JffState {
     ) -> Option<Arc<Described>> {
         let name = match self.source_target(source)? {
             Target::Output(output) => Some(output.name()),
-            Target::Window(_) => None,
+            // sRGB, the desktop picture is 8 bits.
+            Target::Window(_) | Target::Desktop => None,
         };
         Some(self.color_management.capture_preferred(name.as_deref()))
     }
 
-    /// The monitor or window a capture source stands for, if it's still there.
+    /// The monitor, window or desktop a capture source stands for, if it's still there. The
+    /// desktop is there while a monitor is on.
     fn source_target(&self, source: &ImageCaptureSource) -> Option<Target> {
+        if source.user_data().get::<DesktopSource>().is_some() {
+            return self.desktop_layout_now().map(|_| Target::Desktop);
+        }
         if let Some(weak) = source.user_data().get::<WeakOutput>() {
             let output = weak.upgrade()?;
             return self
@@ -682,6 +813,11 @@ impl JffState {
                 let (_, size) = self.window_capture_size(window).ok()?;
                 Some(buffer_constraints((size.w, size.h), &[], None))
             }
+            // 8 bits, `wl_shm` only: see the module docs.
+            Target::Desktop => {
+                let layout = self.desktop_layout_now()?;
+                Some(buffer_constraints(layout.size, &[], None))
+            }
         }
     }
 
@@ -721,6 +857,14 @@ impl JffState {
                     scale,
                     origin: (pos.0, pos.1),
                     size: (size.w, size.h),
+                })
+            }
+            Target::Desktop => {
+                let layout = self.desktop_layout_now()?;
+                Some(SourceSpace {
+                    scale: layout.scale,
+                    origin: layout.origin,
+                    size: layout.size,
                 })
             }
         }
@@ -910,6 +1054,7 @@ impl JffState {
         let seen = match &target {
             Target::Output(output) => Seen::Output(self.image_copy.drawn_count(&output.name())),
             Target::Window(window) => Seen::Window(window_signature(window)),
+            Target::Desktop => Seen::Desktop(self.desktop_signature()),
         };
         let bad_format = match (&target, ten_bit) {
             (Target::Output(output), Some(_)) => self.hdr_capture(output).is_none(),
@@ -962,6 +1107,7 @@ impl JffState {
             }
             (Target::Output(output), None) => self.capture_output(output, cursor).map(Picture::Sdr),
             (Target::Window(window), None) => self.capture_window(window).map(Picture::Sdr),
+            (Target::Desktop, None) => self.capture_desktop(cursor).map(Picture::Sdr),
         };
         let picture = match drawn {
             Ok(picture) => picture,
@@ -1022,7 +1168,122 @@ impl JffState {
     }
 }
 
+impl JffState {
+    /// The monitors that are on: each one's area in the shared space and its scale.
+    fn desktop_monitors(&self) -> Vec<(Output, Area, f64)> {
+        self.outputs
+            .iter()
+            .filter(|output| frame_size(output).is_some())
+            .map(|output| {
+                let scale = output.current_scale().fractional_scale();
+                (output.clone(), output_rect(output), scale)
+            })
+            .collect()
+    }
+
+    /// How the monitors that are on sit in a picture of the whole desktop now, `None` when
+    /// there is no picture to make.
+    fn desktop_layout_now(&self) -> Option<DesktopLayout> {
+        let monitors: Vec<(Area, f64)> = self
+            .desktop_monitors()
+            .into_iter()
+            .map(|(_, area, scale)| (area, scale))
+            .collect();
+        desktop_layout(&monitors)
+    }
+
+    /// A cheap stand-in for "the desktop may look different now": every monitor's place and
+    /// how many frames were sent to it.
+    fn desktop_signature(&self) -> Vec<(Area, u64)> {
+        self.desktop_monitors()
+            .into_iter()
+            .map(|(output, area, _)| (area, self.image_copy.drawn_count(&output.name())))
+            .collect()
+    }
+
+    /// A picture of the whole desktop (see the module docs): every monitor that is on drawn as
+    /// `capture_output` draws it, at its place. Costs one readback per monitor and a copy.
+    fn capture_desktop(&mut self, with_cursor: bool) -> Result<Captured, String> {
+        let monitors = self.desktop_monitors();
+        let areas: Vec<(Area, f64)> = monitors
+            .iter()
+            .map(|(_, area, scale)| (*area, *scale))
+            .collect();
+        let layout = desktop_layout(&areas).ok_or("there is no monitor to capture")?;
+        let (width, height) = (layout.size.0 as usize, layout.size.1 as usize);
+        // Transparent black where no monitor is.
+        let mut canvas = vec![0u8; width * height * 4];
+        for (output, area, _) in &monitors {
+            let picture = self.capture_output(output, with_cursor)?;
+            blit_scaled(&mut canvas, width, height, &picture, layout.place(*area));
+        }
+        Ok(Captured {
+            rgba: canvas,
+            width: layout.size.0 as u32,
+            height: layout.size.1 as u32,
+        })
+    }
+}
+
 impl ImageCaptureSourceHandler for JffState {}
+
+// `ext_desktop_image_capture_source_manager_v1`: like the output and toplevel managers it is
+// only for clients that may read any monitor. Smithay has no state for it, so the source object
+// is made here, and marked for `source_target`.
+impl GlobalDispatch<ExtDesktopImageCaptureSourceManagerV1, ()> for JffState {
+    fn bind(
+        _state: &mut JffState,
+        _display: &DisplayHandle,
+        _client: &Client,
+        resource: New<ExtDesktopImageCaptureSourceManagerV1>,
+        _global_data: &(),
+        data_init: &mut DataInit<'_, JffState>,
+    ) {
+        data_init.init(resource, ());
+    }
+
+    fn can_view(client: Client, _global_data: &()) -> bool {
+        !is_sandboxed(&client)
+    }
+}
+
+impl Dispatch<ExtDesktopImageCaptureSourceManagerV1, ()> for JffState {
+    fn request(
+        _state: &mut JffState,
+        _client: &Client,
+        _resource: &ExtDesktopImageCaptureSourceManagerV1,
+        request: ext_desktop_image_capture_source_manager_v1::Request,
+        _data: &(),
+        _display: &DisplayHandle,
+        data_init: &mut DataInit<'_, JffState>,
+    ) {
+        use ext_desktop_image_capture_source_manager_v1::Request;
+
+        match request {
+            Request::CreateSource { source } => new_desktop_source(data_init, source),
+            // Sources made by the manager outlive it.
+            Request::Destroy => {}
+        }
+    }
+}
+
+/// Make the `ext_image_capture_source_v1` object of a desktop source, the way Smithay's output
+/// and toplevel managers do: the object carries the `ImageCaptureSource`, which knows its
+/// instances.
+fn new_desktop_source(
+    data_init: &mut DataInit<'_, JffState>,
+    resource: New<ExtImageCaptureSourceV1>,
+) {
+    let source = ImageCaptureSource::new();
+    source.user_data().insert_if_missing(|| DesktopSource);
+    let object = data_init.init(
+        resource,
+        ImageCaptureSourceData {
+            source: source.clone(),
+        },
+    );
+    source.add_instance(&object);
+}
 
 impl OutputCaptureSourceHandler for JffState {
     fn output_capture_source_state(&mut self) -> &mut OutputCaptureSourceState {
@@ -1197,6 +1458,62 @@ mod tests {
             (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h),
             (1, 1, 3, 2)
         );
+    }
+
+    #[test]
+    fn desktop_is_the_box_around_the_monitors_at_the_highest_scale() {
+        // 1920x1080 at scale 1, and 1280x720 logical at scale 2 on its right.
+        let layout = desktop_layout(&[((0, 0, 1920, 1080), 1.0), ((1920, 0, 1280, 720), 2.0)])
+            .expect("a layout");
+        assert_eq!(layout.origin, (0, 0));
+        assert_eq!(layout.scale, 2.0);
+        assert_eq!(layout.size, (6400, 2160));
+        assert_eq!(layout.place((0, 0, 1920, 1080)), (0, 0, 3840, 2160));
+        assert_eq!(layout.place((1920, 0, 1280, 720)), (3840, 0, 2560, 1440));
+    }
+
+    #[test]
+    fn desktop_starts_at_the_leftmost_monitor() {
+        let layout = desktop_layout(&[((-1920, 0, 1920, 1080), 1.0), ((0, 0, 1920, 1080), 1.0)])
+            .expect("a layout");
+        assert_eq!(layout.origin, (-1920, 0));
+        assert_eq!(layout.size, (3840, 1080));
+        assert_eq!(layout.place((0, 0, 1920, 1080)), (1920, 0, 1920, 1080));
+    }
+
+    #[test]
+    fn no_monitor_or_too_big_has_no_desktop() {
+        assert!(desktop_layout(&[]).is_none());
+        assert!(desktop_layout(&[((0, 0, 0, 0), 1.0)]).is_none());
+        assert!(desktop_layout(&[((0, 0, 20000, 1080), 1.0)]).is_none());
+    }
+
+    #[test]
+    fn a_monitor_is_stretched_to_its_place() {
+        let src = Captured {
+            rgba: vec![1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4],
+            width: 2,
+            height: 2,
+        };
+        // 6 x 4 canvas, the 2x2 picture stretched to 4x4 at its left: a gap on the right.
+        let mut canvas = vec![0u8; 6 * 4 * 4];
+        blit_scaled(&mut canvas, 6, 4, &src, (0, 0, 4, 4));
+        let at = |x: usize, y: usize| canvas[(y * 6 + x) * 4];
+        assert_eq!((at(0, 0), at(3, 0), at(0, 3), at(3, 3)), (1, 2, 3, 4));
+        assert_eq!((at(4, 0), at(5, 3)), (0, 0));
+    }
+
+    #[test]
+    fn a_monitor_past_the_canvas_is_cut() {
+        let src = Captured {
+            rgba: vec![7; 2 * 2 * 4],
+            width: 2,
+            height: 2,
+        };
+        let mut canvas = vec![0u8; 3 * 3 * 4];
+        blit_scaled(&mut canvas, 3, 3, &src, (2, 2, 2, 2));
+        assert_eq!(canvas[(2 * 3 + 2) * 4], 7);
+        assert_eq!(canvas[(2 * 3 + 1) * 4], 0);
     }
 
     #[test]
