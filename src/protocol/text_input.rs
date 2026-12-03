@@ -18,6 +18,9 @@ use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::{layer_map_for_output, Window, WindowSurfaceType};
 use smithay::output::Output;
+use smithay::reexports::wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::{
+    ContentHint, ContentPurpose,
+};
 use smithay::reexports::wayland_server::backend::GlobalId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::DisplayHandle;
@@ -100,8 +103,19 @@ pub(crate) fn surface_rect(
     None
 }
 
-// jff has nothing to do when a text field gains or loses its input method.
-impl TextInputActivation for JffState {}
+// Live suggestions must not read a password: a field that says so is remembered while it is on.
+impl TextInputActivation for JffState {
+    fn activated(&mut self, content_type: Option<(ContentHint, ContentPurpose)>) {
+        self.key_glue.sensitive = content_type.is_some_and(|(hint, purpose)| {
+            hint.contains(ContentHint::SensitiveData)
+                || matches!(purpose, ContentPurpose::Password | ContentPurpose::Pin)
+        });
+    }
+
+    fn deactivated(&mut self) {
+        self.key_glue.sensitive = false;
+    }
+}
 
 impl InputMethodHandler for JffState {
     fn new_popup(&mut self, surface: PopupSurface) {

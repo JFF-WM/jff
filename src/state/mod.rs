@@ -222,6 +222,8 @@ pub struct JffState {
     pub osd: crate::feature::osd::Osd,
     /// The accent popup, drawn by the compositor (see `feature/key_popup.rs`).
     pub key_popup: crate::feature::key_popup::KeyPopup,
+    /// The worker behind the spell and grammar suggestions (`feature/spell.rs`), idle until used.
+    pub spell: crate::feature::spell::Spell,
     /// `close-kill`: windows asked to close and the processes that are never killed (see
     /// `feature/close_watch.rs`).
     pub close_watch: crate::feature::close_watch::CloseWatch,
@@ -524,6 +526,7 @@ impl JffState {
         );
         // Keeps the clipboard when its app exits (`clipboard { … }`).
         let clipboard = crate::feature::clipboard::ClipboardKeeper::new(&loop_handle);
+        let spell = crate::feature::spell::Spell::new(&loop_handle);
         // wp_security_context_v1: Flatpak and friends ask for a socket of their own for one
         // app. Clients on such a socket are sandboxed (see `is_sandboxed`), and don't see
         // the global that makes more of them.
@@ -739,6 +742,7 @@ impl JffState {
             tile_carry: None,
             osd: crate::feature::osd::Osd::new(config.osd().font.clone()),
             key_popup: crate::feature::key_popup::KeyPopup::default(),
+            spell,
             close_watch: crate::feature::close_watch::CloseWatch::default(),
             freezer: crate::feature::freeze::Freezer::default(),
             layout_memory: crate::primitives::layout_memory::LayoutMemory::default(),

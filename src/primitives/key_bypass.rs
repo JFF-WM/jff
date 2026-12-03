@@ -23,6 +23,7 @@ pub struct BypassFacts {
 pub enum Feature {
     Accent,
     Emoji,
+    Suggest,
     TapHold,
 }
 
@@ -45,7 +46,7 @@ impl BypassFacts {
 /// - Nothing has the keyboard: nothing to filter.
 /// - A game (content type, shortcuts inhibitor or pointer constraint) is bypassed, unless its
 ///   chat is open.
-/// - Accents and emoji also need a text field: no `text-input` on the surface, no picker.
+/// - Accents, emoji and suggestions also need a text field: no `text-input` on the surface, no picker.
 ///   Tap-hold does not, it works in any window.
 pub fn is_gaming_bypass(facts: &BypassFacts, feature: Feature) -> bool {
     if !facts.focused {
@@ -55,7 +56,7 @@ pub fn is_gaming_bypass(facts: &BypassFacts, feature: Feature) -> bool {
         return true;
     }
     match feature {
-        Feature::Accent | Feature::Emoji => !facts.text_input_enabled,
+        Feature::Accent | Feature::Emoji | Feature::Suggest => !facts.text_input_enabled,
         Feature::TapHold => false,
     }
 }

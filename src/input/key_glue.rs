@@ -16,6 +16,7 @@ use smithay::backend::input::{ButtonState, InputTime, KeyState, Keycode};
 use smithay::input::keyboard::{KeyboardHandle, KeyboardSource, Keysym};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::RegistrationToken;
+use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::Serial;
 use smithay::wayland::pointer_constraints::with_pointer_constraint;
@@ -95,8 +96,17 @@ pub struct KeyGlue {
     timers: HashMap<u64, RegistrationToken>,
     /// Whether the compositor was repeating keys at the last look.
     repeating: bool,
+    /// The pause timer of live suggestions, started by every typed key.
+    live_timer: Option<RegistrationToken>,
+    /// The text a live look was last made for, so the same text is not looked at twice.
+    live_last: Option<(String, u32)>,
+    /// The enabled text field is a password or says its content is sensitive.
+    pub sensitive: bool,
     /// Last time a text field was seen enabled, lets an open popup ride out a short blip.
     text_input_last_on: Cell<Option<Instant>>,
+    /// The window whose text field was asked to enter again because it was not enabled while
+    /// the user typed, how many times, and when last.
+    text_input_nudged: Option<(ObjectId, u8, Instant)>,
 }
 
 impl KeyGlue {
@@ -108,7 +118,11 @@ impl KeyGlue {
             held: HashMap::new(),
             timers: HashMap::new(),
             repeating: false,
+            live_timer: None,
+            live_last: None,
+            sensitive: false,
             text_input_last_on: Cell::new(None),
+            text_input_nudged: None,
         }
     }
 }
@@ -160,7 +174,9 @@ impl JffState {
             return true;
         }
         // A popup is open: a text field that went away for a moment doesn't close it.
-        let popup_open = self.key_glue.engine.emoji_open() || self.key_glue.engine.accent_open();
+        let popup_open = self.key_glue.engine.emoji_open()
+            || self.key_glue.engine.accent_open()
+            || self.key_glue.engine.suggest_open();
         popup_open
             && self
                 .key_glue
@@ -243,6 +259,7 @@ impl JffState {
         let ctx = self.key_ctx(false);
         !is_gaming_bypass(&ctx.facts, Feature::Accent)
             || !is_gaming_bypass(&ctx.facts, Feature::Emoji)
+            || !is_gaming_bypass(&ctx.facts, Feature::Suggest)
     }
 
     /// A physical key of the real keyboard, when tap-hold is on: it goes through the engine
@@ -313,6 +330,137 @@ impl JffState {
         self.key_glue.held.insert(key.serial, raw);
         let outs = self.key_glue.engine.typed(key, &ctx);
         self.apply_key_outs(outs);
+        self.text_input_nudge(&key);
+        self.live_suggest_arm(&key);
+    }
+
+    /// A window that starts with the keyboard (gedit, GTK3) can make its `zwp_text_input_v3`
+    /// after the keyboard focus went to it, and then never hears `enter`: its text field stays
+    /// off, so no picker and no live suggestion works until the focus leaves and comes back.
+    /// While the user types in such a window, ask the text input to enter again, at most three
+    /// times per window and a second apart.
+    fn text_input_nudge(&mut self, key: &Key) {
+        if !key.pressed
+            || key.mods.shortcut()
+            || !self.key_glue.engine.pickers_enabled()
+            || self.text_input_enabled()
+        {
+            return;
+        }
+        let Some(focus) = self
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus())
+        else {
+            return;
+        };
+        let id = focus.id();
+        let tries = match &self.key_glue.text_input_nudged {
+            Some((last, tries, at)) if *last == id => {
+                if *tries >= 3 || at.elapsed() < Duration::from_secs(1) {
+                    return;
+                }
+                *tries
+            }
+            _ => 0,
+        };
+        self.key_glue.text_input_nudged = Some((id, tries + 1, Instant::now()));
+        tracing::info!("text-input: not enabled in the focused window, entering it again");
+        self.seat.text_input().enter();
+    }
+
+    /// A typed key restarts the pause that ends in a live look, in a window with `live-suggest`.
+    fn live_suggest_arm(&mut self, key: &Key) {
+        if !key.pressed || key.mods.shortcut() || !matches!(key.sym, Sym::Char(_) | Sym::Backspace)
+        {
+            return;
+        }
+        if let Some(timer) = self.key_glue.live_timer.take() {
+            self.loop_handle.remove(timer);
+        }
+        let Some(delay) = self
+            .key_glue
+            .engine
+            .suggest_config()
+            .map(|cfg| cfg.live_delay_ms)
+        else {
+            return;
+        };
+        if !self.config.any_live_suggest() || !self.live_suggest_window() {
+            return;
+        }
+        let timer = self.loop_handle.insert_source(
+            Timer::from_duration(Duration::from_millis(delay)),
+            |_, _, state| {
+                state.key_glue.live_timer = None;
+                state.live_suggest_fire();
+                TimeoutAction::Drop
+            },
+        );
+        self.key_glue.live_timer = timer.ok();
+    }
+
+    /// The window that has the keyboard has a `live-suggest` rule.
+    fn live_suggest_window(&self) -> bool {
+        let Some(mut surface) = self
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus())
+        else {
+            return false;
+        };
+        while let Some(parent) = smithay::wayland::compositor::get_parent(&surface) {
+            surface = parent;
+        }
+        let (app_id, title) = crate::feature::osd::toplevel_names(&surface);
+        let tag = crate::protocol::toplevel_tag::tag_of(&surface);
+        self.config.live_suggest_for(&crate::config::WindowFacts {
+            app_id: &app_id,
+            title: &title,
+            tag: tag.as_deref(),
+            dialog: false,
+            restored: false,
+        })
+    }
+
+    /// Typing paused: look at the word before the cursor, once, whether it is finished or not.
+    fn live_suggest_fire(&mut self) {
+        tracing::info!(
+            "live-suggest: sensitive={} active={} ti_enabled={} window={}",
+            self.key_glue.sensitive,
+            self.key_glue.engine.suggest_active(),
+            self.text_input_enabled(),
+            self.live_suggest_window(),
+        );
+        if self.key_glue.sensitive
+            || self.key_glue.engine.suggest_active()
+            || !self.text_input_enabled()
+            || !self.live_suggest_window()
+        {
+            return;
+        }
+        let Some((text, cursor, _anchor)) = self.seat.text_input().surrounding_text() else {
+            tracing::info!("live-suggest: no surrounding_text");
+            return;
+        };
+        // Something has to be before the cursor. A pause mid-word counts too: the word so far
+        // is looked at, so a half-typed word can get a suggestion.
+        let has_text = text
+            .get(..cursor as usize)
+            .is_some_and(|head| head.chars().any(|c| !c.is_whitespace()));
+        let same = self
+            .key_glue
+            .live_last
+            .as_ref()
+            .is_some_and(|(last, at)| *last == text && *at == cursor);
+        if !has_text || same {
+            tracing::info!("live-suggest: skipped has_text={has_text} same={same}");
+            return;
+        }
+        self.key_glue.live_last = Some((text, cursor));
+        let ctx = self.key_ctx(false);
+        let outs = self.key_glue.engine.suggest_start_live(&ctx);
+        self.apply_key_outs(outs);
     }
 
     /// The key goes on: the input method's filter first, then the focused client.
@@ -362,6 +510,7 @@ impl JffState {
                 Out::StopRepeat => self.key_repeat_stop(),
                 Out::Text(op) => text.add(op),
                 Out::Shell(event) => self.queue_key_event(event),
+                Out::SuggestQuery(id) => self.spell_query(id),
             }
         }
         self.send_text(text);
@@ -568,6 +717,9 @@ impl JffState {
         self.apply_key_outs(outs);
         for (_, registration) in self.key_glue.timers.drain() {
             self.loop_handle.remove(registration);
+        }
+        if let Some(timer) = self.key_glue.live_timer.take() {
+            self.loop_handle.remove(timer);
         }
         let cfg = self.config.keyboard().engine.clone();
         self.key_glue = KeyGlue::new(cfg);

@@ -25,6 +25,7 @@ pub mod overview_search;
 pub mod portals;
 pub mod power;
 pub mod screenshot;
+pub mod spell;
 pub mod stash;
 pub mod stats;
 pub mod window_anim;

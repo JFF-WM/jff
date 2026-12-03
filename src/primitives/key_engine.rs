@@ -1,4 +1,5 @@
-//! The key engine: press-and-hold accents, the emoji picker and tap-hold layers behind one door.
+//! The key engine: press-and-hold accents, the emoji picker, spell suggestions and tap-hold layers
+//! behind one door.
 //!
 //! Two stages, because they need different things from xkb:
 //!
@@ -19,6 +20,7 @@ use super::accent_picker::{AccentConfig, AccentPicker};
 use super::emoji_picker::{EmojiConfig, EmojiPicker};
 use super::key_bypass::{is_gaming_bypass, BypassFacts, Feature};
 use super::key_types::{Caret, CloseReason, Key, Out, Verdict};
+use super::suggest_picker::{SuggestConfig, SuggestPicker, Suggestion};
 use super::tap_hold::{TapHold, TapHoldConfig};
 
 /// Each part is off until the config turns it on.
@@ -26,12 +28,16 @@ use super::tap_hold::{TapHold, TapHoldConfig};
 pub struct KeyEngineConfig {
     pub accent: Option<AccentConfig>,
     pub emoji: Option<EmojiConfig>,
+    pub suggest: Option<SuggestConfig>,
     pub tap_hold: TapHoldConfig,
 }
 
 impl KeyEngineConfig {
     pub fn is_enabled(&self) -> bool {
-        self.accent.is_some() || self.emoji.is_some() || !self.tap_hold.is_empty()
+        self.accent.is_some()
+            || self.emoji.is_some()
+            || self.suggest.is_some()
+            || !self.tap_hold.is_empty()
     }
 }
 
@@ -48,12 +54,13 @@ pub struct Ctx {
 pub struct KeyEngine {
     accent: Option<AccentPicker>,
     emoji: Option<EmojiPicker>,
+    suggest: Option<SuggestPicker>,
     tap_hold: TapHold,
     /// Keys whose press was kept from the client: their release (and repeats) are too.
     consumed: HashSet<u32>,
     next_token: u64,
     /// Whether each part was bypassed at the last look: a change resets it.
-    bypassed: (bool, bool, bool),
+    bypassed: (bool, bool, bool, bool),
     focus: u64,
 }
 
@@ -62,10 +69,11 @@ impl KeyEngine {
         Self {
             accent: cfg.accent.map(AccentPicker::new),
             emoji: cfg.emoji.map(EmojiPicker::new),
+            suggest: cfg.suggest.map(SuggestPicker::new),
             tap_hold: TapHold::new(cfg.tap_hold),
             consumed: HashSet::new(),
             next_token: 1,
-            bypassed: (false, false, false),
+            bypassed: (false, false, false, false),
             focus: 0,
         }
     }
@@ -86,16 +94,29 @@ impl KeyEngine {
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.accent.is_some() || self.emoji.is_some() || self.tap_hold.is_enabled()
+        self.accent.is_some()
+            || self.emoji.is_some()
+            || self.suggest.is_some()
+            || self.tap_hold.is_enabled()
     }
 
     pub fn tap_hold_enabled(&self) -> bool {
         self.tap_hold.is_enabled()
     }
 
-    /// Accents or emoji are on: the compositor has to repeat keys itself for them to see repeats.
+    /// Accents, emoji or suggestions are on: the compositor has to repeat keys itself for them to
+    /// see repeats, and act as the input method for the text field to be enabled at all.
     pub fn pickers_enabled(&self) -> bool {
-        self.accent.is_some() || self.emoji.is_some()
+        self.accent.is_some() || self.emoji.is_some() || self.suggest.is_some()
+    }
+
+    pub fn suggest_open(&self) -> bool {
+        self.suggest.as_ref().is_some_and(SuggestPicker::is_open)
+    }
+
+    /// The suggest picker's settings, when it is on.
+    pub fn suggest_config(&self) -> Option<&SuggestConfig> {
+        self.suggest.as_ref().map(SuggestPicker::config)
     }
 
     pub fn accent_open(&self) -> bool {
@@ -154,6 +175,7 @@ impl KeyEngine {
     fn typed_inner(&mut self, key: &Key, ctx: &Ctx, outs: &mut Vec<Out>) {
         let accent_on = !is_gaming_bypass(&ctx.facts, Feature::Accent);
         let emoji_on = !is_gaming_bypass(&ctx.facts, Feature::Emoji);
+        let suggest_on = !is_gaming_bypass(&ctx.facts, Feature::Suggest);
 
         if !key.pressed {
             if accent_on && self.accent.as_mut().is_some_and(|a| a.on_key(key, outs)) {
@@ -186,6 +208,25 @@ impl KeyEngine {
             }
         }
 
+        // Suggestions are modal only until the user types on.
+        if suggest_on {
+            if let Some(suggest) = self.suggest.as_mut().filter(|s| s.is_active()) {
+                if suggest.is_chord(key) {
+                    suggest.close(CloseReason::Dismissed, outs);
+                    outs.push(Out::Drop(key.serial));
+                } else if key.repeat && suggest.activator() == Some(key.code) {
+                    outs.push(Out::Drop(key.serial));
+                } else {
+                    let verdict = suggest.on_key(key, outs);
+                    outs.push(match verdict {
+                        Verdict::Pass => Out::Pass(key.serial),
+                        Verdict::Drop => Out::Drop(key.serial),
+                    });
+                }
+                return;
+            }
+        }
+
         if accent_on && self.accent.as_mut().is_some_and(|a| a.on_key(key, outs)) {
             return;
         }
@@ -199,6 +240,14 @@ impl KeyEngine {
         if emoji_on {
             if let Some(emoji) = self.emoji.as_mut().filter(|e| e.is_chord(key)) {
                 emoji.open(key.code, ctx.caret, outs);
+                outs.push(Out::Drop(key.serial));
+                return;
+            }
+        }
+
+        if suggest_on {
+            if let Some(suggest) = self.suggest.as_mut().filter(|s| s.is_chord(key)) {
+                suggest.start(key.code, outs);
                 outs.push(Out::Drop(key.serial));
                 return;
             }
@@ -247,10 +296,59 @@ impl KeyEngine {
         let mut outs = Vec::new();
         if let Some(emoji) = self.emoji.as_mut().filter(|e| e.is_open()) {
             emoji.pick(index, &mut outs);
+        } else if let Some(suggest) = self.suggest.as_mut().filter(|s| s.is_open()) {
+            suggest.pick(index, &mut outs);
         } else if let Some(accent) = self.accent.as_mut() {
             accent.pick(index, &mut outs);
         }
         outs
+    }
+
+    /// The suggestions for question `id` (`Out::SuggestQuery`) came back. `caret` is where the row
+    /// goes. A question the user has moved on from is dropped.
+    pub fn suggest_results(&mut self, id: u64, items: Vec<Suggestion>, ctx: &Ctx) -> Vec<Out> {
+        let mut outs = Vec::new();
+        self.sync(ctx, &mut outs);
+        if let Some(suggest) = self.suggest.as_mut() {
+            suggest.results(id, items, ctx.caret, &mut outs);
+        }
+        outs
+    }
+
+    /// Typing paused in a window that has `live-suggest`: ask for suggestions, unless something
+    /// is open or asked already.
+    pub fn suggest_start_live(&mut self, ctx: &Ctx) -> Vec<Out> {
+        let mut outs = Vec::new();
+        self.sync(ctx, &mut outs);
+        if is_gaming_bypass(&ctx.facts, Feature::Suggest) {
+            return outs;
+        }
+        if let Some(suggest) = self.suggest.as_mut().filter(|s| !s.is_active()) {
+            suggest.start_live(&mut outs);
+        }
+        outs
+    }
+
+    /// The row open or asked for is a live one.
+    pub fn suggest_live(&self) -> bool {
+        self.suggest.as_ref().is_some_and(SuggestPicker::is_live)
+    }
+
+    /// Whether the suggest picker is open or waiting for an answer.
+    pub fn suggest_active(&self) -> bool {
+        self.suggest.as_ref().is_some_and(SuggestPicker::is_active)
+    }
+
+    /// Question `id` is still wanted: the user has not typed on or moved away since.
+    pub fn suggest_waiting(&self, id: u64) -> bool {
+        self.suggest.as_ref().is_some_and(|s| s.is_waiting(id))
+    }
+
+    /// Question `id` has no answer (nothing to look at, no backend).
+    pub fn suggest_cancel(&mut self, id: u64) {
+        if let Some(suggest) = self.suggest.as_mut() {
+            suggest.cancel(id);
+        }
     }
 
     /// The shell closed the open popup.
@@ -275,6 +373,9 @@ impl KeyEngine {
         if let Some(emoji) = self.emoji.as_mut() {
             emoji.close(reason, outs);
         }
+        if let Some(suggest) = self.suggest.as_mut() {
+            suggest.close(reason, outs);
+        }
     }
 
     /// Reset what the context took away: a part that just became bypassed, or all of it when
@@ -283,6 +384,7 @@ impl KeyEngine {
         let now = (
             is_gaming_bypass(&ctx.facts, Feature::Accent),
             is_gaming_bypass(&ctx.facts, Feature::Emoji),
+            is_gaming_bypass(&ctx.facts, Feature::Suggest),
             is_gaming_bypass(&ctx.facts, Feature::TapHold),
         );
         let moved = ctx.focus != self.focus;
@@ -297,6 +399,11 @@ impl KeyEngine {
             }
         }
         if moved || (now.2 && !self.bypassed.2) {
+            if let Some(suggest) = self.suggest.as_mut() {
+                suggest.close(CloseReason::Context, outs);
+            }
+        }
+        if moved || (now.3 && !self.bypassed.3) {
             self.tap_hold.flush(outs);
         }
         self.bypassed = now;

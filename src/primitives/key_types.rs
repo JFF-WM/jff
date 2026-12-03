@@ -68,6 +68,8 @@ pub struct Caret {
 pub enum PopupKind {
     Accent,
     Emoji,
+    /// Spell and grammar suggestions.
+    Suggest,
 }
 
 impl PopupKind {
@@ -75,6 +77,7 @@ impl PopupKind {
         match self {
             PopupKind::Accent => "accent",
             PopupKind::Emoji => "emoji",
+            PopupKind::Suggest => "suggest",
         }
     }
 }
@@ -236,6 +239,9 @@ pub enum Out {
     StopRepeat,
     Text(TextOp),
     Shell(ShellEvent),
+    /// Ask for the text around the cursor, to look up suggestions: answered later through
+    /// `KeyEngine::suggest_results` with the same id.
+    SuggestQuery(u64),
 }
 
 /// What a picker does with a key it was given.

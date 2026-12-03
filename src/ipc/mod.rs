@@ -60,8 +60,8 @@
 //! hotkeys                    the global hotkeys clients bound (xx-hotkey-v1): who, which trigger, whether it is held
 //! keyboard-layouts           the layouts of the keyboard's keymap and the one in use
 //! switch-layout next|prev|N|CODE  make another layout the one in use (N counts from 1, CODE is `us`, `br`, ...)
-//! key-popup-pick N        the shell's click on cell N (from 0) of the open accent or emoji popup
-//! key-popup-dismiss       the shell closes the open accent or emoji popup
+//! key-popup-pick N        the shell's click on cell N (from 0) of the open accent, emoji or suggestion popup
+//! key-popup-dismiss       the shell closes the open accent, emoji or suggestion popup
 //! hdr on|off|toggle [MONITOR]    turn HDR on a monitor on or off
 //! sdr-white [+|-]NITS [MONITOR]  SDR white on an HDR monitor, in cd/m²
 //! hdr-set MONITOR KEY VALUE...   change one HDR setting of a monitor (see below)

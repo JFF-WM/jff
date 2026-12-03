@@ -217,6 +217,18 @@ impl Config {
             .any(|rule| rule.always_on_top && rule.matches(window))
     }
 
+    /// Whether some rule has `live-suggest` at all: the cheap look before any per-key work.
+    pub fn any_live_suggest(&self) -> bool {
+        self.window_rules.iter().any(|rule| rule.live_suggest)
+    }
+
+    /// Whether the user's rules ask for live spell suggestions in a window: some rule with `live-suggest` whose `match` lines all hold, whichever rule the window gets for its placement.
+    pub fn live_suggest_for(&self, window: &WindowFacts<'_>) -> bool {
+        self.window_rules
+            .iter()
+            .any(|rule| rule.live_suggest && rule.matches(window))
+    }
+
     /// Whether the user's rules show a window on every workspace: some rule with `sticky` whose `match` lines all hold, whichever rule the window gets for its placement.
     pub fn sticky_for(&self, window: &WindowFacts<'_>) -> bool {
         self.window_rules

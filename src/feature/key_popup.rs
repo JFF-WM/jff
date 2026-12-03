@@ -23,7 +23,7 @@ use crate::feature::osd::{
     draw_text, elide, half_line, over, sd_round_box, smoothstep, text_width, Fonts, Picture, Pixel,
 };
 use crate::feature::outputs::output_rect;
-use crate::primitives::key_types::{Caret, PopupKind, PopupView, ShellEvent};
+use crate::primitives::key_types::{Caret, PopupItem, PopupKind, PopupView, ShellEvent};
 use crate::primitives::layout::{contains, Rect};
 use crate::render::elements::JffElement;
 
@@ -138,6 +138,9 @@ impl KeyPopup {
         match shown.kind {
             PopupKind::Accent => cell_index(area, count, at.x, at.y),
             PopupKind::Emoji => emoji_cell_index(area, count, shown.view.columns, at.x, at.y),
+            PopupKind::Suggest => {
+                suggest_cell_index(area, &suggest_widths(&shown.view.items), at.x, at.y)
+            }
         }
     }
 
@@ -160,12 +163,15 @@ impl KeyPopup {
         let monitor = output_rect(output);
         let caret_at = (f64::from(shown.caret.x), f64::from(shown.caret.y));
         let emoji = matches!(shown.kind, PopupKind::Emoji);
+        let suggest = matches!(shown.kind, PopupKind::Suggest);
         // A search that found no emoji still shows its box, to say so.
         if (count == 0 && !emoji) || !contains(monitor, caret_at) {
             return;
         }
         let size = if emoji {
             emoji_box_size(count, shown.view.columns)
+        } else if suggest {
+            suggest_box_size(&suggest_widths(&shown.view.items))
         } else {
             box_size(count)
         };
@@ -179,6 +185,8 @@ impl KeyPopup {
         let buffer = shown.painted.get_or_insert_with(|| {
             let picture = if emoji {
                 paint_emoji(fonts, &shown.view, &mut self.art)
+            } else if suggest {
+                paint_suggest(fonts, &shown.view)
             } else {
                 paint(fonts, &shown.view)
             };
@@ -345,6 +353,111 @@ fn paint(fonts: &Fonts, view: &PopupView) -> Picture {
             &label,
             LABEL_PX,
             left + (CELL_W as f32 - label_w) / 2.0,
+            base,
+            if index == selected {
+                GLYPH_COLOR
+            } else {
+                LABEL_COLOR
+            },
+        );
+    }
+
+    to_picture(&canvas, cw, ch)
+}
+
+/// Suggestions are words, so their cells are as wide as the word, within these limits.
+const SUGGEST_MIN_W: i32 = 56;
+const SUGGEST_MAX_W: i32 = 240;
+const SUGGEST_CHAR_W: i32 = 10;
+const SUGGEST_PX: f32 = 18.0;
+
+/// The width of each cell of a suggestion row. Counted from the characters, not measured, so a
+/// click can be placed without the font.
+pub fn suggest_widths(items: &[PopupItem]) -> Vec<i32> {
+    items
+        .iter()
+        .map(|item| {
+            let chars = item.text.chars().count() as i32;
+            (chars * SUGGEST_CHAR_W + 28).clamp(SUGGEST_MIN_W, SUGGEST_MAX_W)
+        })
+        .collect()
+}
+
+/// Width and height of the box that holds cells of `widths`.
+pub fn suggest_box_size(widths: &[i32]) -> (i32, i32) {
+    (widths.iter().sum::<i32>() + 2 * PAD, CELL_H + 2 * PAD)
+}
+
+/// The suggestion of `widths` that the desktop point (`x`, `y`) is on, for a box at `area`.
+pub fn suggest_cell_index(area: Area, widths: &[i32], x: f64, y: f64) -> Option<usize> {
+    let (rel_x, rel_y) = (x - f64::from(area.x + PAD), y - f64::from(area.y + PAD));
+    if rel_x < 0.0 || rel_y < 0.0 || rel_y >= f64::from(CELL_H) {
+        return None;
+    }
+    let mut edge = 0.0;
+    widths.iter().position(|w| {
+        edge += f64::from(*w);
+        rel_x < edge
+    })
+}
+
+fn paint_suggest(fonts: &Fonts, view: &PopupView) -> Picture {
+    let widths = suggest_widths(&view.items);
+    let (width, height) = suggest_box_size(&widths);
+    let (mut canvas, cw, ch) = new_canvas(width, height);
+
+    let top = SHADOW + PAD;
+    let mut lefts = Vec::with_capacity(widths.len());
+    let mut edge = SHADOW + PAD;
+    for w in &widths {
+        lefts.push(edge);
+        edge += w;
+    }
+    let selected = view.selected as usize;
+    if selected < widths.len() {
+        paint_selection(
+            &mut canvas,
+            cw,
+            lefts[selected],
+            top,
+            widths[selected],
+            CELL_H,
+        );
+    }
+
+    for (index, item) in view.items.iter().enumerate() {
+        let (left, cell_w) = (lefts[index] as f32, widths[index] as f32);
+        let text = elide(&item.text, cell_w - 16.0, |t| {
+            text_width(&fonts.medium, t, SUGGEST_PX)
+        });
+        let text_w = text_width(&fonts.medium, &text, SUGGEST_PX);
+        let base = top as f32 + 22.0 + half_line(&fonts.medium, SUGGEST_PX);
+        draw_text(
+            &mut canvas,
+            cw,
+            ch,
+            &fonts.medium,
+            &text,
+            SUGGEST_PX,
+            left + (cell_w - text_w) / 2.0,
+            base,
+            GLYPH_COLOR,
+        );
+        let label = if view.base == "alt" {
+            format!("Alt+{}", index + 1)
+        } else {
+            (index + 1).to_string()
+        };
+        let label_w = text_width(&fonts.regular, &label, LABEL_PX);
+        let base = (top + CELL_H) as f32 - 12.0 + half_line(&fonts.regular, LABEL_PX);
+        draw_text(
+            &mut canvas,
+            cw,
+            ch,
+            &fonts.regular,
+            &label,
+            LABEL_PX,
+            left + (cell_w - label_w) / 2.0,
             base,
             if index == selected {
                 GLYPH_COLOR

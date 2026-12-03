@@ -759,6 +759,7 @@ fn everything() -> KeyEngineConfig {
     KeyEngineConfig {
         accent: Some(AccentConfig::default()),
         emoji: Some(EmojiConfig::default()),
+        suggest: None,
         tap_hold: caps_space(),
     }
 }

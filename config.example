@@ -426,6 +426,36 @@ keyboard {
     //    keys "." ";"                    // the characters that open it with Super held
     //}
     //
+    // Spell and grammar suggestions, on a key only: nothing is read or looked up until Super+/
+    // is pressed, then the word before the text cursor (or, with LanguageTool, the nearest
+    // mistake on the line) gets a row of replacements above the cursor. 1-9, the arrows with
+    // Enter, or a click replaces it, any other key closes the row and types on. Needs an app
+    // that sends the text around its cursor (GTK, Qt and browsers do, most terminals don't).
+    // The block turns it on. Where the suggestions come from, one of:
+    //   dictionary "/usr/share/dict/words"   a word list, one word per line (the default, looks
+    //                                        in ~/.local/share/jff/dictionary.txt and /usr/share/dict)
+    //   command "hunspell -d en_US -a"       any checker that speaks the ispell pipe protocol
+    //   url "http://127.0.0.1:8081"          a languagetool-server, spelling and grammar
+    //spell-suggest {
+    //    keys "/"                        // the characters that ask with Super held
+    //    max-results 5                   // at most nine
+    //    //You may want autostart as well: languagetool --http --port 8081 --allow-origin "*"
+    //    url "http://127.0.0.1:8081"
+    //    language "en-US"                // "auto" by default
+    //    live-delay-ms 700               // the typing pause of `live-suggest` windows
+    //    live-modifier "alt"             // alt, ctrl, shift or super: held with a number, Enter or
+    //                                    // Left/Right to use a live row (pick one no hotkey uses)
+    //}
+    //
+    // Live suggestions: a window with `live-suggest` in a window-rule asks by itself when typing
+    // pauses (mid-word too), and opens the row only when there is something to fix, with no
+    // toast. Its keys need the live-modifier, Alt by default (Alt+1, Alt+Enter, Alt+arrows), so
+    // typing is never taken, any other key closes the row. Password fields are skipped.
+    //window-rule {
+    //    match app-id="org.gnome.gedit"
+    //    live-suggest
+    //}
+    //
     // Tap and hold, as in QMK. `hold` presses a key while held, `hold-layer` applies a layer of
     // `map FROM TO` pairs. Another key pressed while one waits makes it a hold (for a layer, only
     // when the layer maps that key). A compositor hotkey stops the waiting until all keys are up.
@@ -436,7 +466,8 @@ keyboard {
     //    }
     //    key "space" {
     //        hold-layer "nav"
-    //        term-ms 200
+    //         // If the number is too low, it could affect games, for example, space usually is for jump.
+    //        term-ms 2000
     //    }
     //    layer "nav" {
     //        map "i" "up"

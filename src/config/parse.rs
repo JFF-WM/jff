@@ -249,6 +249,9 @@ pub(super) fn parse_keyboard(node: &KdlNode) -> anyhow::Result<KeyboardConfig> {
             "emoji-picker" => {
                 config.engine.emoji = parse_emoji_picker(child).context("in emoji-picker")?
             }
+            "spell-suggest" => {
+                config.engine.suggest = parse_spell_suggest(child).context("in spell-suggest")?
+            }
             "tap-hold" => config.engine.tap_hold = parse_tap_hold(child).context("in tap-hold")?,
             other => bail!("unknown keyboard setting {other:?}"),
         }
@@ -699,6 +702,7 @@ pub(super) fn parse_window_rule(node: &KdlNode) -> anyhow::Result<WindowRule> {
             "sdr" => rule.sdr = flag_value(child)?,
             "always-on-top" => rule.always_on_top = flag_value(child)?,
             "sticky" => rule.sticky = flag_value(child)?,
+            "live-suggest" => rule.live_suggest = flag_value(child)?,
             "content-type" => {
                 rule.content_type = Some(match string_arg(child)?.as_str() {
                     "game" => RuleContentType::Game,
@@ -1676,6 +1680,89 @@ pub(super) fn parse_emoji_picker(
             other => bail!("unknown emoji-picker setting {other:?}"),
         }
     }
+    Ok(on.then_some(config))
+}
+
+/// `spell-suggest`, `spell-suggest #false`, or a block with `keys "/"` (the keys that ask with
+/// Super held), `max-results N`, and where the suggestions come from: `dictionary "PATH"`,
+/// `command "hunspell -d en_US -a"` or `url "http://127.0.0.1:8081"` with `language "en-US"`.
+/// `backend "dictionary"|"command"|"languagetool"` says which when more than one is given.
+pub(super) fn parse_spell_suggest(
+    node: &KdlNode,
+) -> anyhow::Result<Option<crate::primitives::suggest_picker::SuggestConfig>> {
+    use crate::primitives::suggest_picker::{SpellBackend, SuggestConfig, MAX_SUGGESTIONS};
+    let mut on = true;
+    let mut config = SuggestConfig::default();
+    if !positional(node).is_empty() {
+        on = flag_value(node)?;
+    }
+    let (mut chosen, mut dictionary, mut command, mut url, mut language) =
+        (None, None, None, None, None::<String>);
+    for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
+        match child.name().value() {
+            "keys" => {
+                let keys = string_args(child)?
+                    .iter()
+                    .map(|k| one_char(k))
+                    .collect::<anyhow::Result<Vec<char>>>()?;
+                if keys.is_empty() {
+                    bail!("keys takes at least one character");
+                }
+                config.keys = keys;
+            }
+            "max-results" => {
+                let n = int_arg(child, MAX_SUGGESTIONS as i32)?;
+                if n < 1 {
+                    bail!("max-results takes a number from 1 to {MAX_SUGGESTIONS}");
+                }
+                config.max_results = n as usize;
+            }
+            "live-delay-ms" => {
+                let n = int_arg(child, 10_000)?;
+                if n < 100 {
+                    bail!("live-delay-ms takes a number from 100 to 10000");
+                }
+                config.live_delay_ms = n as u64;
+            }
+            "live-modifier" => {
+                use crate::primitives::suggest_picker::LiveModifier;
+                config.live_modifier = match string_arg(child)?.to_lowercase().as_str() {
+                    "alt" => LiveModifier::Alt,
+                    "ctrl" | "control" => LiveModifier::Ctrl,
+                    "shift" => LiveModifier::Shift,
+                    "super" | "logo" | "mod4" => LiveModifier::Super,
+                    other => bail!("live-modifier takes alt, ctrl, shift or super, not {other:?}"),
+                };
+            }
+            "backend" => chosen = Some(string_arg(child)?),
+            "dictionary" => dictionary = Some(string_arg(child)?),
+            "command" => command = Some(string_arg(child)?),
+            "url" => url = Some(string_arg(child)?),
+            "language" => language = Some(string_arg(child)?),
+            "off" => on = !flag_value(child)?,
+            other => bail!("unknown spell-suggest setting {other:?}"),
+        }
+    }
+    let kind = match chosen {
+        Some(kind) => kind,
+        None if command.is_some() => "command".into(),
+        None if url.is_some() => "languagetool".into(),
+        None => "dictionary".into(),
+    };
+    config.backend = match kind.as_str() {
+        "dictionary" => SpellBackend::Dictionary { path: dictionary },
+        "command" => SpellBackend::Command {
+            command: command
+                .context("backend \"command\" needs `command \"hunspell -d en_US -a\"`")?,
+        },
+        "languagetool" => SpellBackend::LanguageTool {
+            url: url.unwrap_or_else(|| "http://127.0.0.1:8081".into()),
+            language: language.unwrap_or_else(|| "auto".into()),
+        },
+        other => {
+            bail!("backend takes \"dictionary\", \"command\" or \"languagetool\", not {other:?}")
+        }
+    };
     Ok(on.then_some(config))
 }
 
