@@ -37,6 +37,9 @@ use smithay::backend::renderer::element::solid::SolidColorRenderElement;
 use smithay::backend::renderer::element::surface::{
     render_elements_from_surface_tree, WaylandSurfaceRenderElement,
 };
+use smithay::backend::renderer::element::utils::{
+    CropRenderElement, Relocate, RelocateRenderElement,
+};
 use smithay::backend::renderer::element::{
     AsRenderElements, Element, Id, Kind, RenderElement, RenderElementStates,
 };
@@ -217,6 +220,27 @@ struct ShownFrame {
 }
 
 /// Everything a capture of a monitor draws, ready to render.
+/// One monitor's picture placed in a picture of the whole desktop: cut to the monitor's box,
+/// then moved to its place.
+type DesktopElement = RelocateRenderElement<CropRenderElement<JffElement>>;
+
+/// The id of the backdrop that is drawn under a monitor in a picture of the whole desktop. It
+/// lives on the `Output` so that it is the same from frame to frame: a new id every time would
+/// make every frame all damage.
+struct DesktopBackdrop(Id);
+
+/// Gamut scopes of the monitors of a desktop picture. They put back what was active before them
+/// when they are dropped, so they have to go in the order opposite to the one they came in.
+struct ScopeStack(Vec<gamut::Scope>);
+
+impl Drop for ScopeStack {
+    fn drop(&mut self) {
+        while let Some(scope) = self.0.pop() {
+            drop(scope);
+        }
+    }
+}
+
 struct OutputFrame {
     elements: Vec<JffElement>,
     size: (i32, i32),
@@ -754,6 +778,82 @@ impl JffState {
             frame.scale,
             &frame.elements,
             BACKGROUND,
+        ) {
+            track.reset();
+            return Err(why);
+        }
+        Ok(Some(damage))
+    }
+
+    /// A picture of the whole desktop drawn straight into the client's `dmabuf`: every monitor
+    /// that is on, at its place (`placed`: the box of each monitor in picture pixels, see
+    /// `DesktopLayout::place`) in a picture of `size` pixels at `scale`. Nothing is read back and
+    /// nothing is copied on the CPU. The monitors are drawn as `capture_output_overview` draws
+    /// them, with a backdrop under each one, what no monitor covers is transparent black.
+    ///
+    /// Like [`JffState::capture_output_into_tracked`], it only draws when `track` says the picture
+    /// changed since the last ask: then the boxes that changed (the whole buffer is drawn, a
+    /// client's buffers are not all the same one). `None` when nothing changed.
+    pub(crate) fn capture_desktop_into_tracked(
+        &mut self,
+        placed: &[(Output, Rect)],
+        size: (i32, i32),
+        scale: f64,
+        with_cursor: bool,
+        dmabuf: &mut Dmabuf,
+        track: &mut DamageTrack,
+    ) -> Result<Option<Vec<Rectangle<i32, BufferCoords>>>, String> {
+        let buffer = dmabuf.size();
+        if (buffer.w, buffer.h) != size {
+            return Err(format!(
+                "the buffer is {}x{}, the picture {}x{}",
+                buffer.w, buffer.h, size.0, size.1
+            ));
+        }
+        // Each monitor's elements are in logical pixels of that monitor, so drawing them at the
+        // scale of the picture is what stretches a monitor of a lower scale: sharper than
+        // stretching its pixels. The scopes stay alive until the picture is drawn.
+        let mut scopes = ScopeStack(Vec::with_capacity(placed.len()));
+        let mut elements: Vec<DesktopElement> = Vec::new();
+        for (output, (x, y, w, h)) in placed {
+            let frame = self.output_frame(output, with_cursor, None, false, true)?;
+            scopes.0.push(frame._color_scope);
+            let mut local = frame.elements;
+            output
+                .user_data()
+                .insert_if_missing_threadsafe(|| DesktopBackdrop(Id::new()));
+            if let Some(backdrop) = output.user_data().get::<DesktopBackdrop>() {
+                local.push(JffElement::Solid(SolidColorRenderElement::new(
+                    backdrop.0.clone(),
+                    Rectangle::<i32, Physical>::new((0, 0).into(), (*w, *h).into()),
+                    CommitCounter::default(),
+                    BACKGROUND,
+                    Kind::Unspecified,
+                )));
+            }
+            let monitor = Rectangle::<i32, Physical>::new((0, 0).into(), (*w, *h).into());
+            let offset: Point<i32, Physical> = (*x, *y).into();
+            for element in local {
+                if let Some(cut) = CropRenderElement::from_element(element, scale, monitor) {
+                    elements.push(RelocateRenderElement::from_element(
+                        cut,
+                        offset,
+                        Relocate::Relative,
+                    ));
+                }
+            }
+        }
+        let damage = track.advance(size, scale, &elements);
+        if damage.is_empty() {
+            return Ok(None);
+        }
+        if let Err(why) = render_to_dmabuf(
+            self.backend.renderer(),
+            dmabuf,
+            size,
+            scale,
+            &elements,
+            [0.0; 4],
         ) {
             track.reset();
             return Err(why);

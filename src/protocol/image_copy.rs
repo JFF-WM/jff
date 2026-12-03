@@ -17,9 +17,12 @@
 //! picture is as big as the box around all monitors, at the highest scale of any of them. Each
 //! monitor is drawn as `capture_output_overview` draws it and copied in at its place (a monitor of a
 //! lower scale is stretched, nearest pixel), what no monitor covers is transparent black. It is
-//! 8 bits and `wl_shm` only: no HDR picture (monitors may differ in HDR mode, so there is no
-//! one working space for the whole) and no dmabuf. Damage is worked out on the pixels, as for
-//! a window. The session ends when the last monitor is switched off or removed.
+//! 8 bits: no HDR picture (monitors may differ in HDR mode, so there is no one working space
+//! for the whole). On the TTY backend it is offered in `Argb8888` and `Xrgb8888` dmabufs too: a
+//! client that allocates its buffer that way gets every monitor drawn into it on the GPU, with no
+//! readback and no copy (`capture_desktop_into_tracked`), and damage comes from the render
+//! elements. Into a `wl_shm` buffer every monitor is read back and the damage is worked out on
+//! the pixels, as for a window. The session ends when the last monitor is switched off or removed.
 //!
 //! Pictures: a frame is a render of the monitor (or window), the same as
 //! `JffState::capture_output` in `screenshot.rs`, so a capture shows exactly what a screenshot
@@ -680,6 +683,9 @@ impl JffState {
         wanted: Option<Arc<Described>>,
         mut dmabuf: Dmabuf,
     ) -> bool {
+        if matches!(target, Target::Desktop) {
+            return self.service_desktop_dmabuf(entry, frame, wanted, dmabuf);
+        }
         let Target::Output(output) = target else {
             frame.fail(CaptureFailureReason::BufferConstraints);
             return true;
@@ -740,6 +746,72 @@ impl JffState {
                     vec![Rectangle::from_size(size)],
                     monotonic_now(),
                 );
+            }
+            Err(why) => {
+                tracing::warn!("image-copy-capture: {why}");
+                frame.fail(CaptureFailureReason::Unknown);
+            }
+        }
+        true
+    }
+
+    /// Answer `frame` with a picture of the whole desktop drawn into the client's `dmabuf`. 8 bits
+    /// only, like the `wl_shm` picture of the desktop.
+    fn service_desktop_dmabuf(
+        &mut self,
+        entry: &mut CaptureSession,
+        frame: Frame,
+        wanted: Option<Arc<Described>>,
+        mut dmabuf: Dmabuf,
+    ) -> bool {
+        if !matches!(dmabuf.format().code, Fourcc::Argb8888 | Fourcc::Xrgb8888) {
+            frame.fail(CaptureFailureReason::BufferConstraints);
+            return true;
+        }
+        if !description_fits(wanted.as_deref(), false) {
+            tracing::warn!(
+                "image-copy-capture: the frame's image description is not what it is drawn as"
+            );
+            frame.fail(CaptureFailureReason::Unknown);
+            return true;
+        }
+        let monitors = self.desktop_monitors();
+        let areas: Vec<(Area, f64)> = monitors
+            .iter()
+            .map(|(_, area, scale)| (*area, *scale))
+            .collect();
+        let Some(layout) = desktop_layout(&areas) else {
+            frame.fail(CaptureFailureReason::BufferConstraints);
+            return true;
+        };
+        let seen = Seen::Desktop(self.desktop_signature());
+        // Nothing is drawn while no monitor can have changed since the last picture.
+        if matches!(entry.last, Some(Last::Dmabuf)) && entry.seen.as_ref() == Some(&seen) {
+            entry.pending = Some(frame);
+            return true;
+        }
+        let placed: Vec<(Output, Area)> = monitors
+            .iter()
+            .map(|(output, area, _)| (output.clone(), layout.place(*area)))
+            .collect();
+        let cursor = entry.session.draw_cursor();
+        match self.capture_desktop_into_tracked(
+            &placed,
+            layout.size,
+            layout.scale,
+            cursor,
+            &mut dmabuf,
+            &mut entry.damage,
+        ) {
+            Ok(Some(damage)) => {
+                entry.seen = Some(seen);
+                entry.last = Some(Last::Dmabuf);
+                frame.success(Transform::Normal, damage, monotonic_now());
+            }
+            Ok(None) => {
+                entry.seen = Some(seen);
+                entry.last = Some(Last::Dmabuf);
+                entry.pending = Some(frame);
             }
             Err(why) => {
                 tracing::warn!("image-copy-capture: {why}");
@@ -813,10 +885,14 @@ impl JffState {
                 let (_, size) = self.window_capture_size(window).ok()?;
                 Some(buffer_constraints((size.w, size.h), &[], None))
             }
-            // 8 bits, `wl_shm` only: see the module docs.
+            // 8 bits, and dmabuf where monitors offer it: see the module docs.
             Target::Desktop => {
                 let layout = self.desktop_layout_now()?;
-                Some(buffer_constraints(layout.size, &[], None))
+                Some(buffer_constraints(
+                    layout.size,
+                    &[],
+                    self.dmabuf_constraints(false),
+                ))
             }
         }
     }
