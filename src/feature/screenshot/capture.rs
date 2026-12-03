@@ -640,7 +640,22 @@ impl JffState {
         output: &Output,
         with_cursor: bool,
     ) -> Result<Captured, String> {
-        let frame = self.output_frame(output, with_cursor, None, false)?;
+        let frame = self.output_frame(output, with_cursor, None, false, false)?;
+        render_to_rgba(
+            self.backend.renderer(),
+            frame.size,
+            frame.scale,
+            &frame.elements,
+            BACKGROUND,
+        )
+    }
+
+    pub(crate) fn capture_output_overview(
+        &mut self,
+        output: &Output,
+        with_cursor: bool,
+    ) -> Result<Captured, String> {
+        let frame = self.output_frame(output, with_cursor, None, false, true)?;
         render_to_rgba(
             self.backend.renderer(),
             frame.size,
@@ -659,7 +674,7 @@ impl JffState {
         with_cursor: bool,
         dmabuf: &mut Dmabuf,
     ) -> Result<Size<i32, BufferCoords>, String> {
-        let frame = self.output_frame(output, with_cursor, None, false)?;
+        let frame = self.output_frame(output, with_cursor, None, false, false)?;
         let size = dmabuf.size();
         if (size.w, size.h) != frame.size {
             return Err(format!(
@@ -687,7 +702,7 @@ impl JffState {
         with_cursor: bool,
         track: &mut DamageTrack,
     ) -> Result<Option<(Captured, Vec<Rectangle<i32, BufferCoords>>)>, String> {
-        let frame = self.output_frame(output, with_cursor, None, false)?;
+        let frame = self.output_frame(output, with_cursor, None, false, false)?;
         let damage = track.advance(frame.size, frame.scale, &frame.elements);
         if damage.is_empty() {
             return Ok(None);
@@ -720,7 +735,7 @@ impl JffState {
         dmabuf: &mut Dmabuf,
         track: &mut DamageTrack,
     ) -> Result<Option<Vec<Rectangle<i32, BufferCoords>>>, String> {
-        let frame = self.output_frame(output, with_cursor, None, false)?;
+        let frame = self.output_frame(output, with_cursor, None, false, false)?;
         let size = dmabuf.size();
         if (size.w, size.h) != frame.size {
             return Err(format!(
@@ -876,7 +891,7 @@ impl JffState {
                 _color_scope: color_scope,
             }
         } else {
-            self.output_frame(output, true, space, true)?
+            self.output_frame(output, true, space, true, true)?
         };
         if !locked && !self.osd.is_empty() {
             let mut toasts = Vec::new();
@@ -939,7 +954,7 @@ impl JffState {
         let (space, pass) = self
             .hdr_capture(output)
             .ok_or("the monitor is not shown as HDR")?;
-        let frame = self.output_frame(output, with_cursor, Some(space), false)?;
+        let frame = self.output_frame(output, with_cursor, Some(space), false, false)?;
         let renderer = self.backend.renderer();
         let elements = hdr_frame::linearize(&mut *renderer, frame.elements, space);
         let half_rgba = render_to_working(
@@ -970,7 +985,7 @@ impl JffState {
         let (space, pass) = self
             .hdr_capture(output)
             .ok_or("the monitor is not shown as HDR")?;
-        let frame = self.output_frame(output, with_cursor, Some(space), false)?;
+        let frame = self.output_frame(output, with_cursor, Some(space), false, false)?;
         let size = dmabuf.size();
         if (size.w, size.h) != frame.size {
             return Err(format!(
@@ -1013,6 +1028,7 @@ impl JffState {
         with_cursor: bool,
         hdr: Option<WorkingSpace>,
         screen: bool,
+        show_overview: bool,
     ) -> Result<OutputFrame, String> {
         self.refuse_when_locked()?;
         let size = frame_size(output).ok_or("the monitor has no mode (it is off)")?;
@@ -1031,7 +1047,11 @@ impl JffState {
         // A monitor on another GPU is drawn here, so it shows what `render_crtc` shows: the
         // overview, the animations and everything that floats above the windows. A picture in a
         // file is the desktop as it is, without them. May end the overview, so before anything borrows.
-        let overview = if screen { self.overview_plan() } else { None };
+        let overview = if show_overview {
+            self.overview_plan()
+        } else {
+            None
+        };
         let overview_here = overview.as_ref().filter(|plan| plan.output == *output);
         // A picture in a file is sRGB: everything drawn below, layers and menus included, is
         // converted to that, not to the panel. An HDR picture is the working space instead.

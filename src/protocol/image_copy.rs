@@ -15,7 +15,7 @@
 //! `ext_desktop_image_capture_source_bindings.rs`, not in a published wayland-protocols yet):
 //! one picture of every monitor that is on, laid out as they are in the shared space. The
 //! picture is as big as the box around all monitors, at the highest scale of any of them. Each
-//! monitor is drawn as `capture_output` draws it and copied in at its place (a monitor of a
+//! monitor is drawn as `capture_output_overview` draws it and copied in at its place (a monitor of a
 //! lower scale is stretched, nearest pixel), what no monitor covers is transparent black. It is
 //! 8 bits and `wl_shm` only: no HDR picture (monitors may differ in HDR mode, so there is no
 //! one working space for the whole) and no dmabuf. Damage is worked out on the pixels, as for
@@ -1202,7 +1202,7 @@ impl JffState {
     }
 
     /// A picture of the whole desktop (see the module docs): every monitor that is on drawn as
-    /// `capture_output` draws it, at its place. Costs one readback per monitor and a copy.
+    /// `capture_output_overview` draws it, at its place. Costs one readback per monitor and a copy.
     fn capture_desktop(&mut self, with_cursor: bool) -> Result<Captured, String> {
         let monitors = self.desktop_monitors();
         let areas: Vec<(Area, f64)> = monitors
@@ -1214,7 +1214,7 @@ impl JffState {
         // Transparent black where no monitor is.
         let mut canvas = vec![0u8; width * height * 4];
         for (output, area, _) in &monitors {
-            let picture = self.capture_output(output, with_cursor)?;
+            let picture = self.capture_output_overview(output, with_cursor)?;
             blit_scaled(&mut canvas, width, height, &picture, layout.place(*area));
         }
         Ok(Captured {
