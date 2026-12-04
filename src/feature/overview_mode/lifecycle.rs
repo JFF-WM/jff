@@ -456,10 +456,17 @@ impl JffState {
         if let Some((_, surface, loc)) = self.layer_popup_under(p, &BELOW_WINDOWS) {
             return Some((surface, loc));
         }
-        if self.overview_hit(p).is_some() {
+        if self.overview_hit(p).is_some()
+            || self.overview_app_at(p).is_some()
+            || self.overview_peek_at(p).is_some()
+        {
             return None;
         }
-        self.layer_under(p, &BELOW_WINDOWS)
+        // The wallpaper is behind everything and covers the whole monitor: if it took the
+        // click, the neighbouring workspace frames, the empty space that cancels and the
+        // rest of the overview could never be clicked while a wallpaper client such as
+        // jfbg runs. Only the bottom layer (desktop widgets, docks) is reached from here.
+        self.layer_under(p, &[Layer::Bottom])
             .map(|(_, surface, loc)| (surface, loc))
     }
 }
