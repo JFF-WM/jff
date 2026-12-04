@@ -689,7 +689,7 @@ impl JffState {
         )
     }
 
-    /// A picture of `output` as `capture_output` makes it, drawn straight into the client's
+    /// A picture of `output` as `capture_output_overview` makes it, drawn straight into the client's
     /// `dmabuf` instead of being read back. The buffer must be exactly the size of the picture.
     /// Gives the size of the picture.
     pub(crate) fn capture_output_into(
@@ -698,7 +698,7 @@ impl JffState {
         with_cursor: bool,
         dmabuf: &mut Dmabuf,
     ) -> Result<Size<i32, BufferCoords>, String> {
-        let frame = self.output_frame(output, with_cursor, None, false, false)?;
+        let frame = self.output_frame(output, with_cursor, None, false, true)?;
         let size = dmabuf.size();
         if (size.w, size.h) != frame.size {
             return Err(format!(
@@ -717,7 +717,7 @@ impl JffState {
         Ok(size)
     }
 
-    /// [`JffState::capture_output`], but only when `track` says the picture changed since the
+    /// [`JffState::capture_output_overview`], but only when `track` says the picture changed since the
     /// last time it was asked: then the picture and the boxes that changed. `None` when nothing
     /// did, and then nothing is drawn or read back.
     pub(crate) fn capture_output_tracked(
@@ -726,7 +726,7 @@ impl JffState {
         with_cursor: bool,
         track: &mut DamageTrack,
     ) -> Result<Option<(Captured, Vec<Rectangle<i32, BufferCoords>>)>, String> {
-        let frame = self.output_frame(output, with_cursor, None, false, false)?;
+        let frame = self.output_frame(output, with_cursor, None, false, true)?;
         let damage = track.advance(frame.size, frame.scale, &frame.elements);
         if damage.is_empty() {
             return Ok(None);
@@ -759,7 +759,7 @@ impl JffState {
         dmabuf: &mut Dmabuf,
         track: &mut DamageTrack,
     ) -> Result<Option<Vec<Rectangle<i32, BufferCoords>>>, String> {
-        let frame = self.output_frame(output, with_cursor, None, false, false)?;
+        let frame = self.output_frame(output, with_cursor, None, false, true)?;
         let size = dmabuf.size();
         if (size.w, size.h) != frame.size {
             return Err(format!(
@@ -1043,18 +1043,34 @@ impl JffState {
         }
     }
 
-    /// A picture of `output` in the linear working space it is composited in, for a monitor in
-    /// HDR mode. Same pieces as [`JffState::capture_output`], only converted to the working
-    /// space instead of to sRGB.
+    /// A picture of `output` in the linear working space it is composited in, for a monitor in HDR mode, without the overview.
     pub(crate) fn capture_output_hdr(
         &mut self,
         output: &Output,
         with_cursor: bool,
     ) -> Result<HdrCaptured, String> {
+        self.capture_output_hdr_with(output, with_cursor, false)
+    }
+
+    /// [`JffState::capture_output_hdr`], with the overview drawn the way the monitor shows it, for a live capture.
+    pub(crate) fn capture_output_hdr_overview(
+        &mut self,
+        output: &Output,
+        with_cursor: bool,
+    ) -> Result<HdrCaptured, String> {
+        self.capture_output_hdr_with(output, with_cursor, true)
+    }
+
+    fn capture_output_hdr_with(
+        &mut self,
+        output: &Output,
+        with_cursor: bool,
+        show_overview: bool,
+    ) -> Result<HdrCaptured, String> {
         let (space, pass) = self
             .hdr_capture(output)
             .ok_or("the monitor is not shown as HDR")?;
-        let frame = self.output_frame(output, with_cursor, Some(space), false, false)?;
+        let frame = self.output_frame(output, with_cursor, Some(space), false, show_overview)?;
         let renderer = self.backend.renderer();
         let elements = hdr_frame::linearize(&mut *renderer, frame.elements, space);
         let half_rgba = render_to_working(
@@ -1085,7 +1101,7 @@ impl JffState {
         let (space, pass) = self
             .hdr_capture(output)
             .ok_or("the monitor is not shown as HDR")?;
-        let frame = self.output_frame(output, with_cursor, Some(space), false, false)?;
+        let frame = self.output_frame(output, with_cursor, Some(space), false, true)?;
         let size = dmabuf.size();
         if (size.w, size.h) != frame.size {
             return Err(format!(

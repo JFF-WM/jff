@@ -25,8 +25,8 @@
 //! the pixels, as for a window. The session ends when the last monitor is switched off or removed.
 //!
 //! Pictures: a frame is a render of the monitor (or window), the same as
-//! `JffState::capture_output` in `screenshot.rs`, so a capture shows exactly what a screenshot
-//! shows (no overview). Buffers offered: `Argb8888` and `Xrgb8888`, and for a monitor in HDR mode
+//! `JffState::capture_output_overview` in `screenshot.rs`, so a capture shows what the monitor
+//! shows, the overview included (a screenshot file has none). Buffers offered: `Argb8888` and `Xrgb8888`, and for a monitor in HDR mode
 //! also the 10-bit formats (`HDR_FORMATS`), listed after the 8-bit ones. Into a `wl_shm` buffer
 //! the render is read back to the CPU and written. Monitors on the TTY backend also offer dmabuf
 //! (`Argb8888` and `Xrgb8888` in the modifiers the renderer can draw into, and for a monitor in
@@ -1165,7 +1165,7 @@ impl JffState {
         let drawn = match (&target, ten_bit) {
             // The client asked for a 10-bit format: only a monitor in HDR mode has such a picture.
             (Target::Output(output), Some(red_high)) if self.hdr_capture(output).is_some() => self
-                .capture_output_hdr(output, cursor)
+                .capture_output_hdr_overview(output, cursor)
                 .map(|picture| Picture::Hdr { picture, red_high }),
             (_, Some(_)) => {
                 frame.fail(CaptureFailureReason::BufferConstraints);
@@ -1181,7 +1181,9 @@ impl JffState {
                 frame.fail(CaptureFailureReason::BufferConstraints);
                 return true;
             }
-            (Target::Output(output), None) => self.capture_output(output, cursor).map(Picture::Sdr),
+            (Target::Output(output), None) => self
+                .capture_output_overview(output, cursor)
+                .map(Picture::Sdr),
             (Target::Window(window), None) => self.capture_window(window).map(Picture::Sdr),
             (Target::Desktop, None) => self.capture_desktop(cursor).map(Picture::Sdr),
         };

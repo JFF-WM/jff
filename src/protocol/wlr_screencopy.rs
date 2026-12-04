@@ -6,8 +6,8 @@
 //! from `protocols/wlr-screencopy-unstable-v1.xml`.
 //!
 //! What is offered: monitors only (the protocol has no windows), whole or a region of one. A
-//! picture is what `JffState::capture_output` makes, the same as a screenshot and as an
-//! `ext-image-copy-capture` frame: sRGB, no overview, the cursor when `overlay_cursor` is set
+//! picture is what `JffState::capture_output_overview` makes, the same as an
+//! `ext-image-copy-capture` frame: sRGB, the overview when it is open, the cursor when `overlay_cursor` is set
 //! (TTY backend only). Buffers: `wl_shm` `Xrgb8888` (`Argb8888` is accepted too), and on the
 //! TTY backend a dmabuf in the formats `ImageCopy` found (`offer_capture_dmabuf`), for a capture
 //! of a whole monitor. A region always goes through `wl_shm`.
@@ -503,7 +503,7 @@ impl JffState {
                         write_shm(&pending.buffer, &crop(picture, region)).map(|()| Some(clipped))
                     }),
                 None => self
-                    .capture_output(&output, cursor)
+                    .capture_output_overview(&output, cursor)
                     .map(|picture| crop(picture, region))
                     .and_then(|picture| write_shm(&pending.buffer, &picture))
                     .map(|()| Some(whole_box.clone())),
