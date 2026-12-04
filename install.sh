@@ -9,6 +9,9 @@
 #                                                  (without a Makefile: the binary to $PREFIX/bin)
 #   jff-settings             the settings app      cargo build --release, binary to $PREFIX/bin
 #   jfshell                  the shell             `make install PREFIX=$PREFIX`
+#   jfbg                     the wallpaper         `make install PREFIX=$PREFIX`
+#                                                  goes to $PREFIX/bin (sudo only for that copy), the
+#                                                  default wallpaper to ~/.config/jff/fav.png
 #   xdg-desktop-portal-jff   screen sharing       its install-portal.sh, always system-wide
 #   a starter config         ~/.config/jff/config.kdl, written by `jff --init-config`. A config
 #                            you already have is never touched.
@@ -18,13 +21,13 @@
 # root's PATH, which a rustup install usually is not.)
 #
 # Options:
-#   --no-jfshell  --no-settings  --no-portal  --no-config    leave a part out
+#   --no-jfshell  --no-settings  --no-jfbg  --no-portal  --no-config    leave a part out
 #   --ref NAME                                  branch or tag to build in every repo
 #                                               (default: the default branch of each)
 #   -h, --help
 #
 # Environment:
-#   PREFIX         where jff, jfshell and jff-settings go. /usr as root, else ~/.local
+#   PREFIX         where jff, jfshell, jfbg and jff-settings go. /usr as root, else ~/.local
 #   PORTAL_PREFIX  where the portal goes, /usr by default: its D-Bus and systemd files only
 #                  work from a system path
 #   JFF_CACHE      where the repos are cloned and built, ~/.cache/jff-install by default. It is
@@ -65,18 +68,18 @@ step() {
 
 usage() {
   cat <<'EOT'
-Install jff, jff-settings, jfshell and xdg-desktop-portal-jff.
+Install jff, jff-settings, jfshell, jfbg and xdg-desktop-portal-jff.
 
   curl -fsSL https://raw.githubusercontent.com/JFF-WM/jff/main/install.sh | sh
   curl -fsSL https://raw.githubusercontent.com/JFF-WM/jff/main/install.sh | sh -s -- --no-portal
 
 Options:
-  --no-jfshell  --no-settings  --no-portal  --no-config    leave a part out
+  --no-jfshell  --no-settings  --no-jfbg  --no-portal  --no-config    leave a part out
   --ref NAME                                  branch or tag to build in every repo
   -h, --help
 
 Environment:
-  PREFIX         where jff, jfshell and jff-settings go (/usr as root, else ~/.local)
+  PREFIX         where jff, jfshell, jfbg and jff-settings go (/usr as root, else ~/.local)
   PORTAL_PREFIX  where the portal goes (/usr)
   JFF_CACHE      where repos are cloned and built (~/.cache/jff-install)
   JFF_GIT_BASE   where the repos come from (https://github.com/JFF-WM)
@@ -338,6 +341,10 @@ collect_missing_deps() {
     fi
   fi
 
+  if [ "$DO_JFBG" -eq 1 ]; then
+    have make || add_missing "missing command: make" make
+  fi
+
   if [ "$DO_PORTAL" -eq 1 ] && ! have bash; then
     add_missing "missing command: bash" bash
   fi
@@ -508,6 +515,21 @@ install_jfshell() {
   run_make_install "$REPO_DIR" "$PREFIX" || return 1
 }
 
+# jfbg's Makefile runs the build and the wallpaper copy (~/.config/jff/fav.png) as the current
+# user and puts `sudo` only in front of the copy of the binary, so it is not run through
+# run_make_install, which would run all of make as root. SUDO is emptied when no root is needed.
+install_jfbg() {
+  fetch_repo jfbg || return 1
+  say "building jfbg"
+  if needs_root "$BINDIR"; then
+    ensure_sudo "$BINDIR" || return 1
+    jfbg_sudo=sudo
+  else
+    jfbg_sudo=""
+  fi
+  (cd "$REPO_DIR" && make install PREFIX="$PREFIX" SUDO="$jfbg_sudo") || return 1
+}
+
 install_portal() {
   fetch_repo xdg-desktop-portal-jff || return 1
   script=install-portal.sh
@@ -542,6 +564,7 @@ component() {
 main() {
   DO_JFSHELL=1
   DO_SETTINGS=1
+  DO_JFBG=1
   DO_PORTAL=1
   DO_CONFIG=1
   REF=""
@@ -549,6 +572,7 @@ main() {
     case $1 in
     --no-jfshell) DO_JFSHELL=0 ;;
     --no-settings) DO_SETTINGS=0 ;;
+    --no-jfbg) DO_JFBG=0 ;;
     --no-portal) DO_PORTAL=0 ;;
     --no-config) DO_CONFIG=0 ;;
     --ref)
@@ -598,6 +622,12 @@ main() {
   component jff install_jff
   if [ "$DO_SETTINGS" -eq 1 ]; then component jff-settings install_settings; fi
   if [ "$DO_JFSHELL" -eq 1 ]; then component jfshell install_jfshell; fi
+  if [ "$DO_JFBG" -eq 1 ]; then
+    if [ "$(id -u)" -eq 0 ]; then
+      warn "running as root: jfbg's default wallpaper goes into root's ~/.config/jff, not your own"
+    fi
+    component jfbg install_jfbg
+  fi
   if [ "$DO_PORTAL" -eq 1 ]; then component xdg-desktop-portal-jff install_portal; fi
 
   if [ "$DO_CONFIG" -eq 1 ]; then
