@@ -1087,3 +1087,11 @@ fn focus_urgent_is_parsed() {
     assert_eq!(parse_request("focus-urgent"), Ok(Request::FocusUrgent));
     assert!(parse_request("focus-urgent 4").is_err());
 }
+
+#[test]
+fn quit_takes_no_arguments() {
+    assert_eq!(parse_request("quit"), Ok(Request::Quit));
+    assert!(parse_request("quit now").is_err());
+    assert!(parse_request("quit 1").is_err());
+    assert!(COMMANDS.contains("quit"));
+}

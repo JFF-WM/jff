@@ -52,6 +52,7 @@
 //!                            each request without drawing anything, so the first reply can have
 //!                            `"stats":null`
 //! toggle-stats               show or hide the stats overlay (the `toggle-stats` action)
+//! quit                       quit jff (the `quit` action), reply `{"ok":true}` before it goes
 //! brightness [get|up [N]|down [N]|set N] [MONITOR]  the built-in panel's backlight: read it, move it by N percent (5 without N) or set it to N percent (1 to 100), reply `{"ok":true,"device":"intel_backlight","percent":50,"level":480,"max":960}`. Without a panel backlight the monitor named by MONITOR (an output name as `outputs` lists it, the one under the pointer when left out) is set over DDC/CI (`ddcutil`) and the reply is at once `{"ok":true,"backend":"ddc","output":"card1-DP-1","pending":true}`, the new level comes as a toast
 //! status                     windows and workspace state in one reply (for panels)
 //! outputs                    every monitor: area, scanout, adaptive sync, colors and HDR
@@ -665,6 +666,8 @@ pub enum Request {
     Stats,
     /// `toggle-stats`: show or hide the stats overlay.
     ToggleStats,
+    /// `quit`: stop the compositor, as the `quit` action does.
+    Quit,
     /// `brightness [get|up [N]|down [N]|set N]`: read or change the built-in panel's backlight.
     /// `None` only reads it.
     Brightness(Option<crate::feature::brightness::Change>, Option<String>),
@@ -678,7 +681,7 @@ pub enum Request {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, click, toggle-overview, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, click, toggle-overview, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -878,6 +881,8 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("stats", _) => return Err("stats takes no arguments".to_string()),
         ("toggle-stats", []) => return Ok(Request::ToggleStats),
         ("toggle-stats", _) => return Err("toggle-stats takes no arguments".to_string()),
+        ("quit", []) => return Ok(Request::Quit),
+        ("quit", _) => return Err("quit takes no arguments".to_string()),
         ("brightness", rest) => {
             let (change, monitor) = parse_brightness(rest)?;
             return Ok(Request::Brightness(change, monitor));
@@ -1580,6 +1585,12 @@ impl JffState {
                     "{{\"ok\":true,\"shown\":{}}}\n",
                     self.stats.drawn()
                 ))
+            }
+            Request::Quit => {
+                // Same as the `quit` bind. Stopping the loop only takes effect once this
+                // callback returns, so the reply still goes out first.
+                self.loop_signal.stop();
+                Ok("{\"ok\":true}\n".to_string())
             }
             Request::Brightness(change, monitor) => {
                 match self.brightness_change(change, monitor)? {
@@ -2855,6 +2866,7 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ),
             ("stats", "frame statistics"),
             ("toggle-stats", "show or hide the statistics"),
+            ("quit", "quit jff"),
             (
                 "brightness [get|up [N]|down [N]|set N] [MONITOR]",
                 "read or change the panel's backlight",
