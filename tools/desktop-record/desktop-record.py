@@ -30,7 +30,7 @@ seconds (--quiet turns it off).
 
 When a monitor is added, removed or changed, the size of the picture changes: the file is
 closed and a new one is started, with -2, -3, ... in its name. The recording ends when the
-last monitor goes away. There is no audio.
+last monitor goes away. Audio (--audio) is recorded on the GPU path only.
 """
 
 import argparse
@@ -63,7 +63,7 @@ MAX_FAILURES = 10
 
 HELPER_MAGIC = 0x4A464631
 MSG_SETUP, MSG_FRAME, MSG_STOP = 1, 2, 3
-SETUP_FORMAT = "<9IQ4I4I32s128s1024s"
+SETUP_FORMAT = "<9IQ4I4I32s128s1024s256s"
 FRAME_FORMAT = "<IIQ"
 GPU_CODECS = {"libx264": "h264_vaapi", "libx265": "hevc_vaapi"}
 HELPER_TIMEOUT = 10.0
@@ -571,6 +571,7 @@ class Recorder:
             codec.encode(),
             self.gbm.node.encode(),
             out.encode(),
+            (self.args.audio or "").encode(),
         )
         parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         try:
@@ -849,6 +850,14 @@ def main():
         "--codec",
         default=None,
         help="video encoder (default h264_vaapi on the GPU, hevc_vaapi above 4096 pixels, libx264 on the CPU)",
+    )
+    parser.add_argument(
+        "--audio",
+        default="",
+        metavar="SOURCE",
+        help="GPU path: also record this PulseAudio/PipeWire source (default, or a "
+        "name from `pactl list sources short`, such as SINK.monitor for the sound "
+        "of the desktop)",
     )
     parser.add_argument("--preset", default="ultrafast", help="x264/x265 preset")
     parser.add_argument(

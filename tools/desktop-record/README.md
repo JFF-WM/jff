@@ -152,7 +152,7 @@ The message layouts are in `desktop-encode.c` and must stay in step with `SETUP_
 
 | Direction       | Message                                                                                                                            |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| script → helper | setup (size, DRM format and modifier, plane layout, fps, quantizer, codec, render node, output path) with one dmabuf fd per buffer |
+| script → helper | setup (size, DRM format and modifier, plane layout, fps, quantizer, codec, render node, output path, audio source) with one dmabuf fd per buffer |
 | helper → script | `OK` or `ERR <why>`                                                                                                                |
 | script → helper | frame: buffer index and time in microseconds                                                                                       |
 | helper → script | `OK` once the first frame went through the GPU, or `ERR <why>`                                                                     |
@@ -164,6 +164,6 @@ If the script dies, the helper treats the closed socket as a stop and finishes t
 ## Limits
 
 - 8 bits, SDR: the desktop picture has no HDR (monitors may differ in HDR mode).
-- No audio.
+- Audio only on the GPU path (`--audio SOURCE`, one source; no mixing of two).
 - Monitors with a lower scale are drawn at the highest scale of any monitor, so their picture is
   sharp rather than stretched, and gaps between monitors are transparent black.

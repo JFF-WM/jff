@@ -21,11 +21,19 @@
  * the GPU (or "ERR <why>\n"), so the recorder can fall back to the CPU path
  * before it has recorded much recorder -> helper: stop message (time of the
  * end), the last frame is held until then helper -> recorder: "DONE\n"
+ *
+ * Audio (optional): when the setup message names a PulseAudio / PipeWire source
+ * (a device name, "default", or "<sink>.monitor" for the sound of the desktop),
+ * a second thread reads it with ffmpeg's pulse input, encodes it to AAC and
+ * writes it to the same file. The first sample is placed on the same clock as
+ * the frames (the time of the setup reply is the time zero of both).
  */
 
 #define _GNU_SOURCE
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,17 +43,24 @@
 #include <unistd.h>
 
 #include <libavcodec/avcodec.h>
+#include <libavdevice/avdevice.h>
 #include <libavfilter/avfilter.h>
 #include <libavfilter/buffersink.h>
 #include <libavfilter/buffersrc.h>
 #include <libavformat/avformat.h>
+#include <libavutil/audio_fifo.h>
 #include <libavutil/avutil.h>
 #include <libavutil/buffer.h>
+#include <libavutil/channel_layout.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_drm.h>
+#include <libavutil/mathematics.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixfmt.h>
 #include <libavutil/rational.h>
+#include <libavutil/samplefmt.h>
+#include <libavutil/time.h>
+#include <libswresample/swresample.h>
 
 #define MAX_BUFS 8
 #define MAGIC 0x4a464631u
@@ -59,7 +74,7 @@ struct __attribute__((packed)) setup_msg {
   uint32_t kind, magic, width, height, fourcc, nbufs, nplanes, fps, qp;
   uint64_t modifier;
   uint32_t offsets[4], pitches[4];
-  char codec[32], device[128], out[1024];
+  char codec[32], device[128], out[1024], audio[256];
 };
 
 struct __attribute__((packed)) frame_msg {
@@ -79,6 +94,19 @@ struct ctx {
   AVCodecContext *enc;
   AVFormatContext *oc;
   AVStream *st;
+
+  /* Audio, only when s.audio is not empty. */
+  AVFormatContext *aic; /* the pulse input */
+  AVCodecContext *aenc; /* AAC */
+  AVStream *ast;
+  SwrContext *swr;    /* s16 -> fltp */
+  AVAudioFifo *afifo; /* whole encoder frames out of the resampler's chunks */
+  pthread_t athread;
+  int athread_started;
+  atomic_int astop;
+  int64_t t0_wall_us;    /* wall clock (av_gettime) at time zero of the file */
+  int64_t apts;          /* pts of the next audio sample, in 1/sample_rate */
+  pthread_mutex_t wlock; /* the muxer is used by two threads */
 };
 
 static char errbuf[512];
@@ -236,6 +264,196 @@ static int build_graph(struct ctx *c) {
   return 0;
 }
 
+/* ---- audio ----------------------------------------------------------------
+ */
+
+/* Open the source and the AAC encoder and add the audio stream. Called before
+ * the file header is written. */
+static int open_audio(struct ctx *c) {
+  int r;
+  avdevice_register_all();
+  const AVInputFormat *ifmt = av_find_input_format("pulse");
+  if (!ifmt)
+    return fail("this ffmpeg has no pulse input (built without libpulse?)", 0);
+
+  AVDictionary *opts = NULL;
+  av_dict_set(&opts, "sample_rate", "48000", 0);
+  av_dict_set(&opts, "channels", "2", 0);
+  av_dict_set(&opts, "fragment_size", "4096", 0); /* ~20 ms: a stop is quick */
+  r = avformat_open_input(&c->aic, c->s.audio, ifmt, &opts);
+  av_dict_free(&opts);
+  if (r < 0)
+    return fail("opening the audio source", r);
+  if (c->aic->nb_streams < 1 ||
+      c->aic->streams[0]->codecpar->codec_id != AV_CODEC_ID_PCM_S16LE)
+    return fail("the audio source does not give 16 bit PCM", 0);
+  int rate = c->aic->streams[0]->codecpar->sample_rate;
+  int nch = c->aic->streams[0]->codecpar->ch_layout.nb_channels;
+  if (rate <= 0 || nch <= 0)
+    return fail("the audio source has no format", 0);
+
+  const AVCodec *ac = avcodec_find_encoder_by_name("aac");
+  if (!ac)
+    return fail("this ffmpeg has no aac encoder", 0);
+  c->aenc = avcodec_alloc_context3(ac);
+  if (!c->aenc)
+    return fail("audio encoder", AVERROR(ENOMEM));
+  c->aenc->sample_rate = rate;
+  av_channel_layout_default(&c->aenc->ch_layout, nch);
+  c->aenc->sample_fmt = AV_SAMPLE_FMT_FLTP;
+  c->aenc->bit_rate = 80000 * nch;
+  c->aenc->time_base = (AVRational){1, rate};
+  if (c->oc->oformat->flags & AVFMT_GLOBALHEADER)
+    c->aenc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+  if ((r = avcodec_open2(c->aenc, ac, NULL)) < 0)
+    return fail("opening the audio encoder", r);
+
+  c->ast = avformat_new_stream(c->oc, NULL);
+  if (!c->ast)
+    return fail("audio stream", AVERROR(ENOMEM));
+  if ((r = avcodec_parameters_from_context(c->ast->codecpar, c->aenc)) < 0)
+    return fail("audio stream parameters", r);
+  c->ast->time_base = c->aenc->time_base;
+
+  AVChannelLayout in = {0};
+  av_channel_layout_default(&in, nch);
+  r = swr_alloc_set_opts2(&c->swr, &c->aenc->ch_layout, AV_SAMPLE_FMT_FLTP,
+                          rate, &in, AV_SAMPLE_FMT_S16, rate, 0, NULL);
+  av_channel_layout_uninit(&in);
+  if (r < 0 || (r = swr_init(c->swr)) < 0)
+    return fail("audio resampler", r);
+  c->afifo = av_audio_fifo_alloc(AV_SAMPLE_FMT_FLTP, nch, c->aenc->frame_size);
+  if (!c->afifo)
+    return fail("audio buffer", AVERROR(ENOMEM));
+  return 0;
+}
+
+/* Encode one audio frame (NULL flushes) and write the packets. Audio thread. */
+static int audio_encode(struct ctx *c, AVFrame *f) {
+  int r = avcodec_send_frame(c->aenc, f);
+  if (r < 0)
+    return -1;
+  AVPacket *pkt = av_packet_alloc();
+  if (!pkt)
+    return -1;
+  while ((r = avcodec_receive_packet(c->aenc, pkt)) >= 0) {
+    pkt->stream_index = c->ast->index;
+    av_packet_rescale_ts(pkt, c->aenc->time_base, c->ast->time_base);
+    pthread_mutex_lock(&c->wlock);
+    r = av_interleaved_write_frame(c->oc, pkt);
+    pthread_mutex_unlock(&c->wlock);
+    if (r < 0) {
+      av_packet_free(&pkt);
+      return -1;
+    }
+  }
+  av_packet_free(&pkt);
+  return (r == AVERROR(EAGAIN) || r == AVERROR_EOF) ? 0 : -1;
+}
+
+/* Encode every whole frame the fifo holds, with `all`, the last short one too.
+ */
+static int audio_encode_fifo(struct ctx *c, int all) {
+  int size = c->aenc->frame_size;
+  while (av_audio_fifo_size(c->afifo) >= size ||
+         (all && av_audio_fifo_size(c->afifo) > 0)) {
+    int n = FFMIN(av_audio_fifo_size(c->afifo), size);
+    AVFrame *f = av_frame_alloc();
+    if (!f)
+      return -1;
+    f->nb_samples = n;
+    f->format = AV_SAMPLE_FMT_FLTP;
+    f->sample_rate = c->aenc->sample_rate;
+    if (av_channel_layout_copy(&f->ch_layout, &c->aenc->ch_layout) < 0 ||
+        av_frame_get_buffer(f, 0) < 0 ||
+        av_audio_fifo_read(c->afifo, (void **)f->data, n) < n) {
+      av_frame_free(&f);
+      return -1;
+    }
+    f->pts = c->apts;
+    c->apts += n;
+    int r = audio_encode(c, f);
+    av_frame_free(&f);
+    if (r < 0)
+      return -1;
+  }
+  return 0;
+}
+
+/* `n` interleaved s16 samples (per channel) into the fifo, NULL, 0 drains the
+ * resampler. */
+static int audio_push(struct ctx *c, const uint8_t *data, int n) {
+  int nch = c->aenc->ch_layout.nb_channels;
+  int max = swr_get_out_samples(c->swr, n);
+  if (max <= 0)
+    return 0;
+  uint8_t **out = NULL;
+  if (av_samples_alloc_array_and_samples(&out, NULL, nch, max,
+                                         AV_SAMPLE_FMT_FLTP, 0) < 0)
+    return -1;
+  const uint8_t *in[1] = {data};
+  int got = swr_convert(c->swr, out, max, data ? in : NULL, n);
+  int r = got > 0 ? av_audio_fifo_write(c->afifo, (void **)out, got) : got;
+  av_freep(&out[0]);
+  av_freep(&out);
+  return r < 0 ? -1 : audio_encode_fifo(c, 0);
+}
+
+/* Reads the source until astop is set (or the source goes away), then flushes.
+ * A source that fails halfway leaves a video that goes on without sound. */
+static void *audio_thread(void *arg) {
+  struct ctx *c = arg;
+  int nch = c->aenc->ch_layout.nb_channels;
+  int rate = c->aenc->sample_rate;
+  AVPacket *pkt = av_packet_alloc();
+  int first = 1;
+  while (pkt && !atomic_load(&c->astop)) {
+    int r = av_read_frame(c->aic, pkt);
+    if (r == AVERROR(EAGAIN))
+      continue;
+    if (r < 0) {
+      fprintf(stderr, "jff-desktop-encode: the audio source stopped (%d)\n", r);
+      break;
+    }
+    int n = pkt->size / (2 * nch);
+    const uint8_t *data = pkt->data;
+    if (first) {
+      first = 0;
+      /* The pulse input stamps a packet with the wall clock time of its first
+       * sample. What was captured before time zero is dropped; a source that
+       * starts late starts the audio late. */
+      int64_t at = (pkt->pts != AV_NOPTS_VALUE ? pkt->pts : av_gettime()) -
+                   c->t0_wall_us;
+      if (at < 0) {
+        int64_t skip = av_rescale(-at, rate, 1000000);
+        if (skip > n)
+          skip = n;
+        data += skip * 2 * nch;
+        n -= (int)skip;
+      } else {
+        c->apts = av_rescale(at, rate, 1000000);
+      }
+    }
+    int failed = n > 0 && audio_push(c, data, n) < 0;
+    av_packet_unref(pkt);
+    if (failed)
+      break;
+  }
+  av_packet_free(&pkt);
+  if (audio_push(c, NULL, 0) < 0 || audio_encode_fifo(c, 1) < 0)
+    fprintf(stderr, "jff-desktop-encode: could not finish the audio\n");
+  (void)audio_encode(c, NULL);
+  return NULL;
+}
+
+static void stop_audio(struct ctx *c) {
+  if (!c->athread_started)
+    return;
+  atomic_store(&c->astop, 1);
+  pthread_join(c->athread, NULL);
+  c->athread_started = 0;
+}
+
 static int build_encoder(struct ctx *c) {
   int r;
   const AVCodec *codec = avcodec_find_encoder_by_name(c->s.codec);
@@ -275,6 +493,8 @@ static int build_encoder(struct ctx *c) {
     return fail("stream parameters", r);
   c->st->time_base = c->enc->time_base;
   c->st->avg_frame_rate = c->enc->framerate;
+  if (c->s.audio[0] && (r = open_audio(c)) < 0)
+    return r;
   if (!(c->oc->oformat->flags & AVFMT_NOFILE) &&
       (r = avio_open(&c->oc->pb, c->s.out, AVIO_FLAG_WRITE)) < 0)
     return fail("opening the output file", r);
@@ -320,7 +540,9 @@ static int encode(struct ctx *c, AVFrame *f) {
   while ((r = avcodec_receive_packet(c->enc, pkt)) >= 0) {
     pkt->stream_index = c->st->index;
     av_packet_rescale_ts(pkt, c->enc->time_base, c->st->time_base);
+    pthread_mutex_lock(&c->wlock);
     r = av_interleaved_write_frame(c->oc, pkt);
+    pthread_mutex_unlock(&c->wlock);
     if (r < 0) {
       av_packet_free(&pkt);
       return fail("writing a packet", r);
@@ -359,6 +581,9 @@ static int drain(struct ctx *c) {
 
 static int finish(struct ctx *c, int64_t end_us) {
   int r;
+  /* The sound ends here, its last packets are in the file before the video's.
+   */
+  stop_audio(c);
   /* The last picture is held until the time of the stop, so a still screen at
    * the end is not cut off. */
   if ((r = av_buffersrc_close(c->src, end_us, 0)) < 0)
@@ -376,6 +601,8 @@ int main(int argc, char **argv) {
   struct ctx c;
   int nfds = 0;
   memset(&c, 0, sizeof c);
+  atomic_init(&c.astop, 0);
+  pthread_mutex_init(&c.wlock, NULL);
   if (argc < 2)
     return 2;
   c.sock = atoi(argv[1]);
@@ -390,10 +617,19 @@ int main(int argc, char **argv) {
   c.s.codec[sizeof c.s.codec - 1] = 0;
   c.s.device[sizeof c.s.device - 1] = 0;
   c.s.out[sizeof c.s.out - 1] = 0;
+  c.s.audio[sizeof c.s.audio - 1] = 0;
 
   if (setup(&c) < 0) {
     reply(c.sock, "ERR %s\n", errbuf);
     return 1;
+  }
+  if (c.aic) {
+    c.t0_wall_us = av_gettime();
+    if (pthread_create(&c.athread, NULL, audio_thread, &c) != 0) {
+      reply(c.sock, "ERR could not start the audio thread\n");
+      return 1;
+    }
+    c.athread_started = 1;
   }
   reply(c.sock, "OK\n");
 
