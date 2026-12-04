@@ -143,7 +143,7 @@ keyboard {
 
 // The shell. Other things to start:
 autostart "@BINDIR@/jfshell"
-autostart "@BINDIR@/jfbg" "--daemon" "-i" "~/.config/jff/fav.png"
+sh-autostart "jfbg --daemon -i ~/.config/jff/fav.png"
 
 binds {
     Alt+Return         { terminal; }
