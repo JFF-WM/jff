@@ -16,6 +16,9 @@
 #   a starter config         ~/.config/jff/config.kdl, written by `jff --init-config`. A config
 #                            you already have is never touched.
 #
+# xwayland-satellite (runs X11 apps under jff) is installed with your package manager when it
+# is missing. Where the distro has no package for it, the script only warns.
+#
 # Run it as your normal user. It builds as you and asks for sudo only for the copy into a
 # directory you cannot write to. (Run as root it installs to /usr, but then cargo has to be on
 # root's PATH, which a rustup install usually is not.)
@@ -148,6 +151,7 @@ pkg_for_distro() {
     gtk4) echo "libgtk-4-dev" ;;
     libadwaita-1) echo "libadwaita-1-dev" ;;
     gtk4-layer-shell-0) echo "libgtk4-layer-shell-dev" ;;
+    xwayland-satellite) echo "" ;;
     *) echo "$dep" ;;
     esac
     ;;
@@ -250,11 +254,15 @@ pkg_for_distro() {
     gtk4) echo "gtk4.0-dev" ;;
     libadwaita-1) echo "libadwaita-dev" ;;
     gtk4-layer-shell-0) echo "gtk4-layer-shell-dev" ;;
+    xwayland-satellite) echo "" ;;
     *) echo "$dep" ;;
     esac
     ;;
   *)
-    echo "$dep"
+    case $dep in
+    xwayland-satellite) echo "" ;;
+    *) echo "$dep" ;;
+    esac
     ;;
   esac
 }
@@ -321,6 +329,10 @@ collect_missing_deps() {
     have "$tool" || add_missing "missing command: $tool" "$tool"
   done
 
+  if ! have xwayland-satellite && [ -n "$(pkg_for_distro xwayland-satellite)" ]; then
+    add_missing "missing command: xwayland-satellite (runs X11 apps under jff)" xwayland-satellite
+  fi
+
   if ! have cargo && [ -f "${HOME:-/nonexistent}/.cargo/env" ]; then
     . "$HOME/.cargo/env"
   fi
@@ -362,6 +374,14 @@ collect_missing_deps() {
       pkg-config --exists "$lib" 2>/dev/null || add_missing "missing library/headers: $lib" "$lib"
     done
   fi
+}
+
+# Distros whose repos have no xwayland-satellite package get a warning instead of a failed
+# install: the package manager would reject the whole batch of missing packages.
+warn_xwayland_satellite() {
+  have xwayland-satellite && return 0
+  [ -z "$(pkg_for_distro xwayland-satellite)" ] || return 0
+  warn "xwayland-satellite is not packaged for $DISTRO_ID: install it yourself (https://github.com/Supreeeme/xwayland-satellite) or X11 apps will not run under jff"
 }
 
 ensure_rust_toolchain() {
@@ -615,6 +635,7 @@ main() {
   fi
 
   ensure_dependencies
+  warn_xwayland_satellite
   ensure_rust_toolchain
   ensure_sudo "$PREFIX" || die "sudo did not work"
 
