@@ -515,6 +515,39 @@ fn click_parses_left_right_and_middle_only() {
 }
 
 #[test]
+fn type_key_takes_one_key() {
+    assert_eq!(
+        parse_request("type-key a"),
+        Ok(Request::TypeKey("a".to_string()))
+    );
+    assert_eq!(
+        parse_request("type-key ctrl+shift+t"),
+        Ok(Request::TypeKey("ctrl+shift+t".to_string()))
+    );
+    assert!(parse_request("type-key").is_err());
+    assert!(parse_request("type-key a b").is_err());
+}
+
+#[test]
+fn hold_key_takes_a_key_and_milliseconds() {
+    assert_eq!(
+        parse_request("hold-key b 100"),
+        Ok(Request::HoldKey("b".to_string(), 100))
+    );
+    assert_eq!(
+        parse_request("hold-key   b    100"),
+        Ok(Request::HoldKey("b".to_string(), 100))
+    );
+    assert!(parse_request("hold-key").is_err());
+    assert!(parse_request("hold-key b").is_err());
+    assert!(parse_request("hold-key b 0").is_err());
+    assert!(parse_request("hold-key b -5").is_err());
+    assert!(parse_request("hold-key b 100ms").is_err());
+    assert!(parse_request("hold-key b 60001").is_err());
+    assert!(parse_request("hold-key b 100 200").is_err());
+}
+
+#[test]
 fn toggle_overview_takes_no_arguments() {
     assert_eq!(
         parse_request("toggle-overview"),

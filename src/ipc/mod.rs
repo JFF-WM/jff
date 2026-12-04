@@ -41,6 +41,8 @@
 //! move-workspace-to-monitor TARGET  trade the workspace the pointer's monitor shows with the one TARGET shows (needs `workspaces { per-output }`)
 //! move-cursor X Y            put the pointer at X, Y (pixels in the shared space, like events)
 //! click left|right|middle    press and release that button where the pointer is
+//! type-key KEY               press and release a key (`a`, `A`, `Return`, `F5`, `ctrl+c`, `ctrl+shift+t`)
+//! hold-key KEY MS            press a key, hold it for MS milliseconds (1 to 60000), then release it
 //! toggle-overview            open the window overview, or close it when it is open
 //! stats                      what happened to the focused window on its way to the screen, as
 //!                            JSON (client, shown and display frame rates, what the frames cost
@@ -673,6 +675,10 @@ pub enum Request {
     Brightness(Option<crate::feature::brightness::Change>, Option<String>),
     /// `click left|right|middle`: a press and release at the pointer.
     Click(ClickButton),
+    /// `type-key KEY`: a press and release of a key, as typed (`a`, `Return`, `ctrl+c`).
+    TypeKey(String),
+    /// `hold-key KEY MS`: press a key, and release it after MS milliseconds.
+    HoldKey(String, u64),
     /// `watch [GROUP...]`: keep the connection and stream events. No groups means all of them.
     /// Only the accept loop can carry this out (see `serve`).
     Watch(Vec<Group>),
@@ -681,7 +687,7 @@ pub enum Request {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, click, toggle-overview, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, click, type-key, hold-key, toggle-overview, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -959,6 +965,27 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("click", ["right"]) => return Ok(Request::Click(ClickButton::Right)),
         ("click", ["middle"]) => return Ok(Request::Click(ClickButton::Middle)),
         ("click", _) => return Err("click needs left, right or middle".to_string()),
+        ("type-key", [key]) => return Ok(Request::TypeKey((*key).to_string())),
+        ("type-key", _) => {
+            return Err("type-key needs one key, like a, Return or ctrl+c".to_string());
+        }
+        ("hold-key", [key, time]) => {
+            let ms = time
+                .parse::<u64>()
+                .ok()
+                .filter(|ms| (1..=crate::input::inject::MAX_HOLD_MS).contains(ms))
+                .ok_or_else(|| {
+                    format!(
+                        "{time:?} is not a time in milliseconds, use 1 to {}",
+                        crate::input::inject::MAX_HOLD_MS
+                    )
+                })?;
+            return Ok(Request::HoldKey((*key).to_string(), ms));
+        }
+        ("hold-key", _) => {
+            return Err("hold-key needs a key and a time in milliseconds, like hold-key b 100"
+                .to_string());
+        }
         ("workspace", ["next"]) => return Ok(Request::Workspace(Goto::Next)),
         ("workspace", ["prev"]) => return Ok(Request::Workspace(Goto::Prev)),
         ("tag", []) => return Ok(Request::Tag(None, TagOp::Show)),
@@ -1630,6 +1657,17 @@ impl JffState {
                     "{{\"ok\":true,\"button\":\"{name}\",\"x\":{},\"y\":{}}}\n",
                     at.x.round() as i32,
                     at.y.round() as i32
+                ))
+            }
+            Request::TypeKey(key) => {
+                self.inject_key(&key, None)?;
+                Ok(format!("{{\"ok\":true,\"key\":{}}}\n", json_str(&key)))
+            }
+            Request::HoldKey(key, ms) => {
+                self.inject_key(&key, Some(ms))?;
+                Ok(format!(
+                    "{{\"ok\":true,\"key\":{},\"ms\":{ms}}}\n",
+                    json_str(&key)
                 ))
             }
             // The connection has to stay open, which a reply can't express. `serve` handles
@@ -2847,6 +2885,8 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("spawn-sh COMMAND LINE", "run a command line in the shell"),
             ("move-cursor X Y", "move the pointer"),
             ("click left|right|middle", "click a button"),
+            ("type-key KEY", "press and release a key, like a or ctrl+c"),
+            ("hold-key KEY MS", "hold a key for MS milliseconds"),
             ("toggle-overview", "open or close the overview"),
             (
                 "hdr on|off|toggle [MONITOR]",

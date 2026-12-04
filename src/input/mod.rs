@@ -2,6 +2,7 @@
 
 mod devices;
 pub mod grabs;
+pub mod inject;
 pub mod key_glue;
 pub mod repeat;
 pub mod serials;
