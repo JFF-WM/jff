@@ -1,6 +1,6 @@
 // jff starter configuration, written by `jff --init-config` (the installer runs it).
 //
-// A short, ready-to-use setup. `config.example` in the jff repository documents every option;
+// A short, ready-to-use setup. `config.example` in the jff repository documents every option,
 // anything you leave out here uses the built-in default. jff reloads this file when you save it
 // (or on Alt+Shift+R). Check it with `jff check-config`.
 //
@@ -79,6 +79,7 @@ border {
 blur {
     only-window "kitty"
     only-window "Alacritty"
+    only-window "org.jfshell"
     // jfshell's panels
     only-layer "JFShell-Bottom"
     only-layer "JFShell-Top"
@@ -140,8 +141,9 @@ keyboard {
 //     }
 // }
 
-// The shell. Other things to start: autostart "awww-daemon"
+// The shell. Other things to start:
 autostart "@BINDIR@/jfshell"
+autostart "@BINDIR@/jfbg" "--daemon" "-i" "~/.config/jff/fav.png"
 
 binds {
     Alt+Return         { terminal; }
