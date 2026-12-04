@@ -419,7 +419,7 @@ fn init_config(args: &[String]) -> i32 {
         eprintln!("no config path: JFF_CONFIG, XDG_CONFIG_HOME and HOME are all unset");
         return 2;
     };
-    if path.exists() && !force {
+    if !force && std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 0) {
         println!(
             "{}: already there, left alone (`jff --init-config --force` replaces it)",
             path.display()
@@ -461,6 +461,7 @@ fn init_config(args: &[String]) -> i32 {
             0
         }
         Err(err) => {
+            let _ = std::fs::remove_file(&path);
             eprintln!("{}: error: {err}", path.display());
             1
         }
