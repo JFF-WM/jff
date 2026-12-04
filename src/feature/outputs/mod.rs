@@ -782,10 +782,12 @@ impl std::hash::Hasher for FastHasher {
 }
 
 /// Whether a commit may ask for frames on the monitors that show its window only, instead of on
-/// all of them. Off unless `JFF_NARROW_REDRAW` is set: see `JffState::queue_redraw_for_commit`.
+/// all of them. On unless `JFF_NARROW_REDRAW=0` is set: see `JffState::queue_redraw_for_commit`.
+/// A video on one monitor would otherwise redraw every other monitor for each of its frames,
+/// and those frames come out empty.
 fn narrow_redraws() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("JFF_NARROW_REDRAW").is_some())
+    *ON.get_or_init(|| !matches!(std::env::var("JFF_NARROW_REDRAW").as_deref(), Ok("0")))
 }
 
 /// What the requests of one batch of client requests (one pass of the display source in
