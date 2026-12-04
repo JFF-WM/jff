@@ -20,6 +20,7 @@ impl JffState {
         crtc: crtc::Handle,
         fullscreen: &[crate::primitives::layout::Rect],
     ) {
+        crate::zone!("render_crtc");
         let Backend::Tty(tty) = &mut self.backend else {
             return;
         };
@@ -482,6 +483,7 @@ impl JffState {
 
     /// Draw one frame to a monitor on a secondary GPU: the primary draws it, the secondary shows it.
     pub(super) fn render_secondary_crtc(&mut self, dev: DeviceId, crtc: crtc::Handle) {
+        crate::zone!("render_secondary_crtc");
         // Where the cost of this frame is counted from (stats for nerds).
         let cost_from = std::time::Instant::now();
         let Backend::Tty(tty) = &mut self.backend else {

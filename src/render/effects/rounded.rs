@@ -440,6 +440,7 @@ impl<E: RenderElement<GlesRenderer>> RenderElement<GlesRenderer> for RoundedElem
         opaque_regions: &[Rectangle<i32, Physical>],
         cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
+        crate::zone!("rounded");
         // The surface draws itself with the frame's default texture shader - swap ours in for
         // that one call.
         self.rounding.apply(frame);

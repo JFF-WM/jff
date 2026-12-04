@@ -588,6 +588,7 @@ impl RenderElement<GlesRenderer> for BorderElement {
         opaque_regions: &[Rectangle<i32, Physical>],
         cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
+        crate::zone!("border");
         RenderElement::<GlesRenderer>::draw(
             &self.inner,
             frame,

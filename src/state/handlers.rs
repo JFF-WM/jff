@@ -81,6 +81,7 @@ impl CompositorHandler for JffState {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        crate::zone!("surface_commit");
         // Imports the attached buffer so the renderer can draw it. Also reached when a barrier
         // or a blocker clears and a held commit applies, outside any client request.
         on_commit_buffer_handler::<Self>(surface);

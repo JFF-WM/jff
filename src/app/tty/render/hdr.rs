@@ -31,6 +31,7 @@ pub(super) fn submit_hdr(
     output_scale: f64,
     locked: bool,
 ) -> HdrOutcome {
+    crate::zone!("submit_hdr");
     let mut out = HdrOutcome::default();
     if let Some(hdr) = lit.hdr.as_mut() {
         let space = hdr.space;

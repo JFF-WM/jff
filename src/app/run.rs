@@ -154,6 +154,7 @@ pub fn run() -> anyhow::Result<()> {
     }
 
     crate::logging::init();
+    crate::profiling::init();
     tracing::info!("{}", version_line());
     // Apps an earlier jff froze and did not get to thaw (it crashed): before anything starts.
     crate::feature::freeze::thaw_stale();
@@ -358,6 +359,7 @@ pub fn run() -> anyhow::Result<()> {
     state.start_rendering();
 
     event_loop.run(None, &mut state, |state| {
+        crate::zone!("event loop tick");
         // Settle the state first (popups, focus, resize...), then publish it to clients.
         state.popups.cleanup();
         state.update_keyboard_focus();

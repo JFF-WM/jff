@@ -420,6 +420,7 @@ impl JffState {
     /// Answer the copies clients wait for. Runs after every event-loop iteration, does nothing
     /// while no copy is waiting.
     pub fn service_wlr_screencopy(&mut self) {
+        crate::zone!("service_wlr_screencopy");
         if self.wlr_screencopy.pending.is_empty() {
             return;
         }

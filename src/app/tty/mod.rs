@@ -1141,6 +1141,7 @@ impl JffState {
     /// Draw a frame on every monitor that asked for one. The event loop calls it after each
     /// pass, once everything the pass did (commits, input, vblanks) has been applied.
     pub fn redraw_queued_outputs(&mut self) {
+        crate::zone!("redraw_queued_outputs");
         let queued: Vec<(OutputKey, bool)> = match &self.backend {
             Backend::Tty(tty) => tty
                 .outputs

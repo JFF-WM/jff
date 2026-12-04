@@ -267,6 +267,7 @@ impl JffState {
 
     /// Work out who should have the keyboard and make it so. Cheap when nothing changed.
     pub fn update_keyboard_focus(&mut self) {
+        crate::zone!("update_keyboard_focus");
         self.refresh_popup_grab();
         if self.popup_grab.is_none() {
             // a menu raised in the overview took its pointer grab, and has let go of it

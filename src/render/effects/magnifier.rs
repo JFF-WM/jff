@@ -77,6 +77,7 @@ impl MagnifierFrame {
         clear: [f32; 4],
         view: Rectangle<f64, Logical>,
     ) -> Result<(MagnifiedElement, RenderElementStates), DamageError<GlesError>> {
+        crate::zone!("magnifier_render");
         let (damage, states) = {
             let mut target = renderer
                 .bind(&mut self.texture)
@@ -172,6 +173,7 @@ impl RenderElement<GlesRenderer> for MagnifiedElement {
         opaque_regions: &[Rectangle<i32, Physical>],
         _cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
+        crate::zone!("magnifier_draw");
         frame.render_texture_from_to(
             &self.texture,
             src,

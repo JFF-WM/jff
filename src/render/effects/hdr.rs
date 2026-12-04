@@ -303,6 +303,7 @@ impl HdrFrame {
         clear: [f32; 4],
         lights: &[(Id, ContentLight)],
     ) -> Result<(HdrFrameElement, RenderElementStates), DamageError<GlesError>> {
+        crate::zone!("hdr_render");
         let _drawing = super::gamut::begin_hdr_draw();
         let (damage, states) = {
             let mut target = renderer
@@ -432,6 +433,7 @@ impl RenderElement<GlesRenderer> for HdrFrameElement {
         opaque_regions: &[Rectangle<i32, Physical>],
         _cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
+        crate::zone!("hdr_draw");
         let pass = &self.pass;
         let uniforms = vec![
             Uniform::new("sdr_white", pass.sdr_white),

@@ -215,6 +215,7 @@ impl Blur {
         source: &GlesTexture,
         options: BlurOptions,
     ) -> anyhow::Result<GlesTexture> {
+        crate::zone!("blur");
         ensure!(
             renderer.context_id() == self.context_id,
             "blur used with a different renderer than the one that made it"

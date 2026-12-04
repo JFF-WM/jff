@@ -6,6 +6,7 @@ impl JffState {
     /// What to draw for the overview this frame, if there is one. Call before borrowing the
     /// backend - the layout is recomputed every frame, there are few windows.
     pub fn overview_plan(&mut self) -> Option<OverviewPlan> {
+        crate::zone!("overview_plan");
         self.overview_tick();
         self.switcher_retarget(false);
         // The wall only exists while a thumbnail is dragged.

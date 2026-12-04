@@ -9,6 +9,11 @@ license = "GPL-3.0-or-later"
 name = "jff"
 path = "src/main.rs"
 
+# Off by default: a normal build neither compiles Tracy nor pays for it. Turn it on with
+# `cargo build --release --features profile` (`src/profiling.rs`).
+[features]
+profile = ["dep:tracy-client"]
+
 [dependencies]
 anyhow = "1"
 xcursor = "0.3"
@@ -41,6 +46,16 @@ signal-hook = "0.3"
 libc = "0.2"
 # Safe `pipe2`, `poll`, `pidfd_open` and `fstat` (`sys.rs`). Smithay already depends on it.
 rustix = { version = "1", features = ["event", "fs", "pipe", "process"] }
+
+# Tracy profiler client, only with `--features profile`. `ondemand`: nothing is recorded or
+# buffered until the Tracy GUI connects. `only-localhost`: the listener is not reachable from
+# the network (use `ssh -L 8086:localhost:8086` to profile a remote machine). The Tracy GUI
+# must be the version this crate version documents.
+tracy-client = { version = "0.19.1", optional = true, default-features = false, features = [
+  "enable",
+  "ondemand",
+  "only-localhost",
+] }
 
 [dependencies.smithay]
 git = "https://github.com/killown/smithay"

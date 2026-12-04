@@ -17,6 +17,7 @@ pub(super) fn submit_zoomed(
     cursor_len: usize,
     locked: bool,
 ) -> Option<RenderElementStates> {
+    crate::zone!("submit_zoomed");
     let on_top = if cursor_on_top { cursor_len } else { 0 };
     let scene = elements.split_off(on_top);
     let clear = if locked {

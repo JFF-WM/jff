@@ -38,6 +38,7 @@ pub(super) fn submit_plain(
     hdr_scanout_try: Option<Tried>,
     show: Show,
 ) -> Submitted {
+    crate::zone!("submit_plain");
     let Show {
         flags: frame_flags,
         presentation,

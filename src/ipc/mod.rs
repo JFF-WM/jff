@@ -2427,6 +2427,7 @@ impl JffState {
     /// is over and the last change still goes out on an idle screen (same pattern as
     /// `app_restore_flush_soon`).
     pub fn publish_paced(&mut self) {
+        crate::zone!("publish_paced");
         if self.publish_due() {
             self.publish_events();
             self.publish_ext_foreign_toplevels();

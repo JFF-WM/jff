@@ -900,6 +900,7 @@ impl JffState {
     /// Answer the frames clients wait for. Runs when a frame is asked for and after every
     /// event-loop iteration, does nothing while there are no sessions.
     pub fn service_image_copy(&mut self) {
+        crate::zone!("service_image_copy");
         if !self.image_copy.sessions.is_empty() {
             let mut sessions = std::mem::take(&mut self.image_copy.sessions);
             sessions.retain_mut(|entry| self.service_session(entry));

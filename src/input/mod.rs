@@ -441,6 +441,7 @@ impl JffState {
         key_state: KeyState,
         time: InputTime,
     ) {
+        crate::zone!("keyboard_key");
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
@@ -891,6 +892,7 @@ impl JffState {
     /// The pointer is at `pos` in the shared desktop space (winit, `zwlr_virtual_pointer_v1`
     /// absolute motion). Kept on a monitor.
     pub(crate) fn pointer_motion_to(&mut self, pos: Point<f64, Logical>, time: InputTime) {
+        crate::zone!("pointer_motion");
         self.cursor_pointer_activity();
         let pos: Point<f64, Logical> =
             layout::clamp_to_rects((pos.x, pos.y), &self.pointer_bounds()).into();
@@ -1372,6 +1374,7 @@ impl JffState {
     /// read or parsed leaves the config in use as it is. Runs on the `reload-config` action
     /// and when the file is saved (see `app::run`).
     pub fn reload_config(&mut self) {
+        crate::zone!("reload_config");
         match Config::load() {
             Ok(config) => {
                 let old_keyboard = self.config.keyboard().clone();

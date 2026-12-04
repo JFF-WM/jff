@@ -45,6 +45,8 @@ impl JffState {
         crtc: crtc::Handle,
         meta: Option<DrmEventMetadata>,
     ) {
+        crate::profiling::frame_mark();
+        crate::zone!("on_vblank");
         // The frame that just reached the screen says which monitor each surface is on: a window
         // that moved to a monitor with other colors learns its new preferred description.
         crate::protocol::color_management::refresh_feedbacks(self);

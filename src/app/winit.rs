@@ -236,6 +236,8 @@ impl JffState {
     }
 
     fn render_winit(&mut self) {
+        crate::profiling::frame_mark();
+        crate::zone!("render_winit");
         // No vblank times from the host, so assume the next refresh is one interval away.
         if let Some(output) = self.outputs.first().cloned() {
             let refresh = crate::protocol::presentation::refresh_interval(&output)

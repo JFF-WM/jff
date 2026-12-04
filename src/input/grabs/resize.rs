@@ -310,6 +310,7 @@ impl JffState {
     /// handled: send the wanted size if the client is caught up, and keep the window's fixed
     /// corner in place using the size the client really has.
     pub fn update_resize(&mut self) {
+        crate::zone!("update_resize");
         let Some(resize) = self.resize.as_ref() else {
             return;
         };

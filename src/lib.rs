@@ -9,6 +9,7 @@ pub mod input;
 pub mod ipc;
 pub mod logging;
 pub mod primitives;
+pub mod profiling;
 pub mod protocol;
 pub mod render;
 pub mod state;

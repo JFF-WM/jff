@@ -511,6 +511,7 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
         _opaque_regions: &[Rectangle<i32, Physical>],
         cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
+        crate::zone!("framebuffer_effect");
         // The snapshot element only copies, it paints nothing.
         if self.captures.is_some() {
             return Ok(());
