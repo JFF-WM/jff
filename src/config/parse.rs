@@ -623,6 +623,7 @@ pub(super) fn parse_window_rule(node: &KdlNode) -> anyhow::Result<WindowRule> {
     for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
         match child.name().value() {
             "match" => parse_window_match(child, &mut rule.matches)?,
+            "any" => parse_window_any(child, &mut rule.matches)?,
             "open-on-output" => {
                 let name = string_arg(child)?;
                 if name.is_empty() {
@@ -741,15 +742,13 @@ pub(super) fn parse_container_rule(node: &KdlNode) -> anyhow::Result<ContainerRu
     let mut rule = ContainerRule::default();
     for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
         match child.name().value() {
-            "match" => {
-                parse_window_match(child, &mut rule.matches)?;
-                if let Some(other) = rule.matches.iter().find(|condition| {
-                    matches!(condition, WindowMatch::Dialog(_) | WindowMatch::Restored(_))
-                }) {
-                    let key = match other {
-                        WindowMatch::Dialog(_) => "dialog",
-                        _ => "restored",
-                    };
+            "match" | "any" => {
+                if child.name().value() == "any" {
+                    parse_window_any(child, &mut rule.matches)?;
+                } else {
+                    parse_window_match(child, &mut rule.matches)?;
+                }
+                if let Some(key) = rule.matches.iter().find_map(WindowMatch::open_state_key) {
                     bail!("container-rule cannot match {key}: use app-id, title or tag");
                 }
             }
@@ -842,6 +841,11 @@ pub(super) fn parse_window_match(node: &KdlNode, out: &mut Vec<WindowMatch>) -> 
             continue;
         };
         any = true;
+        // `not-app-id`, `not-title`, `not-tag`: the same condition, negated.
+        let (negated, key) = match key.strip_prefix("not-") {
+            Some(rest) => (true, rest),
+            None => (false, key),
+        };
         let value = entry.value();
         let text = || {
             value
@@ -859,18 +863,51 @@ pub(super) fn parse_window_match(node: &KdlNode, out: &mut Vec<WindowMatch>) -> 
                 })
                 .with_context(|| format!("match {key} takes true or false"))
         };
-        out.push(match key {
+        let condition = match key {
             "app-id" => WindowMatch::AppId(text()?),
             "title" => WindowMatch::Title(text()?),
             "tag" => WindowMatch::Tag(text()?),
             "dialog" => WindowMatch::Dialog(flag()?),
             "restored" => WindowMatch::Restored(flag()?),
-            other => bail!("unknown match {other:?}: use app-id, title, tag, dialog or restored"),
+            other => bail!(
+                "unknown match {other:?}: use app-id, title, tag, dialog or restored \
+                 (app-id, title and tag also as not-app-id, not-title, not-tag)"
+            ),
+        };
+        out.push(if negated {
+            WindowMatch::Not(Box::new(condition))
+        } else {
+            condition
         });
     }
     if !any {
         bail!("match needs a name=value pair, like match tag=\"browser\"");
     }
+    Ok(())
+}
+
+/// An `any { match …, match … }` block: one [`WindowMatch::Any`] whose alternatives are its
+/// `match` lines (each line is ANDed inside, the lines are ORed).
+pub(super) fn parse_window_any(node: &KdlNode, out: &mut Vec<WindowMatch>) -> anyhow::Result<()> {
+    if !node.entries().is_empty() {
+        bail!("any takes a block of match lines, not arguments");
+    }
+    let mut alternatives = Vec::new();
+    for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
+        if child.name().value() != "match" {
+            bail!(
+                "any holds only match lines, found {:?}",
+                child.name().value()
+            );
+        }
+        let mut alternative = Vec::new();
+        parse_window_match(child, &mut alternative)?;
+        alternatives.push(alternative);
+    }
+    if alternatives.is_empty() {
+        bail!("any needs at least one match line, like any {{ match app-id=\"a\"; match app-id=\"b\" }}");
+    }
+    out.push(WindowMatch::Any(alternatives));
     Ok(())
 }
 

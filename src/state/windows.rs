@@ -3,6 +3,47 @@
 
 use super::*;
 
+/// What the `window-rule`s last saw of a window. One per surface, in its data map, so it goes
+/// away with the surface. Only kept when some rule matches `app-id` or `title`.
+#[derive(Default)]
+struct RuleSeen(std::sync::Mutex<Option<SeenFacts>>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SeenFacts {
+    app_id: String,
+    title: String,
+    /// What the window was when it first showed: a rename does not change either.
+    dialog: bool,
+    restored: bool,
+    /// The tag the rules gave the window, `None` when none did. Tells a tag the rules gave
+    /// from one set by hand since (the IPC), which a rename leaves alone.
+    rule_tag: Option<String>,
+    /// The positions of the `window-rule`s that fitted the window.
+    matching: Vec<usize>,
+}
+
+fn seen_get(root: &WlSurface) -> Option<SeenFacts> {
+    smithay::wayland::compositor::with_states(root, |states| {
+        states
+            .data_map
+            .insert_if_missing_threadsafe(RuleSeen::default);
+        let seen = states.data_map.get::<RuleSeen>()?;
+        let guard = seen.0.lock().ok()?;
+        guard.clone()
+    })
+}
+
+fn seen_set(root: &WlSurface, facts: SeenFacts) {
+    smithay::wayland::compositor::with_states(root, |states| {
+        states
+            .data_map
+            .insert_if_missing_threadsafe(RuleSeen::default);
+        if let Some(Ok(mut guard)) = states.data_map.get::<RuleSeen>().map(|s| s.0.lock()) {
+            *guard = Some(facts);
+        }
+    })
+}
+
 impl JffState {
     /// Keep a popup on screen: let the client's positioner flip/slide it into the output.
     /// Clients that give an exact position and no adjustments are left as they asked.
@@ -114,6 +155,8 @@ impl JffState {
         // id, the title, the tag and the dialog hint arrive after the toplevel is created, and
         // are all there by the first commit that has a buffer.
         let mut rule = self.matching_window_rule(root, dialog, restored.is_some());
+        // What the rules saw, for a later rename (see `rules_on_rename`).
+        self.note_rule_facts(root, dialog, restored.is_some());
         self.apply_rule_look(root, dialog, restored.is_some());
         // The zone has a monitor already.
         if let (true, Some(rule)) = (zoned, rule.as_mut()) {
@@ -325,6 +368,147 @@ impl JffState {
                     Rule::NoType => None,
                 }),
             );
+        }
+    }
+
+    /// Remember what the rules saw of the window of `root` when it first showed, so that
+    /// [`Self::rules_on_rename`] can tell whether a rename changes what they say. Does nothing
+    /// (and costs nothing later) unless some rule matches `app-id` or `title`.
+    pub(super) fn note_rule_facts(&self, root: &WlSurface, dialog: bool, restored: bool) {
+        if !self.config.rules_read_names() {
+            return;
+        }
+        let (app_id, title) = crate::feature::osd::toplevel_names(root);
+        let app_tag = crate::protocol::toplevel_tag::app_tag_of(root);
+        let rule_tag = self
+            .config
+            .user_tag_for(&WindowFacts {
+                app_id: &app_id,
+                title: &title,
+                tag: app_tag.as_deref(),
+                dialog,
+                restored,
+            })
+            .map(str::to_owned);
+        let tag = crate::protocol::toplevel_tag::tag_of(root);
+        let matching = self.config.matching_rule_indices(&WindowFacts {
+            app_id: &app_id,
+            title: &title,
+            tag: tag.as_deref(),
+            dialog,
+            restored,
+        });
+        seen_set(
+            root,
+            SeenFacts {
+                app_id,
+                title,
+                dialog,
+                restored,
+                rule_tag,
+                matching,
+            },
+        );
+    }
+
+    /// A window that has shown changed its title or app id: check the `window-rule`s again.
+    ///
+    /// Rules are matched once, when the window first shows, and many apps set their title
+    /// later. When the set of rules that fit the window is different now, what those rules
+    /// say about the window's look and container is applied, the same as at open: the `tag`
+    /// (a tag is never taken back, and one set by hand since stays), `opacity`, `sdr`,
+    /// `sdr-white`, `content-type`, `always-on-top`, `sticky`, and `open-in-container`.
+    /// Nothing is undone, and the window is not moved, resized or maximized. A window that is
+    /// already in a container, restored or in a zone does not join one. A late join does not
+    /// take the keyboard from the window that has it.
+    pub(super) fn rules_on_rename(&mut self, root: &WlSurface) {
+        if !self.config.rules_read_names() {
+            return;
+        }
+        // No record: the window has not shown yet, its first show matches the rules.
+        let Some(seen) = seen_get(root) else {
+            return;
+        };
+        let (app_id, title) = crate::feature::osd::toplevel_names(root);
+        if app_id == seen.app_id && title == seen.title {
+            return;
+        }
+        let app_tag = crate::protocol::toplevel_tag::app_tag_of(root);
+        let given = self
+            .config
+            .user_tag_for(&WindowFacts {
+                app_id: &app_id,
+                title: &title,
+                tag: app_tag.as_deref(),
+                dialog: seen.dialog,
+                restored: seen.restored,
+            })
+            .map(str::to_owned);
+        let mut rule_tag = seen.rule_tag.clone();
+        if let Some(tag) = given {
+            // Only a tag the rules gave is replaced: one set by hand since stays.
+            let ours = crate::protocol::toplevel_tag::user_tag_of(root) == seen.rule_tag;
+            if ours && rule_tag.as_deref() != Some(tag.as_str()) {
+                crate::protocol::toplevel_tag::set_user_tag(root, Some(tag.clone()));
+                rule_tag = Some(tag);
+            }
+        }
+        let tag = crate::protocol::toplevel_tag::tag_of(root);
+        let matching = self.config.matching_rule_indices(&WindowFacts {
+            app_id: &app_id,
+            title: &title,
+            tag: tag.as_deref(),
+            dialog: seen.dialog,
+            restored: seen.restored,
+        });
+        let changed = matching != seen.matching;
+        seen_set(
+            root,
+            SeenFacts {
+                app_id: app_id.clone(),
+                title: title.clone(),
+                dialog: seen.dialog,
+                restored: seen.restored,
+                rule_tag,
+                matching,
+            },
+        );
+        if !changed {
+            return;
+        }
+        tracing::info!(
+            "window rules checked again after a rename: app-id={app_id:?} title={title:?}"
+        );
+        self.apply_rule_look(root, seen.dialog, seen.restored);
+
+        // `open-in-container`, only for a window that is in none and is not restored or in a
+        // zone (the same windows the first show leaves out).
+        if seen.restored || self.zones_is_member(root) {
+            return;
+        }
+        let Some(window) = self
+            .desk
+            .find_by(|w| is_window_for(w, root))
+            .map(|entry| entry.window.clone())
+        else {
+            return;
+        };
+        if self.desk.container_of(|w| *w == window).is_some() {
+            return;
+        }
+        let Some(rule) = self.matching_window_rule(root, seen.dialog, seen.restored) else {
+            return;
+        };
+        let Some(name) = rule.container.clone() else {
+            return;
+        };
+        // Joining hands the window the keyboard: a rename is no reason to take it from the
+        // window the user is working in.
+        let before = self.focused_window.clone();
+        if self.open_in_named_container(&window, &rule, &name) {
+            if let Some(previous) = before.filter(|previous| *previous != window) {
+                self.focus_window(&previous);
+            }
         }
     }
 

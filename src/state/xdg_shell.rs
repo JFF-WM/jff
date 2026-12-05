@@ -43,6 +43,16 @@ impl XdgShellHandler for JffState {
         &mut self.xdg_shell_state
     }
 
+    // A window changed its title or app id: `window-rule`s that match them are checked again
+    // (see `rules_on_rename`). Nothing happens before the window first showed.
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        self.rules_on_rename(surface.wl_surface());
+    }
+
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.rules_on_rename(surface.wl_surface());
+    }
+
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         // Let the client pick its own size, but hint how much room there is (toolkits that
         // understand bounds, like GTK4 and Qt, pick a size that fits).

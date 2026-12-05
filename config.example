@@ -689,6 +689,24 @@ cursor {
 //     content-type "game"
 // }
 
+// Matching: every `match` line (and every key on a line) has to hold, which is AND.
+// `any { }` is OR: one of its `match` lines has to hold (the keys of a line are still ANDed).
+// `not-app-id`, `not-title` and `not-tag` negate one condition (`dialog` and `restored` take #false).
+// window-rule {
+//     match not-title="Settings"
+//     any {
+//         match app-id="firefox"
+//         match app-id="chromium"
+//     }
+//     open-workspace 2
+// }
+
+// Rules are matched when a window first shows. When its title or app id changes later (many
+// apps set their title after the first frame) and the set of rules that fit it changes, its tag,
+// opacity, sdr, content-type, always-on-top, sticky and open-in-container are applied then too.
+// Only when some rule matches app-id or title. A tag is never taken back, nothing is undone, and
+// the window is not moved, resized or maximized.
+
 // A tagged browser window: first monitor, workspace 1, maximized.
 window-rule {
     match app-id="firefox-developer-edition"

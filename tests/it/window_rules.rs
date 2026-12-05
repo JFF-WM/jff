@@ -222,3 +222,93 @@ fn the_first_matching_content_type_wins_and_others_get_none() {
     assert_eq!(of("b"), Some(RuleContentType::Game));
     assert_eq!(of("c"), None);
 }
+
+fn facts<'a>(app_id: &'a str, title: &'a str) -> WindowFacts<'a> {
+    WindowFacts {
+        app_id,
+        title,
+        ..WindowFacts::default()
+    }
+}
+
+#[test]
+fn any_matches_when_one_alternative_holds() {
+    let rule = first_rule(
+        "window-rule { any { match app-id=\"a\"; match app-id=\"b\" title=\"x\" }; open-centered; }",
+    );
+    assert!(rule.matches(&facts("a", "whatever")));
+    assert!(rule.matches(&facts("b", "an x here")));
+    // A line inside `any` is an AND: right app id, wrong title.
+    assert!(!rule.matches(&facts("b", "nope")));
+    assert!(!rule.matches(&facts("c", "x")));
+}
+
+#[test]
+fn any_is_anded_with_the_other_match_lines() {
+    let rule = first_rule(
+        "window-rule { match title=\"doc\"; any { match app-id=\"a\"; match app-id=\"b\" }; open-centered; }",
+    );
+    assert!(rule.matches(&facts("a", "my doc")));
+    assert!(!rule.matches(&facts("a", "other")));
+    assert!(!rule.matches(&facts("c", "my doc")));
+}
+
+#[test]
+fn not_prefix_negates_one_condition() {
+    let rule =
+        first_rule("window-rule { match app-id=\"a\" not-title=\"Settings\"; open-centered; }");
+    assert!(rule.matches(&facts("a", "Main")));
+    assert!(!rule.matches(&facts("a", "Settings")));
+    assert!(!rule.matches(&facts("b", "Main")));
+}
+
+#[test]
+fn a_bad_any_or_not_is_refused() {
+    for body in [
+        "any { }",
+        "any \"x\" { match app-id=\"a\" }",
+        "any { open-centered }",
+        "match not-dialog=\"maybe\"",
+        "match not-nothing=\"x\"",
+    ] {
+        let text = format!("window-rule {{ {body}; open-centered; }}");
+        assert!(Config::parse(&text).is_err(), "{body}");
+    }
+}
+
+#[test]
+fn container_rule_refuses_dialog_inside_any_or_not() {
+    for body in ["any { match dialog=#true }", "match not-dialog=#true"] {
+        let text = format!("container-rule {{ {body}; name \"c\" }}");
+        assert!(Config::parse(&text).is_err(), "{body}");
+    }
+}
+
+#[test]
+fn rules_read_names_only_when_a_rule_matches_app_id_or_title() {
+    let none = Config::parse("window-rule { match tag=\"t\"; open-centered; }").unwrap();
+    assert!(!none.rules_read_names());
+    for body in [
+        "match app-id=\"a\"",
+        "match title=\"t\"",
+        "match not-title=\"t\"",
+        "any { match tag=\"t\"; match title=\"x\" }",
+    ] {
+        let config = Config::parse(&format!("window-rule {{ {body}; open-centered; }}")).unwrap();
+        assert!(config.rules_read_names(), "{body}");
+    }
+}
+
+#[test]
+fn matching_rule_indices_lists_every_rule_that_fits() {
+    let config = Config::parse(
+        "window-rule { match app-id=\"a\"; tag \"x\"; }\n\
+         window-rule { match title=\"t\"; opacity 0.5; }\n\
+         window-rule { match app-id=\"b\"; open-centered; }",
+    )
+    .unwrap();
+    assert_eq!(config.matching_rule_indices(&facts("a", "t")), vec![0, 1]);
+    assert_eq!(config.matching_rule_indices(&facts("a", "u")), vec![0]);
+    assert_eq!(config.matching_rule_indices(&facts("b", "t")), vec![1, 2]);
+    assert!(config.matching_rule_indices(&facts("c", "u")).is_empty());
+}

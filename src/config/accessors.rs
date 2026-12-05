@@ -167,6 +167,24 @@ impl Config {
             .find(|rule| !rule.only_tags() && rule.matches(window))
     }
 
+    /// Whether any `window-rule` matches the app id or the title, which a client can change
+    /// after its window showed. When none does, a rename cannot change what the rules say.
+    pub fn rules_read_names(&self) -> bool {
+        self.window_rules.iter().any(WindowRule::reads_names)
+    }
+
+    /// The positions, in file order, of the `window-rule`s whose `match` lines all hold for
+    /// `window`. Two windows (or one window at two moments) with the same positions are told
+    /// the same by the rules.
+    pub fn matching_rule_indices(&self, window: &WindowFacts<'_>) -> Vec<usize> {
+        self.window_rules
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| rule.matches(window))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     /// The tag the user's rules give a window: that of the first rule with a `tag` whose `match`
     /// lines all hold (`window` has the tag the app set, if any). It does not depend on which
     /// rule the window gets for its placement, so a rule that places OBS and one that tags its
