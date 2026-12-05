@@ -220,6 +220,10 @@ pub struct JffState {
     /// pointer until it is put down (see `feature/containers.rs`, `TileMoveGrab`).
     pub tile_carry: Option<crate::feature::containers::TileCarry>,
     pub osd: crate::feature::osd::Osd,
+    /// The strips of the containers shown as tabs (`feature/tabs.rs`).
+    pub tab_strips: crate::feature::tabs::TabStrips,
+    /// Scroll over a tab strip not yet turned into a tab change (`feature/tabs.rs`, `tab_scroll`).
+    pub tab_scroll_acc: crate::primitives::scroll_steps::ScrollSteps,
     /// The accent popup, drawn by the compositor (see `feature/key_popup.rs`).
     pub key_popup: crate::feature::key_popup::KeyPopup,
     /// The worker behind the spell and grammar suggestions (`feature/spell.rs`), idle until used.
@@ -741,6 +745,8 @@ impl JffState {
             dnd_icon: None,
             tile_carry: None,
             osd: crate::feature::osd::Osd::new(config.osd().font.clone()),
+            tab_strips: crate::feature::tabs::TabStrips::default(),
+            tab_scroll_acc: Default::default(),
             key_popup: crate::feature::key_popup::KeyPopup::default(),
             spell,
             close_watch: crate::feature::close_watch::CloseWatch::default(),

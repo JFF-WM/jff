@@ -1320,13 +1320,18 @@ impl JffState {
                 self.focused_window.as_ref(),
             );
             for entry in self.desk.top_down() {
+                if self.desk.inactive_tab(entry) {
+                    continue;
+                }
                 let geo = entry.window.geometry();
+                // Where the screen draws it: a member of a container stays in its area.
+                let drawn = crate::feature::containers::drawn_pos(&self.desk, entry);
                 if let Some(backdrop) = backdrop.as_mut() {
-                    if backdrop.hides(entry, entry.pos, (geo.size.w, geo.size.h)) {
+                    if backdrop.hides(entry, drawn, (geo.size.w, geo.size.h)) {
                         continue;
                     }
                 }
-                let window_origin: Point<i32, Logical> = Point::from(entry.pos) - geo.loc;
+                let window_origin: Point<i32, Logical> = Point::from(drawn) - geo.loc;
                 let bbox = entry.window.bbox();
                 let area = (
                     window_origin.x + bbox.loc.x,
@@ -1364,6 +1369,25 @@ impl JffState {
                     .with_opacity(entry.opacity),
                     &mut elements,
                 );
+                // The strip of a tabbed container goes right behind its shown window, and the
+                // pictures of the windows under its tabs in front of it, as on the screen.
+                if let Some(container) = entry.container {
+                    crate::feature::tabs::thumb_elements_of(
+                        &mut *renderer,
+                        &self.desk,
+                        container,
+                        origin,
+                        self.config.tabs().radius,
+                        &mut elements,
+                    );
+                    self.tab_strips.elements(
+                        &mut *renderer,
+                        container,
+                        origin,
+                        scale_factor,
+                        &mut elements,
+                    );
+                }
             }
         }
         // The wallpaper copy the window blurs read sits between the bottom and background layers.

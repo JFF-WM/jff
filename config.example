@@ -151,6 +151,26 @@ warp-mouse-to-focus #true
 // A window above the container, or one only partly behind it, stays.
 // hide-behind-containers #false
 
+// Tabbed containers (need `tiling-containers`). Snapping a window to the bottom (`snap-bottom`, or
+// dragging it to the bottom edge) puts every window of that monitor in a container shown as
+// tabs: one window fills the container, a strip with an icon and the title of every window sits
+// on the bottom. Click a tab, or `container-next` / `container-prev`, to change window. Snapping
+// a window of a container to the bottom, or `container-tabs`, turns the tabs on or off for that
+// container, and its tiled layout comes back as it was. Every setting is optional.
+tabs {
+    position "left"     // "top", "bottom", "left" (default) or "right"
+    height 34           // px, the height of a tab, 12 to 800, 34 by default
+    width 220           // px, the most a tab gets along the top or bottom, and the width of the
+                        // strip on the left or right, 12 to 800, 220 by default
+    gap 0               // px, room between the strip and the window, 0 to 64, 0 by default
+    radius 6            // px, corner of a tab, 0 to 64
+    //background "#16161ecc"     // the strip
+    //active "#3b4261"           // the tab of the focused window
+    //inactive "#ffffff0d"       // the other tabs
+    //text "#e6e6f0"             // the title on the active tab
+    //inactive-text "#9aa0b8"    // the title on the others
+}
+
 // Hold this key and drag with the mouse to move/resize windows. Alt (the default), Super, Ctrl
 // or Shift.
 drag-modifier "Super"
@@ -912,6 +932,7 @@ window-rule { match app-id="kitty"; opacity 0.9; }
 //   container-next / container-prev   move the focus through the focused window's container
 //   container-drag                pick up the focused window of a container with the pointer (click to drop, right click cancels)
 //   container-eject               take the focused window out of its container and float it
+//   container-tabs                show the focused window's container as tabs, or tile it again
 //   save-container-layout "NAME"  save the shape of the focused window's container
 //   apply-container-layout "NAME" put the container in that shape again
 // ---------------------------------------------------------------------------------------------
@@ -958,6 +979,7 @@ binds {
     // Super+K { container-prev; }
     // Super+D { container-drag; }
     // Super+E { container-eject; }
+    // Super+Y { container-tabs; }
     // Super+S { save-container-layout "Dev"; }
     // Super+A { apply-container-layout "Dev"; }
     // Super+B { spawn-container "dev"; }     // see container-template above

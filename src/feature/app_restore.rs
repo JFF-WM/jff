@@ -302,6 +302,8 @@ impl JffState {
         else {
             return;
         };
+        // First, so that no early return below leaves a tabbed container tiled.
+        self.app_restore_tabs(root, &place);
         let Some(slot) = place.slot else {
             return;
         };
@@ -353,6 +355,24 @@ impl JffState {
         {
             Ok(_) => self.retile_container(id),
             Err(why) => tracing::warn!("restore-apps: container {name:?} not laid out: {why:?}"),
+        }
+    }
+
+    /// The container of `root` was saved as tabs: show it as tabs again.
+    fn app_restore_tabs(&mut self, root: &WlSurface, place: &Placement) {
+        if !place.tabs {
+            return;
+        }
+        let Some(id) = self
+            .desk
+            .find_by(|w| w.toplevel().is_some_and(|t| t.wl_surface() == root))
+            .and_then(|e| e.container)
+        else {
+            return;
+        };
+        if self.desk.container(id).is_some_and(|c| c.tabs().is_none()) {
+            tracing::info!("restore-apps: container {} is tabs again", id.get());
+            self.set_container_tabs(id, true);
         }
     }
 
@@ -809,6 +829,7 @@ impl JffState {
             let (workspace, output) = self.session_place(surface)?;
             let (pid, proc_id) = self.app_restore.identities.get(surface).copied().unzip();
             let (mut container, mut slot, mut layout) = (String::new(), None, String::new());
+            let mut tabs = false;
             let mut maximized = self
                 .desk
                 .mode_of(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface))
@@ -823,6 +844,7 @@ impl JffState {
                     if let Some((name, text)) = container_facts.get(&id) {
                         container = name.clone();
                         layout = text.clone();
+                        tabs = self.desk.container(id).is_some_and(|c| c.tabs().is_some());
                         let wid = Some(entry.id);
                         slot = self.desk.container(id).and_then(|c| {
                             c.tree().leaves().iter().position(|leaf| Some(*leaf) == wid)
@@ -844,6 +866,7 @@ impl JffState {
                     slot = a.place.slot;
                     layout = a.place.layout.clone();
                     maximized = a.place.maximized;
+                    tabs = a.place.tabs;
                 }
             }
             Some(Placement {
@@ -857,6 +880,7 @@ impl JffState {
                 slot,
                 layout,
                 maximized,
+                tabs,
             })
         }))
     }

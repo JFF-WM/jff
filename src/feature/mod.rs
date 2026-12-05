@@ -28,6 +28,7 @@ pub mod screenshot;
 pub mod spell;
 pub mod stash;
 pub mod stats;
+pub mod tabs;
 pub mod window_anim;
 pub mod workspaces;
 pub mod x11_pid;

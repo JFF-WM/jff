@@ -9,6 +9,7 @@
 //! keeps it in step with its windows (the workspace and the monitor of every member, the order
 //! of the members in the stack), and what is written here is read through the getters.
 
+use crate::primitives::tab_strip::Tabs;
 use crate::primitives::tile_tree::{Rect, TileTree};
 
 /// Names a window of a [`Desk`](super::Desk) for as long as the desk has it. The layout tree
@@ -78,6 +79,7 @@ pub struct Container {
     pub(super) background: Option<String>,
     pub(super) area: Option<Rect>,
     pub(super) zoomed: Option<WindowId>,
+    pub(super) tabs: Option<Tabs>,
 }
 
 impl Container {
@@ -125,7 +127,23 @@ impl Container {
 
     /// The member that is maximized: it fills [`Container::area`] and covers the others, which
     /// keep their places in the tree. `None` when the container is laid out by its tree alone.
+    /// In a tabbed container it is always the focused member.
     pub fn zoomed(&self) -> Option<WindowId> {
+        if self.tabs.is_some() {
+            Some(self.focused)
+        } else {
+            self.zoomed
+        }
+    }
+
+    /// The member the user maximized. Not the shown tab of a tabbed container: that one only
+    /// fills what the strip leaves.
+    pub fn maximized(&self) -> Option<WindowId> {
         self.zoomed
+    }
+
+    /// The strip of a tabbed container, `None` when the container is tiled by its tree.
+    pub fn tabs(&self) -> Option<Tabs> {
+        self.tabs
     }
 }

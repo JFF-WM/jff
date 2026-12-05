@@ -64,6 +64,12 @@ pub fn edge_at(rect: (i32, i32, i32, i32), p: (f64, f64), margin: f64) -> Option
     }
 }
 
+/// `p` is within `margin` of the bottom edge of `rect`. `edge_at` leaves that edge out.
+pub fn at_bottom_edge(rect: (i32, i32, i32, i32), p: (f64, f64), margin: f64) -> bool {
+    let (x, y, w, h) = rect;
+    p.0 >= f64::from(x) && p.0 < f64::from(x + w) && p.1 >= f64::from(y + h) - margin
+}
+
 pub fn pointer_anchored_pos(from: (i32, i32, i32, i32), size: Size, p: (f64, f64)) -> Pos {
     let (x, y, w, h) = from;
     let ratio = |at: f64, start: i32, len: i32| {

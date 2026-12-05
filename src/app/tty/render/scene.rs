@@ -49,6 +49,8 @@ pub(super) struct Scene<'a> {
     pub popups: bool,
     /// Toasts are on screen.
     pub toasts: bool,
+    /// The strips of the containers shown as tabs.
+    pub tabs: &'a crate::feature::tabs::TabStrips,
     /// The moment the frame reaches the screen, for animations.
     pub anim_now: std::time::Instant,
 }
@@ -93,6 +95,7 @@ pub(super) fn collect_scene_elements(
         zoomed,
         popups,
         toasts,
+        tabs,
         anim_now,
     } = scene;
     let hdr_space = lit.hdr.as_ref().map(|hdr| hdr.space);
@@ -309,6 +312,10 @@ pub(super) fn collect_scene_elements(
             // (and the wallpaper), which then need not be collected.
             let frame_px = crate::feature::outputs::frame_size(&lit.output);
             for entry in desk.top_down() {
+                // A tabbed container shows one window.
+                if desk.inactive_tab(entry) {
+                    continue;
+                }
                 let geo = entry.window.geometry();
                 let drawn = crate::feature::containers::drawn_pos(desk, entry);
                 if let Some(backdrop) = backdrop.as_mut() {
@@ -363,6 +370,19 @@ pub(super) fn collect_scene_elements(
                     .with_opacity(entry.opacity),
                     elements,
                 );
+                // The strip of a tabbed container goes right behind its shown window.
+                if let Some(container) = entry.container {
+                    // On the side, each tab has a picture of its window, in front of the strip.
+                    crate::feature::tabs::thumb_elements_of(
+                        &mut *renderer,
+                        desk,
+                        container,
+                        origin,
+                        config.tabs().radius,
+                        elements,
+                    );
+                    tabs.elements(&mut *renderer, container, origin, scale.x, elements);
+                }
                 // nothing below the covering window goes in the frame
                 if is_covering {
                     if direct_scanout || hdr_scanout_try.is_some() {

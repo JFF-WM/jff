@@ -2,8 +2,8 @@
 
 use jff_wm::desk::Side;
 use jff_wm::primitives::geom::{
-    anchored_pos, edge_at, fit_size, inset_rect, nearest_corner, overflows, pointer_anchored_pos,
-    resize, snapped_rect, Edges, Size,
+    anchored_pos, at_bottom_edge, edge_at, fit_size, inset_rect, nearest_corner, overflows,
+    pointer_anchored_pos, resize, snapped_rect, Edges, Size,
 };
 
 const NONE: Size = (0, 0);
@@ -220,4 +220,12 @@ fn pointer_keeps_its_relative_spot() {
         pointer_anchored_pos(from, (500, 250), (1000.0, 500.0)),
         (500, 250)
     );
+}
+
+#[test]
+fn bottom_edge_is_found_within_the_margin() {
+    let r = (0, 0, 1920, 1080);
+    assert!(at_bottom_edge(r, (900.0, 1079.0), 2.0));
+    assert!(!at_bottom_edge(r, (900.0, 1000.0), 2.0));
+    assert!(!at_bottom_edge(r, (900.0, 1.0), 2.0));
 }

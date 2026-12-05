@@ -323,6 +323,9 @@ pub fn overview_elements(
         if n == wall_at {
             wall_elements(renderer, plan, origin, blur, snapshot, &mut out);
         }
+        if plan.hidden_tabs.contains(&i) {
+            continue;
+        }
         let (window, thumb) = &plan.thumbs[i];
         close_elements(renderer, plan, i, origin, &mut out);
         urgent_elements(renderer, plan, i, origin, &mut out);
@@ -341,6 +344,41 @@ pub fn overview_elements(
     // Nothing came after the dragged thumbnail (or there are no thumbnails): the wall goes last.
     if !behind && (carrying || plan.thumbs.len() <= wall_at) {
         wall_elements(renderer, plan, origin, blur, snapshot, &mut out);
+    }
+
+    // The windows under the tabs of the strips on a side, in front of their strips.
+    for (window, thumb) in &plan.tab_thumbs {
+        thumb_elements(
+            renderer,
+            window,
+            thumb,
+            origin,
+            None,
+            plan.radius,
+            &mut out,
+            snapshot,
+        );
+    }
+    // The strips of tabbed containers, in front of their cells and behind the windows' labels.
+    for (buffer, (x, y, _, _), zoom) in &plan.tab_strips {
+        // The picture is drawn at its own size and shrunk or grown by a rescale element: a
+        // memory element given a size has its damage in picture pixels, so only a part of the
+        // strip got redrawn and its bottom was cut off.
+        let corner = Point::<i32, Physical>::from((x - origin.x, y - origin.y));
+        match MemoryRenderBufferRenderElement::from_buffer(
+            &mut *renderer,
+            corner.to_f64(),
+            buffer,
+            Some(plan.cell_alpha),
+            None,
+            None,
+            Kind::Unspecified,
+        ) {
+            Ok(element) => out.push(JffElement::ScaledMemory(
+                RescaleRenderElement::from_element(element, corner, *zoom),
+            )),
+            Err(err) => tracing::warn!("error drawing a tab strip in the overview: {err:?}"),
+        }
     }
 
     cell_elements(renderer, plan, origin, blur, snapshot, &mut out);

@@ -543,6 +543,14 @@ pub struct OverviewPlan {
     dragged_with: Vec<usize>,
     /// The cells of the containers, behind their windows.
     cells: Vec<CellPlan>,
+    /// Indexes into `thumbs` of the windows that are hidden tabs of a container: not drawn.
+    hidden_tabs: Vec<usize>,
+    /// The strips of the tabbed containers, each with where it goes in its cell and how much
+    /// the picture is shrunk or grown to fit it.
+    tab_strips: Vec<(MemoryRenderBuffer, Rect, f64)>,
+    /// The pictures of the windows under the tabs of the strips on a side, already placed and
+    /// shrunk with their strip.
+    tab_thumbs: Vec<(Window, Thumb)>,
     /// The cell of the container that is selected, in the switcher: it gets the outline.
     selected_cell: Option<Rect>,
     /// How far the cells are shown, 0.0 to 1.0, with the open and close animation.

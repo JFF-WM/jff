@@ -296,6 +296,19 @@ impl JffState {
         let _light_scope = crate::render::effects::gamut::collect_content_light(
             hdr.is_some_and(|(_, _, content_metadata)| content_metadata),
         );
+        let tab_scale = layer_output
+            .as_ref()
+            .map_or(1.0, |output| output.current_scale().fractional_scale());
+        let tab_monitor = layer_output
+            .as_ref()
+            .map(crate::feature::outputs::output_rect);
+        self.tab_strips.prepare(
+            &self.desk,
+            &self.config,
+            tab_monitor,
+            self.osd.fonts(),
+            tab_scale,
+        );
         let Backend::Winit(winit) = &mut self.backend else {
             return;
         };
@@ -434,6 +447,9 @@ impl JffState {
                         self.focused_window.as_ref(),
                     );
                     for entry in self.desk.top_down() {
+                        if self.desk.inactive_tab(entry) {
+                            continue;
+                        }
                         let geo = entry.window.geometry();
                         let drawn = crate::feature::containers::drawn_pos(&self.desk, entry);
                         if let Some(backdrop) = backdrop.as_mut() {
@@ -469,6 +485,23 @@ impl JffState {
                             .with_opacity(entry.opacity),
                             &mut elements,
                         );
+                        if let Some(container) = entry.container {
+                            crate::feature::tabs::thumb_elements_of(
+                                &mut *renderer,
+                                &self.desk,
+                                container,
+                                origin,
+                                self.config.tabs().radius,
+                                &mut elements,
+                            );
+                            self.tab_strips.elements(
+                                &mut *renderer,
+                                container,
+                                origin,
+                                tab_scale,
+                                &mut elements,
+                            );
+                        }
                     }
                 }
                 // The wallpaper copy sits between the bottom and background layers.

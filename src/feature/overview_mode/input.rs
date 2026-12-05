@@ -81,7 +81,17 @@ impl JffState {
         let slots = self.overview_slots();
         let thumbs: Vec<Thumb> = slots.iter().map(|(_, t)| *t).collect();
         if let Some(i) = overview::hit_test(&thumbs, (p.x, p.y)) {
-            return Some(slots[i].0.clone());
+            let hit = &slots[i].0;
+            // The tabs of a container all sit in one place: the hit is the shown one.
+            let shown = self
+                .desk
+                .find_by(|w| w == hit)
+                .filter(|entry| self.desk.inactive_tab(entry))
+                .and_then(|entry| entry.container)
+                .and_then(|id| self.desk.container(id))
+                .and_then(|container| self.desk.find_by_id(container.focused()))
+                .map(|entry| entry.window.clone());
+            return Some(shown.unwrap_or_else(|| hit.clone()));
         }
         // Not on a window, but in the cell of a container: the container's own window.
         let groups = self.overview_groups();
@@ -89,6 +99,45 @@ impl JffState {
             .into_iter()
             .find(|(_, cell)| layout::contains(cell.rect(), (p.x, p.y)))
             .map(|(g, _)| groups[g].focused.clone())
+    }
+
+    /// The window whose tab is under `p`, in the strip of a tabbed container's cell.
+    pub(super) fn overview_tab_hit(&self, p: Point<f64, Logical>) -> Option<Window> {
+        use crate::primitives::tab_strip;
+        let groups = self.overview_groups();
+        for (g, cell) in self.overview_cells(&groups) {
+            let group = &groups[g];
+            let Some(container) = self.desk.container(group.id) else {
+                continue;
+            };
+            let (Some(tabs), Some(area)) = (container.tabs(), container.area()) else {
+                continue;
+            };
+            let strip = tab_strip::strip_rect(area, tabs);
+            if strip.2 <= 0 {
+                continue;
+            }
+            let placed =
+                container_view::leaf_thumbs(cell, group.area, &[strip], !group.label.is_empty());
+            let Some(shown) = placed
+                .first()
+                .filter(|t| layout::contains(t.rect(), (p.x, p.y)))
+            else {
+                continue;
+            };
+            // Back to where the pointer would be on the desk, to find the tab there.
+            let ratio = f64::from(shown.size.0) / f64::from(strip.2);
+            let local = (
+                f64::from(strip.0) + (p.x - f64::from(shown.pos.0)) / ratio,
+                f64::from(strip.1) + (p.y - f64::from(shown.pos.1)) / ratio,
+            );
+            let members = self.desk.members(group.id);
+            let rects = tab_strip::tab_rects(strip, tabs, members.len());
+            return tab_strip::tab_at(&rects, local)
+                .and_then(|index| members.get(index))
+                .map(|entry| entry.window.clone());
+        }
+        None
     }
 
     /// Pointer moved: select what it's over. Over empty space the selection stays.
@@ -388,7 +437,14 @@ impl JffState {
                         return;
                     }
                 }
-                match self.overview_hit(pointer.current_location()) {
+                let at = pointer.current_location();
+                // A tab of a strip is its own window, not the one its container shows.
+                let hit = if button == BTN_MIDDLE {
+                    self.overview_tab_hit(at).or_else(|| self.overview_hit(at))
+                } else {
+                    self.overview_hit(at)
+                };
+                match hit {
                     Some(window) if button == BTN_LEFT => self.end_overview(Some(window)),
                     Some(window) if button == BTN_MIDDLE => {
                         if let Some(toplevel) = window.toplevel().cloned() {

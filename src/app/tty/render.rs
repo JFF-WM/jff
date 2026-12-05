@@ -255,6 +255,13 @@ impl JffState {
                 .as_ref()
                 .is_some_and(|plan| plan.output == lit.output);
         let mut nerd = stats::NerdFrame::new(window, overlay);
+        self.tab_strips.prepare(
+            &self.desk,
+            &self.config,
+            Some(rect),
+            self.osd.fonts(),
+            output_scale,
+        );
 
         let scene::SceneFlags {
             direct_scanout,
@@ -283,6 +290,7 @@ impl JffState {
                 zoomed: zoom.is_some(),
                 popups: !input_popups.is_empty(),
                 toasts: !self.osd.is_empty(),
+                tabs: &self.tab_strips,
                 anim_now,
             },
         );

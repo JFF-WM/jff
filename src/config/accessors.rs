@@ -119,6 +119,11 @@ impl Config {
         self.hot_corner.clone()
     }
 
+    /// The `tabs { … }` settings of a tabbed container's strip.
+    pub fn tabs(&self) -> TabsConfig {
+        self.tabs
+    }
+
     /// The `zoom { … }` settings of the screen magnifier.
     pub fn zoom(&self) -> ZoomConfig {
         self.zoom

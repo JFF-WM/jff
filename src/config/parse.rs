@@ -1040,6 +1040,47 @@ pub(super) fn parse_hot_corner(node: &KdlNode) -> anyhow::Result<Option<HotCorne
     }))
 }
 
+/// The `tabs { … }` block. A bare `tabs` leaves everything at its default.
+pub(super) fn parse_tabs(node: &KdlNode) -> anyhow::Result<TabsConfig> {
+    let size = |child: &KdlNode| -> anyhow::Result<i32> {
+        let size = int_arg(child, MAX_TAB_SIZE)?;
+        if size < MIN_TAB_SIZE {
+            bail!(
+                "{} takes a number from {MIN_TAB_SIZE} to {MAX_TAB_SIZE}",
+                child.name().value()
+            );
+        }
+        Ok(size)
+    };
+    let color = |child: &KdlNode| -> anyhow::Result<[f32; 4]> {
+        parse_color(&string_arg(child)?).with_context(|| format!("in {}", child.name().value()))
+    };
+    let mut config = TabsConfig::default();
+    for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
+        match child.name().value() {
+            "position" => {
+                let name = string_arg(child)?;
+                config.layout.position = TabPosition::from_name(&name).with_context(|| {
+                    format!(
+                        "position takes \"top\", \"bottom\", \"left\" or \"right\", not {name:?}"
+                    )
+                })?;
+            }
+            "height" => config.layout.height = size(child)?,
+            "width" => config.layout.width = size(child)?,
+            "gap" => config.layout.gap = int_arg(child, MAX_TAB_GAP)?,
+            "radius" => config.radius = int_arg(child, MAX_TAB_RADIUS)?,
+            "background" => config.background = color(child)?,
+            "active" => config.active = color(child)?,
+            "inactive" => config.inactive = color(child)?,
+            "text" => config.text = color(child)?,
+            "inactive-text" => config.inactive_text = color(child)?,
+            other => bail!("unknown tabs setting {other:?}"),
+        }
+    }
+    Ok(config)
+}
+
 /// The `zoom { … }` block. A bare `zoom` leaves everything at its default.
 pub(super) fn parse_zoom(node: &KdlNode) -> anyhow::Result<ZoomConfig> {
     let mut config = ZoomConfig::default();
@@ -1575,6 +1616,7 @@ pub(super) fn parse_action(node: &KdlNode) -> anyhow::Result<Action> {
         "container-prev" => no_args(Action::ContainerStep { backwards: true }),
         "container-drag" => no_args(Action::ContainerDrag),
         "container-eject" => no_args(Action::ContainerEject),
+        "container-tabs" => no_args(Action::ContainerTabs),
         "save-container-layout" => match <[String; 1]>::try_from(args) {
             Ok([name]) if !name.trim().is_empty() => Ok(Action::SaveContainerLayout(name)),
             _ => bail!(

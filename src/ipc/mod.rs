@@ -1764,7 +1764,7 @@ impl JffState {
                         .filter_map(|entry| window_id(&entry.window))
                         .collect(),
                     focused: of(container.focused()),
-                    maximized: container.zoomed().and_then(of),
+                    maximized: container.maximized().and_then(of),
                 }
             })
             .collect()

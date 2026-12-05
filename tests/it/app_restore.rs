@@ -20,6 +20,7 @@ fn place(app_id: &str, workspace: Option<usize>, output: &str) -> Placement {
         slot: None,
         layout: String::new(),
         maximized: false,
+        tabs: false,
     }
 }
 
@@ -193,4 +194,21 @@ fn a_shell_line_gives_its_first_command() {
     );
     assert_eq!(shell_line_command("sleep 2 ; foot"), argv(&["sleep", "2"]));
     assert!(shell_line_command("   ").is_empty());
+}
+
+#[test]
+fn tabs_survive_the_file() {
+    let mut tabbed = place("kitty", Some(1), "DP-1");
+    tabbed.container = "work".to_owned();
+    tabbed.slot = Some(0);
+    tabbed.layout = "h(1,1)".to_owned();
+    tabbed.tabs = true;
+    let mut maximized_tabbed = tabbed.clone();
+    maximized_tabbed.maximized = true;
+    let mut plain = place("kitty", Some(0), "DP-1");
+    plain.maximized = true;
+    for p in [tabbed, maximized_tabbed, plain] {
+        let text = format_apps(std::slice::from_ref(&p));
+        assert_eq!(parse_apps(&text), vec![p]);
+    }
 }

@@ -976,8 +976,18 @@ impl JffState {
                 leaves: true,
             })
         };
-        if self.edge_drop_mode(at).is_some() {
-            return leaves();
+        match self.edge_drop_mode(at) {
+            // The container turns into tabs, nothing moves, when it already is tabs it is
+            // dissolved, and the window ends up maximized.
+            Some(WindowMode::Snapped(Side::Bottom)) => {
+                let tabbed = self
+                    .desk
+                    .container_of(|w| w == window)
+                    .is_some_and(|id| self.container_is_tabbed(id));
+                return if tabbed { leaves() } else { None };
+            }
+            Some(_) => return leaves(),
+            None => {}
         }
         let Some(id) = self.desk.container_at(point) else {
             return leaves();
@@ -1035,6 +1045,27 @@ impl JffState {
             return;
         };
         if let Some(mode) = self.edge_drop_mode(at) {
+            // Dragged to the bottom edge: the container becomes tabs, the window stays in it.
+            // Already tabs, it is over, like a tiled container snapped to a side: every
+            // window goes back to the stack, maximized.
+            if mode == WindowMode::Snapped(Side::Bottom) {
+                if self.container_is_tabbed(from) {
+                    self.dissolve_container(from, window);
+                } else {
+                    self.set_container_tabs(from, true);
+                }
+                return;
+            }
+            // Dragged to another snapping edge, a tabbed container is tiled again.
+            if matches!(mode, WindowMode::Snapped(_))
+                && self
+                    .desk
+                    .container(from)
+                    .is_some_and(|container| container.tabs().is_some())
+            {
+                self.set_container_tabs(from, false);
+                return;
+            }
             // Dragged to the edge that snaps: the container is over, every window of it goes
             // back to the stack, maximized.
             if matches!(mode, WindowMode::Snapped(_)) {
@@ -1081,6 +1112,13 @@ impl JffState {
             self.retile_container(from);
         }
         self.focus_window(window);
+    }
+
+    /// Whether container `id` shows its windows as tabs.
+    fn container_is_tabbed(&self, id: ContainerId) -> bool {
+        self.desk
+            .container(id)
+            .is_some_and(|container| container.tabs().is_some())
     }
 
     /// Take container `id` apart: every member leaves it and is maximized, stacked on top of
@@ -1239,6 +1277,11 @@ impl JffState {
                 tracing::warn!("could not add a window to the container: {err:?}");
             }
         }
+        // Snapped to the bottom, the windows are tabs of one container.
+        if side == Side::Bottom {
+            self.desk
+                .set_container_tabs(id, Some(self.config.tabs().layout));
+        }
         // A member does not float, snap or maximize: its place comes from the tree.
         self.desk.float_in_place_where(|w| w == window);
         for other in &others {
@@ -1263,9 +1306,20 @@ impl JffState {
 
     /// Lay container `id` out in `area` and tell every member its rectangle.
     fn tile_and_configure(&mut self, id: ContainerId, area: Rect) {
+        // A tabbed container takes the strip's shape from the config again, so a reload moves it.
+        if self
+            .desk
+            .container(id)
+            .is_some_and(|container| container.tabs().is_some())
+        {
+            self.desk
+                .set_container_tabs(id, Some(self.config.tabs().layout));
+        }
+        // Tabs are not maximized windows, they only share the room the strip leaves.
         let zoomed = self
             .desk
             .container(id)
+            .filter(|container| container.tabs().is_none())
             .and_then(|container| container.zoomed());
         let tiles = self.desk.tile_container(id, area, self.config.snap_gap());
         for (member, rect) in tiles {
@@ -1344,8 +1398,28 @@ impl JffState {
                 self.desk.float_in_place_where(|w| w == window);
                 false
             }
+            // Snapping a member to the bottom turns the container's tabs on, snapping it
+            // there again, with the tabs on, takes the container apart and the windows go
+            // back to the stack, as they do for a tiled container.
+            WindowMode::Snapped(Side::Bottom) => {
+                if self.container_is_tabbed(id) {
+                    self.dissolve_container(id, window);
+                } else {
+                    self.set_container_tabs(id, true);
+                }
+                return true;
+            }
+            // Snapping a member anywhere else puts a tabbed container back to its tiles.
             WindowMode::Snapped(_) => {
-                self.retile_container(id);
+                if self
+                    .desk
+                    .container(id)
+                    .is_some_and(|container| container.tabs().is_some())
+                {
+                    self.set_container_tabs(id, false);
+                } else {
+                    self.retile_container(id);
+                }
                 return true;
             }
         };

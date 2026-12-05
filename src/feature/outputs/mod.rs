@@ -336,9 +336,16 @@ impl JffState {
     pub fn edge_drop_mode(&self, at: Point<f64, Logical>) -> Option<WindowMode> {
         let rects = self.output_rects();
         let i = layout::nearest((at.x, at.y), &rects)?;
-        match geom::edge_at(rects[i], (at.x, at.y), EDGE_MARGIN)? {
-            side @ (Side::Left | Side::Right) => Some(WindowMode::Snapped(side)),
-            _ => Some(WindowMode::Maximized),
+        match geom::edge_at(rects[i], (at.x, at.y), EDGE_MARGIN) {
+            Some(side @ (Side::Left | Side::Right)) => Some(WindowMode::Snapped(side)),
+            Some(_) => Some(WindowMode::Maximized),
+            // The bottom edge makes tabs, where containers are on.
+            None if self.config.tiling_containers()
+                && geom::at_bottom_edge(rects[i], (at.x, at.y), EDGE_MARGIN) =>
+            {
+                Some(WindowMode::Snapped(Side::Bottom))
+            }
+            None => None,
         }
     }
 

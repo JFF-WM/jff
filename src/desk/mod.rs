@@ -21,6 +21,7 @@ use crate::primitives::container_drop::{
     axis_for, in_rect, snapped_is_first, split_axis, LeafDrop,
 };
 use crate::primitives::layout_template::Template;
+use crate::primitives::tab_strip::{self, Tabs};
 use crate::primitives::tile_tree::{Axis, Edge, Rect, Removal, SplitError, TileTree};
 
 pub type Pos = (i32, i32);
@@ -651,7 +652,7 @@ impl<W> Desk<W> {
         e.mode == WindowMode::Maximized
             || e.container
                 .and_then(|id| self.container(id))
-                .is_some_and(|c| c.zoomed == Some(e.id))
+                .is_some_and(|c| c.maximized() == Some(e.id))
     }
 
     /// [`Desk::is_above`] for an entry already in hand.
@@ -993,6 +994,7 @@ impl<W> Desk<W> {
             background: None,
             area: None,
             zoomed: None,
+            tabs: None,
         });
         Ok(id)
     }
@@ -1054,6 +1056,7 @@ impl<W> Desk<W> {
             background: None,
             area: None,
             zoomed: None,
+            tabs: None,
         });
         let ci = self.containers.len() - 1;
         self.sync_members(ci);
@@ -1177,7 +1180,7 @@ impl<W> Desk<W> {
     /// container.
     pub fn leaf_at(&self, container: ContainerId, p: (f64, f64), gap: i32) -> Option<WindowId> {
         let c = self.container(container)?;
-        if let Some(zoomed) = c.zoomed {
+        if let Some(zoomed) = c.zoomed() {
             return Some(zoomed);
         }
         let under = c.area.and_then(|area| {
@@ -1363,7 +1366,7 @@ impl<W> Desk<W> {
     ) -> Option<(WindowId, Rect)> {
         let c = self.container(container)?;
         let area = c.area?;
-        if let Some(zoomed) = c.zoomed {
+        if let Some(zoomed) = c.zoomed() {
             return in_rect(area, p).then_some((zoomed, area));
         }
         c.tree
@@ -1479,13 +1482,40 @@ impl<W> Desk<W> {
         else {
             return false;
         };
-        match self.containers.iter_mut().find(|c| c.id == container) {
-            Some(c) => {
-                c.focused = window;
-                true
-            }
-            None => false,
+        let Some(c) = self.containers.iter_mut().find(|c| c.id == container) else {
+            return false;
+        };
+        let moved = c.focused != window && c.tabs.is_some();
+        c.focused = window;
+        // The shown tab is the topmost member.
+        if moved {
+            self.gather_members(container, false);
         }
+        true
+    }
+
+    /// Show the members of a container as tabs (`Some`), or tile them by their tree again
+    /// (`None`). A tabbed container shows its focused member, every member fills what the strip
+    /// leaves, and the tree is kept as it was. With a strip already, only its shape changes.
+    /// Returns false when there is no such container.
+    pub fn set_container_tabs(&mut self, id: ContainerId, tabs: Option<Tabs>) -> bool {
+        let Some(c) = self.containers.iter_mut().find(|c| c.id == id) else {
+            return false;
+        };
+        let toggled = c.tabs.is_some() != tabs.is_some();
+        c.tabs = tabs;
+        if toggled {
+            self.gather_members(id, false);
+        }
+        true
+    }
+
+    /// Whether `entry` is a member of a tabbed container that is not showing it.
+    pub fn inactive_tab(&self, entry: &Entry<W>) -> bool {
+        entry
+            .container
+            .and_then(|id| self.container(id))
+            .is_some_and(|c| c.tabs.is_some() && c.focused != entry.id)
     }
 
     /// Name a container, or take its name away. Returns false when there is no such container.
@@ -1658,9 +1688,15 @@ impl<W> Desk<W> {
             return Vec::new();
         };
         let mut rects = container.tree.layout(area, gap);
-        // The maximized member fills the area and covers the rest, which stay where the tree
-        // put them.
-        if let Some(zoomed) = container.zoomed {
+        if let Some(tabs) = container.tabs {
+            // Every tab fills what the strip leaves, only the focused one is shown.
+            let content = tab_strip::content_rect(area, tabs);
+            for tile in &mut rects {
+                tile.1 = content;
+            }
+        } else if let Some(zoomed) = container.zoomed {
+            // The maximized member fills the area and covers the rest, which stay where the
+            // tree put them.
             if let Some(tile) = rects.iter_mut().find(|(window, _)| *window == zoomed) {
                 tile.1 = area;
             }
@@ -1724,7 +1760,7 @@ impl<W> Desk<W> {
             }
         }
         // A maximized or fullscreen member is the topmost of them, it covers the others.
-        let zoomed = self.containers.get(ci).and_then(|c| c.zoomed);
+        let zoomed = self.containers.get(ci).and_then(Container::zoomed);
         members.sort_by_key(|e| {
             (
                 zoomed == Some(e.id) || e.mode == WindowMode::Fullscreen,

@@ -270,6 +270,10 @@ impl JffState {
                 {
                     return;
                 }
+                // Over the strip of a tabbed container scroll switches the tab.
+                if self.tab_scroll(source, amount_y, event.amount_v120(Axis::Vertical), stop_y) {
+                    return;
+                }
                 let mut frame = AxisFrame::new(event.time()).source(source);
 
                 for axis in [Axis::Horizontal, Axis::Vertical] {
@@ -1004,7 +1008,17 @@ impl JffState {
                 self.click_layer(layer);
             }
             // The border of a tiling container, outside its windows, selects the container.
-            if !matches!(under, Some(Under::Window(..))) {
+            // The strip of a tabbed container shows the tab that was clicked.
+            // A window behind the container doesn't get that click, nor its release.
+            let behind = match &under {
+                Some(Under::Window(window, ..)) => Some(window.clone()),
+                _ => None,
+            };
+            if self.tab_click(at, button, behind.as_ref()) {
+                self.swallowed_buttons.insert(button);
+                return;
+            }
+            if behind.is_none() {
                 self.border_click(at);
             }
             if let Some(Under::Window(window, surface, _)) = under {
@@ -1172,6 +1186,7 @@ impl JffState {
             Action::ContainerStep { backwards } => self.focus_container_step(backwards),
             Action::ContainerDrag => self.start_focused_tile_move(),
             Action::ContainerEject => self.eject_focused(),
+            Action::ContainerTabs => self.toggle_container_tabs(),
             Action::SaveContainerLayout(name) => self.container_layout_bind(&name, true),
             Action::ApplyContainerLayout(name) => self.container_layout_bind(&name, false),
             // Handled where the key is, it needs the key and its state.

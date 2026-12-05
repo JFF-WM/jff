@@ -385,10 +385,72 @@ impl JffState {
                 cells: wall_cells,
             })
             .or(stage_wall);
+        let hidden_tabs: Vec<usize> = thumbs
+            .iter()
+            .enumerate()
+            .filter(|(_, (window, _))| {
+                self.desk
+                    .find_by(|w| w == window)
+                    .is_some_and(|entry| self.desk.inactive_tab(entry))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        // The strip of a tabbed container goes where it is in the container, in its cell.
+        let carried_id = group_drag.map(|(id, ..)| id);
+        let mut tab_strips = Vec::new();
+        let mut tab_thumbs: Vec<(Window, Thumb)> = Vec::new();
+        for (g, slot) in &cells {
+            let group = &groups[*g];
+            if ov.drag.is_some() && Some(group.id) != carried_id {
+                continue;
+            }
+            let Some((buffer, at, pixels)) = self
+                .desk
+                .container(group.id)
+                .filter(|container| container.tabs().is_some())
+                .and_then(|container| self.tab_strips.painted(container.id()))
+            else {
+                continue;
+            };
+            let cell = match group_drag {
+                Some((id, _, carried, _)) if id == group.id => carried,
+                _ => *slot,
+            };
+            let placed =
+                container_view::leaf_thumbs(cell, group.area, &[at], !group.label.is_empty());
+            if let Some(thumb) = placed.first() {
+                let (x, y) = thumb.pos;
+                // The picture is drawn at its own size and rescaled by this much (see
+                // `tab_strip_elements`).
+                let zoom = f64::from(thumb.size.0) / f64::from(pixels.0.max(1));
+                tab_strips.push((
+                    buffer.clone(),
+                    (x + pan, y, thumb.size.0, thumb.size.1),
+                    zoom,
+                ));
+                // On a side each tab also shows its window: the same places as on the desk,
+                // moved and shrunk by the strip's own ratio.
+                if let Some(container) = self.desk.container(group.id) {
+                    if let (Some(tabs), Some(area)) = (container.tabs(), container.area()) {
+                        let members = self.desk.members(group.id);
+                        tab_thumbs.extend(side_tab_thumbs(
+                            &members,
+                            tabs,
+                            area,
+                            at,
+                            (x + pan, y, thumb.size.0),
+                        ));
+                    }
+                }
+            }
+        }
         let mut plan = OverviewPlan {
             output,
             urgent,
             thumbs,
+            hidden_tabs,
+            tab_strips,
+            tab_thumbs,
             selected,
             dragged,
             dragged_with,
@@ -598,4 +660,52 @@ impl JffState {
             alpha,
         })
     }
+}
+
+/// The windows under the tabs of a strip on a side, as thumbnails in the overview. `strip` is
+/// where the strip is on the desk, `shown` where its picture goes in the overview and how wide.
+fn side_tab_thumbs(
+    members: &[&crate::desk::Entry<Window>],
+    tabs: crate::primitives::tab_strip::Tabs,
+    area: Rect,
+    strip: Rect,
+    shown: (i32, i32, i32),
+) -> Vec<(Window, Thumb)> {
+    use crate::primitives::tab_strip;
+    if !tabs.position.vertical() || strip.2 <= 0 {
+        return Vec::new();
+    }
+    let ratio = f64::from(shown.2) / f64::from(strip.2);
+    let rects = tab_strip::tab_rects(tab_strip::strip_rect(area, tabs), tabs, members.len());
+    let mut out = Vec::new();
+    for (member, rect) in members.iter().zip(rects) {
+        let Some(room) = tab_strip::thumb_area(rect, tabs) else {
+            continue;
+        };
+        let size = member.window.geometry().size;
+        if size.w <= 0 || size.h <= 0 {
+            continue;
+        }
+        let fit =
+            (f64::from(room.2) / f64::from(size.w)).min(f64::from(room.3) / f64::from(size.h));
+        let width = (f64::from(size.w) * fit).round().max(1.0);
+        let height = (f64::from(size.h) * fit).round().max(1.0);
+        let left = f64::from(room.0) + (f64::from(room.2) - width) / 2.0;
+        let top = f64::from(room.1) + (f64::from(room.3) - height) / 2.0;
+        out.push((
+            member.window.clone(),
+            Thumb {
+                pos: (
+                    shown.0 + ((left - f64::from(strip.0)) * ratio).round() as i32,
+                    shown.1 + ((top - f64::from(strip.1)) * ratio).round() as i32,
+                ),
+                size: (
+                    ((width * ratio).round() as i32).max(1),
+                    ((height * ratio).round() as i32).max(1),
+                ),
+                scale: fit * ratio,
+            },
+        ));
+    }
+    out
 }

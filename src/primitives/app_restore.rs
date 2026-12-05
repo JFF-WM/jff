@@ -60,6 +60,8 @@ pub struct Placement {
     pub layout: String,
     /// Whether the window was maximized (including a maximized container member).
     pub maximized: bool,
+    /// Whether the window's container was shown as tabs.
+    pub tabs: bool,
 }
 
 /// Whether the process a window belonged to is still there.
@@ -198,14 +200,19 @@ pub fn format_apps(placements: &[Placement]) -> String {
             out.push('\t');
             out.push_str(&escape(&p.layout));
         }
-        if p.maximized {
+        if p.maximized || p.tabs {
             let fields = 5
                 + usize::from(!p.title.is_empty() || !p.container.is_empty())
                 + if p.container.is_empty() { 0 } else { 3 };
             for _ in fields..10 {
                 out.push('\t');
             }
-            out.push_str("true");
+            if p.maximized {
+                out.push_str("true");
+            }
+            if p.tabs {
+                out.push_str("\ttrue");
+            }
         }
         out.push('\n');
     }
@@ -216,9 +223,9 @@ pub fn format_apps(placements: &[Placement]) -> String {
 pub fn parse_apps(text: &str) -> Vec<Placement> {
     let parsed = text.lines().filter_map(|line| {
         let fields: Vec<&str> = line.split('\t').collect();
-        // Up to ten fields: app id, workspace, monitor, pid, process id, title, container, slot,
-        // layout, maximized. A maximized window writes all ten, so ten has to parse.
-        if fields.len() > 10 {
+        // Up to eleven fields: app id, workspace, monitor, pid, process id, title, container,
+        // slot, layout, maximized, tabs. A window that is either writes all of them up to it.
+        if fields.len() > 11 {
             return None;
         }
         let workspace = match fields.get(1).map(|f| f.trim()) {
@@ -236,6 +243,7 @@ pub fn parse_apps(text: &str) -> Vec<Placement> {
             slot: fields.get(7).and_then(|f| f.trim().parse().ok()),
             layout: fields.get(8).map(|f| unescape(f)).unwrap_or_default(),
             maximized: fields.get(9).is_some_and(|f| *f == "true" || *f == "1"),
+            tabs: fields.get(10).is_some_and(|f| *f == "true" || *f == "1"),
         })
     });
     sorted(parsed)

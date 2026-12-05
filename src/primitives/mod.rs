@@ -46,6 +46,7 @@ pub mod stats;
 pub mod suggest_picker;
 pub mod suspend;
 pub mod swipe;
+pub mod tab_strip;
 pub mod tap_hold;
 pub mod tile_tree;
 pub mod touch;
