@@ -1,7 +1,8 @@
 # desktop-record
 
-Records the whole desktop (every monitor, laid out as they are) to a video file, using jff's
-`ext_desktop_image_capture_source_manager_v1` and `ext-image-copy-capture-v1`.
+Records the whole desktop (every monitor, laid out as they are), or one window, to a video file,
+using jff's `ext_desktop_image_capture_source_manager_v1` (or a window source from
+`ext-foreign-toplevel-list-v1`) and `ext-image-copy-capture-v1`.
 
 It has two ways to encode. The GPU path is the one meant for multi-monitor recording with
 performance. The CPU path is the fallback.
@@ -106,6 +107,8 @@ python3 tools/desktop-record/desktop-record.py --fps 60 --cursor
 python3 tools/desktop-record/desktop-record.py --gpu on --codec hevc_vaapi --crf 26
 python3 tools/desktop-record/desktop-record.py --gpu off --codec libx265 --crf 28 --preset veryfast
 python3 tools/desktop-record/desktop-record.py --linear           # GPU won't import tiled buffers
+python3 tools/desktop-record/desktop-record.py --list-windows     # the open windows
+python3 tools/desktop-record/desktop-record.py --window 42        # one window
 ```
 
 Run it inside the jff session (`WAYLAND_DISPLAY` set).
@@ -123,7 +126,32 @@ Run it inside the jff session (`WAYLAND_DISPLAY` set).
 | `--ffmpeg-args "..."` | Extra ffmpeg options, CPU path only.                                                                                |
 | `--linear`            | GPU path: only linear buffers. Try it if the helper can't import the buffer.                                        |
 | `--encoder PATH`      | Path of `jff-desktop-encode`.                                                                                       |
+| `--list-windows`      | Print the open windows (id, app id, title) and exit.                                                                |
+| `--window ID`         | Record the window with this id (`42` or `jff-42`).                                                                  |
+| `--app-id APP`        | Record the window with this app id (exact match).                                                                   |
+| `--title TEXT`        | Record the window whose title contains `TEXT` (any case). With `--window` and `--app-id`, all must match.          |
 | `--quiet`             | No progress line every 5 seconds.                                                                                   |
+
+## Recording one window
+
+List the windows. The first column is the id, the same one `jff msg windows` reports as `id`:
+
+```
+$ python3 tools/desktop-record/desktop-record.py --list-windows
+1        foot                     build log
+3        firefox                  Docs
+```
+
+Choose one with `--window ID`, or with `--app-id` and `--title`. If nothing matches, or more than
+one window does, the script stops and lists the windows that matched, never picking one for you.
+Then record it:
+
+```
+python3 tools/desktop-record/desktop-record.py --window 3 --seconds 10 --out /tmp/w.mp4
+```
+
+The picture is that window alone on a transparent background. The recording ends, and the file is
+finished, when the window closes.
 
 ## Checking that the GPU is used
 
@@ -139,7 +167,8 @@ While recording, `pgrep -a jff-desktop-encode` should list the helper and there 
   limits with `ffmpeg -hide_banner -h encoder=hevc_vaapi`.
 - **`importing the buffer into VAAPI`**: the GPU won't take that dmabuf modifier. Try `--linear`.
 - **`jff offers no dmabuf for the desktop`**: jff is not on the TTY backend, or it was built
-  without the desktop dmabuf support.
+  without the desktop dmabuf support. For a window the message says `the window`: the jff is
+  too old to offer dmabuf for window sources (see "Limits").
 - **`jff-desktop-encode is not built`**: run `make` in `desktop-encode/`.
 - **Wrong colours**: the conversion is BT.709 limited range (`scale_vaapi` options
   `out_color_matrix` and `out_range`, ffmpeg 6.0 or newer). An older ffmpeg rejects them.
@@ -167,3 +196,10 @@ If the script dies, the helper treats the closed socket as a stop and finishes t
 - Audio only on the GPU path (`--audio SOURCE`, one source; no mixing of two).
 - Monitors with a lower scale are drawn at the highest scale of any monitor, so their picture is
   sharp rather than stretched, and gaps between monitors are transparent black.
+- A window resize changes the size of the picture, so it starts a new file (`-2`, `-3`, ...).
+- No cursor in a window picture: `--cursor` is ignored with a warning.
+- A window picture is always 8 bits (an HDR window is tone-mapped). Its pixels are premultiplied,
+  so what is transparent is black in the file.
+- The GPU path and `--audio` for a window need a jff that offers dmabuf for window sources.
+  Without it the window is recorded on the CPU path (`--gpu on` stops with the reason).
+- A window that is covered, or on another workspace, is still recorded.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Screen recorder for the whole desktop (ext_desktop_image_capture_source_manager_v1). Plain
-Python 3, speaks the wire protocol itself. Two ways to encode:
+"""Screen recorder for the whole desktop, or for one window. Plain Python 3, speaks the wire protocol itself.
+The desktop is ext_desktop_image_capture_source_manager_v1, a window comes from ext-foreign-toplevel-list
+and ext_foreign_toplevel_image_capture_source_manager_v1. Two ways to encode:
 
 GPU (the default when it can): jff draws every monitor into a dmabuf that this script allocated
 on the GPU (GBM), and jff-desktop-encode, a small native helper, imports that dmabuf into VAAPI,
@@ -23,6 +24,9 @@ cut off.
     python3 tools/desktop-record/desktop-record.py --gpu on --codec hevc_vaapi --crf 26
     python3 tools/desktop-record/desktop-record.py --gpu off --codec libx265 --crf 28 --preset veryfast
     python3 tools/desktop-record/desktop-record.py --linear                 # if the GPU won't import tiled buffers
+    python3 tools/desktop-record/desktop-record.py --list-windows           # the open windows and their ids
+    python3 tools/desktop-record/desktop-record.py --window 42 --seconds 10 --out /tmp/w.mp4
+    python3 tools/desktop-record/desktop-record.py --app-id foot --title build
 
 --crf is the quality of both paths (the quantizer of the VAAPI encoders), lower is better.
 --ffmpeg-args and --preset are for the CPU path only. A line with the rate is printed every 5
@@ -31,6 +35,12 @@ seconds (--quiet turns it off).
 When a monitor is added, removed or changed, the size of the picture changes: the file is
 closed and a new one is started, with -2, -3, ... in its name. The recording ends when the
 last monitor goes away. Audio (--audio) is recorded on the GPU path only.
+
+Window mode (--window ID, --app-id APP, --title TEXT; --list-windows prints the ids): the picture is
+that window alone on a transparent background, wherever it is (another workspace, covered by another
+window), without the cursor. The recording ends when the window closes. A resize changes the size of
+the picture, so it starts a new file like a monitor change does. The GPU path and --audio need a jff
+that offers dmabuf for window sources, else the window is recorded on the CPU path.
 """
 
 import argparse
@@ -52,6 +62,8 @@ WL_SHM_ARGB8888, WL_SHM_XRGB8888 = 0, 1
 OPTION_PAINT_CURSORS = 1
 FAIL_REASONS = {0: "unknown", 1: "buffer_constraints", 2: "stopped"}
 DESKTOP_MANAGER = "ext_desktop_image_capture_source_manager_v1"
+WINDOW_MANAGER = "ext_foreign_toplevel_image_capture_source_manager_v1"
+TOPLEVEL_LIST = "ext_foreign_toplevel_list_v1"
 COPY_MANAGER = "ext_image_copy_capture_manager_v1"
 DMABUF_MANAGER = "zwp_linux_dmabuf_v1"
 FOURCC_ARGB8888, FOURCC_XRGB8888 = 0x34325241, 0x34325258
@@ -242,6 +254,9 @@ class Wire:
 class Recorder:
     def __init__(self, args):
         self.args = args
+        self.window_mode = bool(args.window or args.app_id or args.title)
+        self.toplevels = None
+        self.handles = {}
         runtime = os.environ.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
         display = os.environ.get("WAYLAND_DISPLAY", "wayland-0")
         path = display if os.path.isabs(display) else os.path.join(runtime, display)
@@ -337,10 +352,33 @@ class Recorder:
             self.globals.setdefault(interface, []).append((num, version))
         elif opcode == 0 and obj in self.callbacks:
             self.done.add(obj)
+        elif obj == self.toplevels and opcode == 0:
+            (handle,) = struct.unpack_from("<I", body)
+            self.handles[handle] = {
+                "identifier": "",
+                "app_id": "",
+                "title": "",
+                "done": False,
+                "closed": False,
+            }
+        elif obj in self.handles:
+            self.on_handle(self.handles[obj], opcode, body)
         elif obj == self.session:
             self.on_session(opcode, body)
         elif obj == self.frame:
             self.on_frame(opcode, body)
+
+    def on_handle(self, info, opcode, body):
+        if opcode == 0:
+            info["closed"] = True
+        elif opcode == 1:
+            info["done"] = True
+        elif opcode == 2:
+            info["title"] = read_string(body, 0)[0]
+        elif opcode == 3:
+            info["app_id"] = read_string(body, 0)[0]
+        elif opcode == 4:
+            info["identifier"] = read_string(body, 0)[0]
 
     def on_session(self, opcode, body):
         if opcode == 0:
@@ -373,21 +411,80 @@ class Recorder:
             (reason,) = struct.unpack_from("<I", body)
             self.frame_state = ("failed", FAIL_REASONS.get(reason, str(reason)))
 
+    def window_list(self):
+        """The open windows (handles that are complete and not closed), by id."""
+        windows = []
+        for handle, info in self.handles.items():
+            if info["done"] and not info["closed"]:
+                ident = info["identifier"]
+                windows.append(dict(info, handle=handle, id=ident.removeprefix("jff-")))
+        return windows
+
+    def load_windows(self):
+        """Bind the toplevel list and wait until every window has told what it is."""
+        self.toplevels = self.bind(TOPLEVEL_LIST, 1)
+        # A handle's events end with `done`, which comes after the `toplevel` that made it.
+        for _ in range(3):
+            self.roundtrip()
+
+    def pick_window(self):
+        """The handle of the one window the options choose, or stop saying why not."""
+        args = self.args
+        windows = self.window_list()
+        found = [
+            w
+            for w in windows
+            if (not args.window or w["id"] == args.window.strip().removeprefix("jff-"))
+            and (not args.app_id or w["app_id"] == args.app_id)
+            and (not args.title or args.title.lower() in w["title"].lower())
+        ]
+        if not found:
+            die("no window matches\n" + format_windows(windows))
+        if len(found) > 1:
+            die(
+                "more than one window matches, choose one with --window ID\n"
+                + format_windows(found)
+            )
+        return found[0]["handle"]
+
+    def list_windows(self):
+        self.send(DISPLAY, 1, u32(REGISTRY))
+        self.roundtrip()
+        if TOPLEVEL_LIST not in self.globals:
+            die("the compositor does not advertise %s" % TOPLEVEL_LIST)
+        self.load_windows()
+        print(format_windows(self.window_list()))
+
     def connect(self):
         self.send(DISPLAY, 1, u32(REGISTRY))
         self.roundtrip()
-        for interface in (DESKTOP_MANAGER, COPY_MANAGER, "wl_shm"):
+        needed = (DESKTOP_MANAGER, COPY_MANAGER, "wl_shm")
+        if self.window_mode:
+            needed = (TOPLEVEL_LIST, WINDOW_MANAGER, COPY_MANAGER, "wl_shm")
+        for interface in needed:
             if interface not in self.globals:
                 die("the compositor does not advertise %s" % interface)
         self.shm = self.bind("wl_shm", 1)
         if DMABUF_MANAGER in self.globals and self.globals[DMABUF_MANAGER][0][1] >= 2:
             self.dmabuf = self.bind(DMABUF_MANAGER, 3)
-        desktop = self.bind(DESKTOP_MANAGER, 1)
+        if self.window_mode:
+            self.load_windows()
+            handle = self.pick_window()
+            manager = self.bind(WINDOW_MANAGER, 1)
+        else:
+            manager = self.bind(DESKTOP_MANAGER, 1)
         copy = self.bind(COPY_MANAGER, 1)
         source = self.alloc()
-        self.send(desktop, 0, u32(source))
+        if self.window_mode:
+            self.send(manager, 0, u32(source, handle))
+        else:
+            self.send(manager, 0, u32(source))
         self.session = self.alloc()
         options = OPTION_PAINT_CURSORS if self.args.cursor else 0
+        if self.window_mode and self.args.cursor:
+            # The cursor is not part of a window's picture, so there is nothing to paint.
+            say("desktop-record: --cursor is ignored, a window picture has no cursor")
+            options = 0
         self.send(copy, 0, u32(self.session, source, options))
         deadline = time.monotonic() + 5
         while not (self.configured or self.session_stopped):
@@ -395,6 +492,11 @@ class Recorder:
                 die("the session never told its buffer constraints")
             self.pump(0.25)
         if self.session_stopped:
+            if self.window_mode:
+                die(
+                    "the session was stopped at once (the window has nothing on screen "
+                    "yet, or was closed)"
+                )
             die("the session was stopped at once (no monitor is on?)")
 
     def release_buffer(self):
@@ -421,7 +523,10 @@ class Recorder:
         width, height = self.size
         if self.dmabuf is None or self.dma_device is None:
             raise GpuError(
-                "jff offers no dmabuf for the desktop (is it the TTY backend?)"
+                "jff offers no dmabuf for the window (is it the TTY backend, and does "
+                "this jff offer dmabuf for window sources?)"
+                if self.window_mode
+                else "jff offers no dmabuf for the desktop (is it the TTY backend?)"
             )
         fmt = next(
             (f for f in (FOURCC_XRGB8888, FOURCC_ARGB8888) if f in self.dma_formats),
@@ -807,7 +912,10 @@ class Recorder:
                     self.rebuild()
             self.report()
         if self.session_stopped:
-            say("the compositor ended the capture (no monitor left)")
+            if self.window_mode:
+                say("the window was closed, the capture ended")
+            else:
+                say("the compositor ended the capture (no monitor left)")
         self.abort_frame()
         self.stop_encoder()
         self.release_buffer()
@@ -818,8 +926,24 @@ class Recorder:
         )
 
 
+def format_windows(windows):
+    """One line per window: id, app id and title. Says so when there is none."""
+    if not windows:
+        return "no windows are open"
+    return "\n".join(
+        "%-8s %-24s %s" % (w["id"], w["app_id"][:24], w["title"]) for w in windows
+    )
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__.split("\n")[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""window mode (the picture is that window alone, without the cursor):
+  desktop-record.py --list-windows
+  desktop-record.py --window 42 --seconds 10 --out /tmp/w.mp4
+  desktop-record.py --app-id foot --title build --gpu on""",
+    )
     parser.add_argument(
         "--out", default="/tmp/desktop-record.mp4", help="file to write"
     )
@@ -869,8 +993,30 @@ def main():
     parser.add_argument(
         "--ffmpeg-args", default="", help="more ffmpeg options, before the file"
     )
+    parser.add_argument(
+        "--list-windows",
+        action="store_true",
+        help="print the open windows (id, app id, title) and exit",
+    )
+    parser.add_argument(
+        "--window",
+        default="",
+        metavar="ID",
+        help="record the window with this id (42 or jff-42, see --list-windows)",
+    )
+    parser.add_argument(
+        "--app-id", default="", help="record the window with this app id (exact)"
+    )
+    parser.add_argument(
+        "--title",
+        default="",
+        help="record the window whose title contains this text (any case)",
+    )
     parser.add_argument("--quiet", action="store_true", help="no progress lines")
     args = parser.parse_args()
+    if args.list_windows:
+        Recorder(args).list_windows()
+        return
     if args.fps < 1:
         die("--fps must be at least 1")
     if args.gpu != "on" and shutil.which("ffmpeg") is None:
