@@ -8,8 +8,11 @@
 //! it got from `ext-foreign-toplevel-list` (see `ext_foreign_toplevel.rs`). A window source
 //! stands for the window whose identifier is `jff-<window id>`. Its picture is the window alone on
 //! a transparent background, same as `JffState::capture_window` in `screenshot.rs`, wherever
-//! the window is (other workspace, covered by another window). The session ends when the
-//! window closes.
+//! the window is (other workspace, covered by another window). On the TTY backend it is offered in
+//! `Argb8888` and `Xrgb8888` dmabufs too: a client that allocates its buffer that way gets the
+//! window drawn into it on the GPU, with no readback and no copy
+//! (`capture_window_into_tracked`), and damage comes from the render elements. The session ends
+//! when the window closes.
 //!
 //! The whole desktop (`ext_desktop_image_capture_source_manager_v1`, bindings in
 //! `ext_desktop_image_capture_source_bindings.rs`, not in a published wayland-protocols yet):
@@ -33,7 +36,7 @@
 //! HDR mode `Argb2101010` and `Abgr2101010` as well, where it can): a client that
 //! allocates its buffer that way gets the monitor drawn straight into it, with no readback or
 //! copy. The buffer is always drawn whole (a client's buffers are not all the same one), the
-//! damage sent with it is not: see "Damage". Windows and the winit backend stay on `wl_shm`.
+//! damage sent with it is not: see "Damage". The winit backend stays on `wl_shm`.
 //!
 //! HDR: the 8-bit formats always get the sRGB picture a screenshot file has, so a client that
 //! knows nothing about HDR is never handed a washed-out one. A client that asks for a 10-bit
@@ -51,9 +54,12 @@
 //! For a monitor in 8 bits (`wl_shm` or dmabuf) that is done on the render elements, not on
 //! pixels: the session's `DamageTrack` says which boxes changed since the last frame the session
 //! got. No change keeps the frame pending without drawing or reading anything back, a change goes
-//! out with those boxes as its damage. A monitor in HDR mode and a window are drawn, read back
-//! and compared with the last picture (`damage_between`): the same picture keeps the frame
-//! pending, a different one goes out with the box around the pixels that changed.
+//! out with those boxes as its damage. The same goes for a window drawn into a dmabuf: moving it
+//! changes nothing (it is drawn with its geometry corner at (0, 0)), a commit that changes
+//! pixels goes out with the boxes it touched. A monitor in HDR mode, and a window written to a
+//! `wl_shm` buffer, are drawn, read back and compared with the last picture (`damage_between`):
+//! the same picture keeps the frame pending, a different one goes out with the box around the
+//! pixels that changed.
 //!
 //! Cursor: `paint_cursors` is honored for monitors on the TTY backend (where jff draws the
 //! cursor), a window picture never has one. A client that wants the cursor apart from the
@@ -686,6 +692,9 @@ impl JffState {
         if matches!(target, Target::Desktop) {
             return self.service_desktop_dmabuf(entry, frame, wanted, dmabuf);
         }
+        if let Target::Window(window) = target {
+            return self.service_window_dmabuf(entry, window, frame, wanted, dmabuf);
+        }
         let Target::Output(output) = target else {
             frame.fail(CaptureFailureReason::BufferConstraints);
             return true;
@@ -821,6 +830,52 @@ impl JffState {
         true
     }
 
+    /// Answer `frame` with a picture of `window` drawn into the client's `dmabuf`. 8 bits only:
+    /// the picture of a window has an alpha channel that 2 bits don't carry.
+    fn service_window_dmabuf(
+        &mut self,
+        entry: &mut CaptureSession,
+        window: &Window,
+        frame: Frame,
+        wanted: Option<Arc<Described>>,
+        mut dmabuf: Dmabuf,
+    ) -> bool {
+        if !matches!(dmabuf.format().code, Fourcc::Argb8888 | Fourcc::Xrgb8888) {
+            frame.fail(CaptureFailureReason::BufferConstraints);
+            return true;
+        }
+        if !description_fits(wanted.as_deref(), false) {
+            tracing::warn!(
+                "image-copy-capture: the frame's image description is not what it is drawn as"
+            );
+            frame.fail(CaptureFailureReason::Unknown);
+            return true;
+        }
+        let seen = Seen::Window(window_signature(window));
+        // Nothing is drawn while no surface of the window can have changed since the last picture.
+        if matches!(entry.last, Some(Last::Dmabuf)) && entry.seen.as_ref() == Some(&seen) {
+            entry.pending = Some(frame);
+            return true;
+        }
+        match self.capture_window_into_tracked(window, &mut dmabuf, &mut entry.damage) {
+            Ok(Some(damage)) => {
+                entry.seen = Some(seen);
+                entry.last = Some(Last::Dmabuf);
+                frame.success(Transform::Normal, damage, monotonic_now());
+            }
+            Ok(None) => {
+                entry.seen = Some(seen);
+                entry.last = Some(Last::Dmabuf);
+                entry.pending = Some(frame);
+            }
+            Err(why) => {
+                tracing::warn!("image-copy-capture: {why}");
+                frame.fail(CaptureFailureReason::Unknown);
+            }
+        }
+        true
+    }
+
     /// Answer `frame` with a picture of the monitor in 8 bits, written to its `wl_shm` `buffer`.
     /// What changed comes from the session's `DamageTrack`: when nothing did, nothing is drawn
     /// or read back and the frame stays pending.
@@ -883,7 +938,11 @@ impl JffState {
             }
             Target::Window(window) => {
                 let (_, size) = self.window_capture_size(window).ok()?;
-                Some(buffer_constraints((size.w, size.h), &[], None))
+                Some(buffer_constraints(
+                    (size.w, size.h),
+                    &[],
+                    self.dmabuf_constraints(false),
+                ))
             }
             // 8 bits, and dmabuf where monitors offer it: see the module docs.
             Target::Desktop => {

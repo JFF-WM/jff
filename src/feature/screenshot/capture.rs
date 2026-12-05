@@ -1492,6 +1492,50 @@ impl JffState {
         )
     }
 
+    /// A picture of `window` (as [`JffState::capture_window`] makes it) drawn straight into the
+    /// client's `dmabuf`: nothing is read back and nothing is copied on the CPU. Pixels are
+    /// premultiplied and the background is transparent.
+    ///
+    /// Like [`JffState::capture_desktop_into_tracked`], it only draws when `track` says the
+    /// picture changed since the last ask, and then returns the boxes that changed (the whole
+    /// buffer is drawn, a client's buffers are not all the same one). `None` when nothing
+    /// changed. Moving the window changes nothing: its elements are drawn with the geometry corner
+    /// at (0, 0).
+    pub(crate) fn capture_window_into_tracked(
+        &mut self,
+        window: &Window,
+        dmabuf: &mut Dmabuf,
+        track: &mut DamageTrack,
+    ) -> Result<Option<Vec<Rectangle<i32, BufferCoords>>>, String> {
+        // A picture in a stream is sRGB.
+        let color = crate::protocol::color_management::capture_color(&self.config);
+        let (elements, scale, size) = self.window_surface_elements(window, color, 1.0)?;
+        let size = (size.w, size.h);
+        let buffer = dmabuf.size();
+        if (buffer.w, buffer.h) != size {
+            return Err(format!(
+                "the buffer is {}x{}, the picture {}x{}",
+                buffer.w, buffer.h, size.0, size.1
+            ));
+        }
+        let damage = track.advance(size, scale, &elements);
+        if damage.is_empty() {
+            return Ok(None);
+        }
+        if let Err(why) = render_to_dmabuf(
+            self.backend.renderer(),
+            dmabuf,
+            size,
+            scale,
+            &elements,
+            [0.0; 4],
+        ) {
+            track.reset();
+            return Err(why);
+        }
+        Ok(Some(damage))
+    }
+
     /// The surfaces of `window` and its menus, drawn with its geometry corner at (0, 0) and
     /// converted to `color`, with the scale and pixel size of the picture they make.
     ///
