@@ -1224,18 +1224,21 @@ impl JffState {
                 origin,
                 rect,
             ));
-            // input method candidates sit above windows and panels
-            let input_popups = crate::protocol::text_input::place_input_popups(
-                &self.text_input,
-                &self.desk,
-                &self.outputs,
-            );
-            elements.extend(crate::protocol::text_input::input_popup_elements(
-                &mut *renderer,
-                &input_popups,
-                rect,
-                scale,
-            ));
+        }
+        // input method candidates sit above windows and panels, in every picture: a recording
+        // of the screen shows what the person typing sees
+        let input_popups = crate::protocol::text_input::place_input_popups(
+            &self.text_input,
+            &self.desk,
+            &self.outputs,
+        );
+        elements.extend(crate::protocol::text_input::input_popup_elements(
+            &mut *renderer,
+            &input_popups,
+            rect,
+            scale,
+        ));
+        if screen {
             // while an area screenshot is open here, the frozen frame replaces layers and windows
             if let Some(ui) = self.screenshot.as_ref().filter(|ui| ui.shows(output)) {
                 elements.extend(screenshot_elements(&mut *renderer, ui));
@@ -1246,6 +1249,12 @@ impl JffState {
                     _color_scope: color_scope,
                 });
             }
+        }
+        // the accent, suggestion and emoji popup, drawn by jff itself, goes with the screen
+        if self.key_popup.is_open() {
+            let fonts = self.osd.fonts();
+            self.key_popup
+                .elements(&mut *renderer, output, fonts, &mut elements);
         }
         // The same pieces in the same order as `render_crtc`, so the picture has what the screen
         // has: blur behind translucent windows and panels, rounded corners, borders.
