@@ -1,4 +1,5 @@
-//! Keys pressed from the IPC: `jff msg type-key KEY` and `jff msg hold-key KEY MS`.
+//! Keys and the wheel from the IPC: `jff msg type-key KEY`, `jff msg hold-key KEY MS` and
+//! `jff msg scroll up|down|left|right [N]`.
 //!
 //! The keys go through [`JffState::keyboard_key`], the path of a key the key engine makes up
 //! (tap-hold). So bindings, the overview, the pickers and the focused client all see them as
@@ -11,10 +12,12 @@
 
 use std::time::Duration;
 
-use smithay::backend::input::{InputTime, KeyState, Keycode};
+use smithay::backend::input::{Axis, AxisSource, InputTime, KeyState, Keycode};
 use smithay::input::keyboard::{xkb, KeyboardSource};
+use smithay::input::pointer::AxisFrame;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 
+use crate::ipc::ScrollDirection;
 use crate::primitives::tap_hold::key_code;
 use crate::state::JffState;
 
@@ -101,6 +104,47 @@ impl JffState {
             return Err("could not start the timer that releases the key".to_string());
         }
         Ok(())
+    }
+
+    /// Turn the wheel `clicks` notches in `direction`, where the pointer is. Each notch is one
+    /// 120 step of a wheel (15 px of the continuous value), sent as a physical wheel sends it, so
+    /// the zoom, the overview and a tab strip see it before the window under the pointer does.
+    pub(crate) fn inject_scroll(&mut self, direction: ScrollDirection, clicks: u32) {
+        // Idle tools (ext-idle-notify) measure time since the last input, this is one.
+        self.idle_notifier_state.notify_activity(&self.seat);
+        self.cursor_pointer_activity();
+        self.hotkey_input_seen(None);
+        // A wheel notch down or to the right is a positive value.
+        let (axis, sign) = match direction {
+            ScrollDirection::Up => (Axis::Vertical, -1.0),
+            ScrollDirection::Down => (Axis::Vertical, 1.0),
+            ScrollDirection::Left => (Axis::Horizontal, -1.0),
+            ScrollDirection::Right => (Axis::Horizontal, 1.0),
+        };
+        let source = AxisSource::Wheel;
+        let (amount, v120) = (sign * 15.0, sign * 120.0);
+        for _ in 0..clicks {
+            // jff's own uses of the vertical wheel, as for a physical one.
+            if axis == Axis::Vertical
+                && (self.zoom_scroll(source, amount, Some(v120), false)
+                    || self.overview_scroll(source, amount, Some(v120), false)
+                    || self.tab_scroll(source, amount, Some(v120), false))
+            {
+                continue;
+            }
+            let pointer = self.pointer();
+            // Not to a frozen app: what it is sent waits until it thaws and crashes it then.
+            if pointer.current_focus().is_some_and(|s| self.is_frozen(&s)) {
+                return;
+            }
+            let frame = AxisFrame::new(InputTime::now())
+                .source(source)
+                .value(axis, amount)
+                .v120(axis, v120 as i32);
+            self.stamp_pointer();
+            pointer.axis(self, frame);
+            pointer.frame(self);
+        }
     }
 
     /// Let go of `codes`, the last pressed first.

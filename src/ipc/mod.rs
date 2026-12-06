@@ -43,6 +43,7 @@
 //! dpms [on|off|toggle|get] [MONITOR]  switch monitors off and on (their power, as `wlopm` does): one monitor (an output name as `outputs` lists it), every monitor without MONITOR. `toggle` switches everything off when any monitor of the choice is on, else on. `get` (also without arguments) only reads. Reply `{"ok":true,"outputs":[{"name":"DP-1","powered":false}],"failed":[]}`, `failed` names the monitors that could not be switched (it is an error when none could: jff does not drive the monitor directly, another VT is in front or it has no DPMS property). A monitor `dpms off` switched off comes back on with the next key press, button, scroll, pointer motion or touch (not within half a second of the command, so the release of the key bound to it does not wake it), or with `dpms on`. A monitor a client switched off over wlr-output-power-management is left to that client
 //! cursor-size [get|set N|up [N]|down [N]|reset]  the mouse cursor's size: read it, set it to N px (1 to 512), move it by N px (4 without N, kept within 1 to 512) or put the config file's back, reply `{"ok":true,"size":32,"theme":"default","overridden":true}`. A size set this way lasts until `reload-config` or `cursor-size reset`. It applies at once to the cursor jff draws (every client that uses the themed cursor or `wp_cursor_shape`), a program that loads its own cursor theme keeps its size until it is started again, as with a changed `cursor { size }`
 //! click left|right|middle    press and release that button where the pointer is
+//! scroll up|down|left|right [N]  turn the mouse wheel N notches (1 without N, 1 to 100) where the pointer is, reply `{"ok":true,"direction":"down","clicks":3,"x":960,"y":540}`. It takes the path of a real wheel: the window under the pointer gets it as a wheel scroll (`wl_pointer.axis_value120`), and the zoom, the overview and a tab strip handle it as they handle a physical wheel
 //! type-key KEY               press and release a key (`a`, `A`, `Return`, `F5`, `ctrl+c`, `ctrl+shift+t`)
 //! hold-key KEY MS            press a key, hold it for MS milliseconds (1 to 60000), then release it
 //! toggle-overview            open the window overview, or close it when it is open
@@ -523,6 +524,29 @@ pub enum Stick {
     Toggle,
 }
 
+/// The directions `scroll` turns the wheel in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl ScrollDirection {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
+
+/// The most notches one `scroll` turns.
+pub const MAX_SCROLL_CLICKS: u32 = 100;
+
 /// The buttons `click` can press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClickButton {
@@ -684,6 +708,8 @@ pub enum Request {
     Brightness(Option<crate::feature::brightness::Change>, Option<String>),
     /// `click left|right|middle`: a press and release at the pointer.
     Click(ClickButton),
+    /// `scroll up|down|left|right [N]`: turn the wheel N notches where the pointer is.
+    Scroll(ScrollDirection, u32),
     /// `type-key KEY`: a press and release of a key, as typed (`a`, `Return`, `ctrl+c`).
     TypeKey(String),
     /// `hold-key KEY MS`: press a key, and release it after MS milliseconds.
@@ -726,6 +752,16 @@ pub enum CursorSizeOp {
     Reset,
 }
 
+/// The word of `scroll up|down|left|right`, already checked by the caller.
+fn parse_scroll_direction(word: &str) -> ScrollDirection {
+    match word {
+        "up" => ScrollDirection::Up,
+        "down" => ScrollDirection::Down,
+        "left" => ScrollDirection::Left,
+        _ => ScrollDirection::Right,
+    }
+}
+
 /// The word of `dpms on|off|toggle|get`, already checked by the caller.
 fn parse_dpms_op(word: &str) -> DpmsOp {
     match word {
@@ -751,7 +787,7 @@ fn parse_cursor_size_number(word: &str) -> Result<i32, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, cursor-size, click, type-key, hold-key, toggle-overview, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, cursor-size, click, scroll, type-key, hold-key, toggle-overview, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1081,6 +1117,23 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("click", ["right"]) => return Ok(Request::Click(ClickButton::Right)),
         ("click", ["middle"]) => return Ok(Request::Click(ClickButton::Middle)),
         ("click", _) => return Err("click needs left, right or middle".to_string()),
+        ("scroll", [direction @ ("up" | "down" | "left" | "right")]) => {
+            return Ok(Request::Scroll(parse_scroll_direction(direction), 1));
+        }
+        ("scroll", [direction @ ("up" | "down" | "left" | "right"), clicks]) => {
+            let clicks = match clicks.parse::<u32>() {
+                Ok(n) if (1..=MAX_SCROLL_CLICKS).contains(&n) => n,
+                _ => {
+                    return Err(format!(
+                        "{clicks:?} is not a number of notches from 1 to {MAX_SCROLL_CLICKS}"
+                    ))
+                }
+            };
+            return Ok(Request::Scroll(parse_scroll_direction(direction), clicks));
+        }
+        ("scroll", _) => {
+            return Err("scroll needs up, down, left or right and optionally a number of notches".to_string());
+        }
         ("type-key", [key]) => return Ok(Request::TypeKey((*key).to_string())),
         ("type-key", _) => {
             return Err("type-key needs one key, like a, Return or ctrl+c".to_string());
@@ -1819,6 +1872,20 @@ impl JffState {
                     .unwrap_or_default();
                 Ok(format!(
                     "{{\"ok\":true,\"button\":\"{name}\",\"x\":{},\"y\":{}}}\n",
+                    at.x.round() as i32,
+                    at.y.round() as i32
+                ))
+            }
+            Request::Scroll(direction, clicks) => {
+                self.inject_scroll(direction, clicks);
+                let at = self
+                    .seat
+                    .get_pointer()
+                    .map(|p| p.current_location())
+                    .unwrap_or_default();
+                Ok(format!(
+                    "{{\"ok\":true,\"direction\":\"{}\",\"clicks\":{clicks},\"x\":{},\"y\":{}}}\n",
+                    direction.name(),
                     at.x.round() as i32,
                     at.y.round() as i32
                 ))
@@ -3062,6 +3129,7 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
                 "read or change the cursor size",
             ),
             ("click left|right|middle", "click a button"),
+            ("scroll up|down|left|right [N]", "turn the mouse wheel"),
             ("type-key KEY", "press and release a key, like a or ctrl+c"),
             ("hold-key KEY MS", "hold a key for MS milliseconds"),
             ("toggle-overview", "open or close the overview"),

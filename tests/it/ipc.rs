@@ -902,6 +902,40 @@ fn hdr_set_refuses_what_the_config_would_refuse() {
 }
 
 #[test]
+fn scroll_is_parsed() {
+    use jff_wm::ipc::ScrollDirection;
+    assert_eq!(
+        parse_request("scroll up"),
+        Ok(Request::Scroll(ScrollDirection::Up, 1))
+    );
+    assert_eq!(
+        parse_request("scroll down 5"),
+        Ok(Request::Scroll(ScrollDirection::Down, 5))
+    );
+    assert_eq!(
+        parse_request("scroll left 100"),
+        Ok(Request::Scroll(ScrollDirection::Left, 100))
+    );
+    assert_eq!(
+        parse_request("scroll right 2"),
+        Ok(Request::Scroll(ScrollDirection::Right, 2))
+    );
+    for line in [
+        "scroll",
+        "scroll sideways",
+        "scroll up 0",
+        "scroll up 101",
+        "scroll up -1",
+        "scroll up many",
+        "scroll up 1 2",
+        "scroll 3 up",
+    ] {
+        assert!(parse_request(line).is_err(), "{line:?} was accepted");
+    }
+    assert!(COMMANDS.contains("scroll"));
+}
+
+#[test]
 fn output_enable_is_parsed() {
     use jff_wm::ipc::OutputOp;
     for (line, op) in [
