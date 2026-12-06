@@ -171,6 +171,10 @@ impl JffState {
     fn process_input_event_inner<B: InputBackend>(&mut self, event: InputEvent<B>) {
         // Idle tools (ext-idle-notify) measure time since the last input.
         self.idle_notifier_state.notify_activity(&self.seat);
+        // Monitors `jff msg dpms off` switched off come back with the next input.
+        if self.output_power.waits_for_input() && wakes_monitors(&event) {
+            self.wake_dpms_outputs();
+        }
         // The cursor is for whatever was used last: a finger has no use for one.
         match &event {
             InputEvent::TouchDown { .. } | InputEvent::TouchMotion { .. } => {
@@ -1381,6 +1385,20 @@ impl JffState {
             }
         }
         None
+    }
+}
+
+/// Input that switches the monitors `jff msg dpms off` switched off on again: a key going
+/// down (not its release), a button, scrolling, pointer motion or a touch.
+fn wakes_monitors<B: InputBackend>(event: &InputEvent<B>) -> bool {
+    match event {
+        InputEvent::Keyboard { event } => event.state() == KeyState::Pressed,
+        InputEvent::PointerMotion { .. }
+        | InputEvent::PointerMotionAbsolute { .. }
+        | InputEvent::PointerButton { .. }
+        | InputEvent::PointerAxis { .. }
+        | InputEvent::TouchDown { .. } => true,
+        _ => false,
     }
 }
 

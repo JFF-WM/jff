@@ -902,6 +902,31 @@ fn hdr_set_refuses_what_the_config_would_refuse() {
 }
 
 #[test]
+fn dpms_is_parsed() {
+    use jff_wm::ipc::DpmsOp;
+    assert_eq!(parse_request("dpms"), Ok(Request::Dpms(DpmsOp::Get, None)));
+    assert_eq!(parse_request("dpms get"), Ok(Request::Dpms(DpmsOp::Get, None)));
+    assert_eq!(parse_request("dpms off"), Ok(Request::Dpms(DpmsOp::Off, None)));
+    assert_eq!(parse_request("dpms on"), Ok(Request::Dpms(DpmsOp::On, None)));
+    assert_eq!(
+        parse_request("dpms toggle"),
+        Ok(Request::Dpms(DpmsOp::Toggle, None))
+    );
+    assert_eq!(
+        parse_request("dpms off DP-1"),
+        Ok(Request::Dpms(DpmsOp::Off, Some("DP-1".to_string())))
+    );
+    assert_eq!(
+        parse_request("dpms get HDMI-A-1"),
+        Ok(Request::Dpms(DpmsOp::Get, Some("HDMI-A-1".to_string())))
+    );
+    for line in ["dpms DP-1", "dpms sleep", "dpms off DP-1 DP-2", "dpms DP-1 off"] {
+        assert!(parse_request(line).is_err(), "{line:?} was accepted");
+    }
+    assert!(COMMANDS.contains("dpms"));
+}
+
+#[test]
 fn cursor_size_is_parsed() {
     use jff_wm::ipc::CursorSizeOp;
     let parsed = |line| parse_request(line);

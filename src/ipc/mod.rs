@@ -40,7 +40,8 @@
 //! move-to-monitor TARGET [ID]  send a window (the focused one without an ID) to another monitor, the keyboard and the pointer follow
 //! move-workspace-to-monitor TARGET  trade the workspace the pointer's monitor shows with the one TARGET shows (needs `workspaces { per-output }`)
 //! move-cursor X Y            put the pointer at X, Y (pixels in the shared space, like events)
-//! cursor-size [get|set N|up [N]|down [N]|reset]  the mouse cursor's size: read it, set it to N px (1 to 512), move it by N px (4 without N, kept within 1 to 512) or put the config file's back, reply `{"ok":true,"size":32,"theme":"default","overridden":true}`. A size set this way lasts until `reload-config` or `cursor-size reset`. It applies at once to the cursor jff draws (every client that uses the themed cursor or `wp_cursor_shape`); a program that loads its own cursor theme keeps its size until it is started again, as with a changed `cursor { size }`
+//! dpms [on|off|toggle|get] [MONITOR]  switch monitors off and on (their power, as `wlopm` does): one monitor (an output name as `outputs` lists it), every monitor without MONITOR. `toggle` switches everything off when any monitor of the choice is on, else on. `get` (also without arguments) only reads. Reply `{"ok":true,"outputs":[{"name":"DP-1","powered":false}],"failed":[]}`, `failed` names the monitors that could not be switched (it is an error when none could: jff does not drive the monitor directly, another VT is in front or it has no DPMS property). A monitor `dpms off` switched off comes back on with the next key press, button, scroll, pointer motion or touch (not within half a second of the command, so the release of the key bound to it does not wake it), or with `dpms on`. A monitor a client switched off over wlr-output-power-management is left to that client
+//! cursor-size [get|set N|up [N]|down [N]|reset]  the mouse cursor's size: read it, set it to N px (1 to 512), move it by N px (4 without N, kept within 1 to 512) or put the config file's back, reply `{"ok":true,"size":32,"theme":"default","overridden":true}`. A size set this way lasts until `reload-config` or `cursor-size reset`. It applies at once to the cursor jff draws (every client that uses the themed cursor or `wp_cursor_shape`), a program that loads its own cursor theme keeps its size until it is started again, as with a changed `cursor { size }`
 //! click left|right|middle    press and release that button where the pointer is
 //! type-key KEY               press and release a key (`a`, `A`, `Return`, `F5`, `ctrl+c`, `ctrl+shift+t`)
 //! hold-key KEY MS            press a key, hold it for MS milliseconds (1 to 60000), then release it
@@ -649,6 +650,8 @@ pub enum Request {
     WindowThumbnail(u64, Option<(u32, u32)>),
     /// `move-cursor X Y`: put the pointer there (clamped to the monitors).
     MoveCursor(i32, i32),
+    /// `dpms [on|off|toggle|get] [MONITOR]`: switch monitors off and on, every monitor without a name.
+    Dpms(DpmsOp, Option<String>),
     /// `cursor-size [get|set N|up [N]|down [N]|reset]`: read or change the cursor size until the config is reloaded.
     CursorSize(CursorSizeOp),
     /// `toggle-overview`: open the overview, or close it when it is open.
@@ -687,6 +690,17 @@ pub enum Request {
     Watch(Vec<Group>),
 }
 
+/// What `dpms` asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DpmsOp {
+    /// Only read the power state.
+    Get,
+    On,
+    Off,
+    /// Off when any of the monitors is on, else on.
+    Toggle,
+}
+
 /// What `cursor-size` asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CursorSizeOp {
@@ -698,6 +712,16 @@ pub enum CursorSizeOp {
     By(i32),
     /// The config file's size again.
     Reset,
+}
+
+/// The word of `dpms on|off|toggle|get`, already checked by the caller.
+fn parse_dpms_op(word: &str) -> DpmsOp {
+    match word {
+        "on" => DpmsOp::On,
+        "off" => DpmsOp::Off,
+        "toggle" => DpmsOp::Toggle,
+        _ => DpmsOp::Get,
+    }
 }
 
 /// Step of `cursor-size up` and `down` without a number.
@@ -715,7 +739,7 @@ fn parse_cursor_size_number(word: &str) -> Result<i32, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, cursor-size, click, type-key, hold-key, toggle-overview, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, cursor-size, click, type-key, hold-key, toggle-overview, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -909,6 +933,19 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("hdr-get", _) => return Err("hdr-get needs a monitor".to_string()),
         ("hdr-reset", [monitor]) => return Ok(Request::HdrReset(monitor.to_string())),
         ("hdr-reset", _) => return Err("hdr-reset needs a monitor".to_string()),
+        ("dpms", [] | ["get"]) => return Ok(Request::Dpms(DpmsOp::Get, None)),
+        ("dpms", [op @ ("on" | "off" | "toggle")]) => {
+            return Ok(Request::Dpms(parse_dpms_op(op), None));
+        }
+        ("dpms", [op @ ("on" | "off" | "toggle" | "get"), monitor]) => {
+            return Ok(Request::Dpms(parse_dpms_op(op), Some(monitor.to_string())));
+        }
+        ("dpms", _) => {
+            return Err(
+                "dpms takes on, off, toggle or get and optionally a monitor (dpms off DP-1)"
+                    .to_string(),
+            );
+        }
         ("cursor-size", [] | ["get"]) => return Ok(Request::CursorSize(CursorSizeOp::Get)),
         ("cursor-size", ["set", n]) => {
             return Ok(Request::CursorSize(CursorSizeOp::Set(
@@ -1690,6 +1727,22 @@ impl JffState {
                         json_str(&output),
                     )),
                 }
+            }
+            Request::Dpms(op, monitor) => {
+                let report = self.dpms(op, monitor.as_deref())?;
+                let outputs: Vec<String> = report
+                    .outputs
+                    .iter()
+                    .map(|(name, powered)| {
+                        format!("{{\"name\":{},\"powered\":{powered}}}", json_str(name))
+                    })
+                    .collect();
+                let failed: Vec<String> = report.failed.iter().map(|n| json_str(n)).collect();
+                Ok(format!(
+                    "{{\"ok\":true,\"outputs\":[{}],\"failed\":[{}]}}\n",
+                    outputs.join(","),
+                    failed.join(","),
+                ))
             }
             Request::CursorSize(op) => {
                 let max = crate::config::MAX_CURSOR_SIZE;
@@ -2967,6 +3020,10 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("spawn PROGRAM [ARGS]", "run a program"),
             ("spawn-sh COMMAND LINE", "run a command line in the shell"),
             ("move-cursor X Y", "move the pointer"),
+            (
+                "dpms [on|off|toggle|get] [MONITOR]",
+                "switch monitors off and on",
+            ),
             (
                 "cursor-size [get|set N|up|down|reset]",
                 "read or change the cursor size",
