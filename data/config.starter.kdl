@@ -14,6 +14,10 @@
 // Programs started with jff (once, a reload does not run them again)
 // ---------------------------------------------------------------------------------------------
 
+// The wallpaper: jfbg shows the picture the installer put in ~/.config/jff. Change the file
+// after -i to use another one.
+sh-autostart "jfbg --daemon -i ~/.config/jff/fav.png"
+
 // jfshell is the desktop shell that comes with jff.
 autostart "@BINDIR@/jfshell"
 
