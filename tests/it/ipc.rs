@@ -902,6 +902,46 @@ fn hdr_set_refuses_what_the_config_would_refuse() {
 }
 
 #[test]
+fn cursor_size_is_parsed() {
+    use jff_wm::ipc::CursorSizeOp;
+    let parsed = |line| parse_request(line);
+    assert_eq!(parsed("cursor-size"), Ok(Request::CursorSize(CursorSizeOp::Get)));
+    assert_eq!(parsed("cursor-size get"), Ok(Request::CursorSize(CursorSizeOp::Get)));
+    assert_eq!(
+        parsed("cursor-size set 48"),
+        Ok(Request::CursorSize(CursorSizeOp::Set(48)))
+    );
+    assert_eq!(parsed("cursor-size up"), Ok(Request::CursorSize(CursorSizeOp::By(4))));
+    assert_eq!(parsed("cursor-size down"), Ok(Request::CursorSize(CursorSizeOp::By(-4))));
+    assert_eq!(
+        parsed("cursor-size up 10"),
+        Ok(Request::CursorSize(CursorSizeOp::By(10)))
+    );
+    assert_eq!(
+        parsed("cursor-size down 10"),
+        Ok(Request::CursorSize(CursorSizeOp::By(-10)))
+    );
+    assert_eq!(
+        parsed("cursor-size reset"),
+        Ok(Request::CursorSize(CursorSizeOp::Reset))
+    );
+    for line in [
+        "cursor-size set",
+        "cursor-size set 0",
+        "cursor-size set -3",
+        "cursor-size set 513",
+        "cursor-size set big",
+        "cursor-size up 0",
+        "cursor-size down x",
+        "cursor-size reset 1",
+        "cursor-size grow",
+    ] {
+        assert!(parse_request(line).is_err(), "{line:?} was accepted");
+    }
+    assert!(COMMANDS.contains("cursor-size"));
+}
+
+#[test]
 fn hdr_reset_is_parsed() {
     assert_eq!(
         parse_request("hdr-reset DP-1"),

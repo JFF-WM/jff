@@ -178,6 +178,9 @@ pub struct CursorManager {
     /// The theme and size jff was started with, used where the config says nothing.
     env_theme: Option<String>,
     env_size: Option<i32>,
+    /// A size `jff msg cursor-size` set while jff runs. It wins over the config file until
+    /// `reload-config` or `cursor-size reset` (see `set_size_override`).
+    size_override: Option<i32>,
     hide: CursorHide,
     /// The timer that hides the cursor after the pointer rests is running.
     pub idle_timer_armed: bool,
@@ -212,6 +215,7 @@ impl CursorManager {
             size,
             env_theme,
             env_size,
+            size_override: None,
             hide,
             idle_timer_armed: false,
             fullscreen_gate: false,
@@ -225,6 +229,14 @@ impl CursorManager {
     /// Take the `cursor` settings after a config reload. A changed theme or size is loaded again.
     pub fn configure(&mut self, config: &CursorConfig) {
         let (theme_name, size) = config.resolved(self.env_theme.as_deref(), self.env_size);
+        self.load(theme_name, self.size_override.unwrap_or(size));
+        self.hide
+            .configure(config.hide_when_typing, hide_after(config));
+        self.hide.set_fullscreen_after(hide_after_idle(config));
+    }
+
+    /// Load `theme_name` at `size` when either differs from what is in use.
+    fn load(&mut self, theme_name: String, size: i32) {
         if (theme_name.as_str(), size) != (self.theme_name.as_str(), self.size) {
             export_theme(&theme_name, size);
             self.theme = CursorTheme::load(&theme_name);
@@ -232,9 +244,35 @@ impl CursorManager {
             self.size = size;
             self.cache.clear();
         }
-        self.hide
-            .configure(config.hide_when_typing, hide_after(config));
-        self.hide.set_fullscreen_after(hide_after_idle(config));
+    }
+
+    /// The nominal size in use, in px.
+    pub fn size(&self) -> i32 {
+        self.size
+    }
+
+    /// The XCursor theme in use.
+    pub fn theme_name(&self) -> &str {
+        &self.theme_name
+    }
+
+    /// A size set while jff runs is in use.
+    pub fn size_overridden(&self) -> bool {
+        self.size_override.is_some()
+    }
+
+    /// `cursor-size`: use `size` (`None`: the config file's) until the config is reloaded. The
+    /// theme is not touched. `config` is the `cursor` block in use.
+    pub fn set_size_override(&mut self, config: &CursorConfig, size: Option<i32>) {
+        self.size_override = size;
+        let (theme_name, from_config) = config.resolved(self.env_theme.as_deref(), self.env_size);
+        self.load(theme_name, size.unwrap_or(from_config));
+    }
+
+    /// Drop a size set by `cursor-size`, for a config reload. `true` when there was one, so
+    /// the caller knows to `configure` again even when the `cursor` block did not change.
+    pub fn clear_size_override(&mut self) -> bool {
+        self.size_override.take().is_some()
     }
 
     /// A key went down: with `hide-when-typing` the cursor hides.

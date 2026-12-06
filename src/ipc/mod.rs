@@ -40,6 +40,7 @@
 //! move-to-monitor TARGET [ID]  send a window (the focused one without an ID) to another monitor, the keyboard and the pointer follow
 //! move-workspace-to-monitor TARGET  trade the workspace the pointer's monitor shows with the one TARGET shows (needs `workspaces { per-output }`)
 //! move-cursor X Y            put the pointer at X, Y (pixels in the shared space, like events)
+//! cursor-size [get|set N|up [N]|down [N]|reset]  the mouse cursor's size: read it, set it to N px (1 to 512), move it by N px (4 without N, kept within 1 to 512) or put the config file's back, reply `{"ok":true,"size":32,"theme":"default","overridden":true}`. A size set this way lasts until `reload-config` or `cursor-size reset`. It applies at once to the cursor jff draws (every client that uses the themed cursor or `wp_cursor_shape`); a program that loads its own cursor theme keeps its size until it is started again, as with a changed `cursor { size }`
 //! click left|right|middle    press and release that button where the pointer is
 //! type-key KEY               press and release a key (`a`, `A`, `Return`, `F5`, `ctrl+c`, `ctrl+shift+t`)
 //! hold-key KEY MS            press a key, hold it for MS milliseconds (1 to 60000), then release it
@@ -648,6 +649,8 @@ pub enum Request {
     WindowThumbnail(u64, Option<(u32, u32)>),
     /// `move-cursor X Y`: put the pointer there (clamped to the monitors).
     MoveCursor(i32, i32),
+    /// `cursor-size [get|set N|up [N]|down [N]|reset]`: read or change the cursor size until the config is reloaded.
+    CursorSize(CursorSizeOp),
     /// `toggle-overview`: open the overview, or close it when it is open.
     ToggleOverview,
     /// `hdr on|off|toggle [MONITOR]` and `sdr-white [+|-]NITS [MONITOR]`: change HDR on a monitor until the config is reloaded.
@@ -684,10 +687,35 @@ pub enum Request {
     Watch(Vec<Group>),
 }
 
+/// What `cursor-size` asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorSizeOp {
+    /// Only read the size.
+    Get,
+    /// Use this size (1 to `MAX_CURSOR_SIZE`).
+    Set(i32),
+    /// Move the size by this many px, kept within 1 to `MAX_CURSOR_SIZE`.
+    By(i32),
+    /// The config file's size again.
+    Reset,
+}
+
+/// Step of `cursor-size up` and `down` without a number.
+const CURSOR_SIZE_STEP: i32 = 4;
+
+/// The `N` of `cursor-size set|up|down N`.
+fn parse_cursor_size_number(word: &str) -> Result<i32, String> {
+    let max = crate::config::MAX_CURSOR_SIZE;
+    match word.parse::<i32>() {
+        Ok(n) if (1..=max).contains(&n) => Ok(n),
+        _ => Err(format!("{word:?} is not a size from 1 to {max} pixels")),
+    }
+}
+
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, click, type-key, hold-key, toggle-overview, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, cursor-size, click, type-key, hold-key, toggle-overview, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -881,6 +909,35 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("hdr-get", _) => return Err("hdr-get needs a monitor".to_string()),
         ("hdr-reset", [monitor]) => return Ok(Request::HdrReset(monitor.to_string())),
         ("hdr-reset", _) => return Err("hdr-reset needs a monitor".to_string()),
+        ("cursor-size", [] | ["get"]) => return Ok(Request::CursorSize(CursorSizeOp::Get)),
+        ("cursor-size", ["set", n]) => {
+            return Ok(Request::CursorSize(CursorSizeOp::Set(
+                parse_cursor_size_number(n)?,
+            )));
+        }
+        ("cursor-size", ["up"]) => {
+            return Ok(Request::CursorSize(CursorSizeOp::By(CURSOR_SIZE_STEP)));
+        }
+        ("cursor-size", ["down"]) => {
+            return Ok(Request::CursorSize(CursorSizeOp::By(-CURSOR_SIZE_STEP)));
+        }
+        ("cursor-size", ["up", n]) => {
+            return Ok(Request::CursorSize(CursorSizeOp::By(
+                parse_cursor_size_number(n)?,
+            )));
+        }
+        ("cursor-size", ["down", n]) => {
+            return Ok(Request::CursorSize(CursorSizeOp::By(
+                -parse_cursor_size_number(n)?,
+            )));
+        }
+        ("cursor-size", ["reset"]) => return Ok(Request::CursorSize(CursorSizeOp::Reset)),
+        ("cursor-size", _) => {
+            return Err(
+                "cursor-size takes get, set N, up [N], down [N] or reset (N from 1 to 512)"
+                    .to_string(),
+            );
+        }
         ("toggle-overview", []) => return Ok(Request::ToggleOverview),
         ("toggle-overview", _) => return Err("toggle-overview takes no arguments".to_string()),
         ("stats", []) => return Ok(Request::Stats),
@@ -1633,6 +1690,31 @@ impl JffState {
                         json_str(&output),
                     )),
                 }
+            }
+            Request::CursorSize(op) => {
+                let max = crate::config::MAX_CURSOR_SIZE;
+                let current = self.cursor.size();
+                let target = match op {
+                    CursorSizeOp::Get => None,
+                    CursorSizeOp::Set(size) => Some(Some(size)),
+                    CursorSizeOp::By(delta) => Some(Some((current + delta).clamp(1, max))),
+                    CursorSizeOp::Reset => Some(None),
+                };
+                if let Some(size) = target {
+                    let was_size = self.cursor.size();
+                    self.cursor.set_size_override(self.config.cursor(), size);
+                    if self.cursor.size() != was_size {
+                        // The drawn cursor, a screencast's and the pointer plane's picture
+                        // all change.
+                        self.queue_redraw_all();
+                    }
+                }
+                Ok(format!(
+                    "{{\"ok\":true,\"size\":{},\"theme\":{},\"overridden\":{}}}\n",
+                    self.cursor.size(),
+                    json_str(self.cursor.theme_name()),
+                    self.cursor.size_overridden(),
+                ))
             }
             Request::MoveCursor(x, y) => {
                 let (x, y) = self.move_cursor((f64::from(x), f64::from(y)));
@@ -2885,6 +2967,10 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("spawn PROGRAM [ARGS]", "run a program"),
             ("spawn-sh COMMAND LINE", "run a command line in the shell"),
             ("move-cursor X Y", "move the pointer"),
+            (
+                "cursor-size [get|set N|up|down|reset]",
+                "read or change the cursor size",
+            ),
             ("click left|right|middle", "click a button"),
             ("type-key KEY", "press and release a key, like a or ctrl+c"),
             ("hold-key KEY MS", "hold a key for MS milliseconds"),

@@ -1411,7 +1411,9 @@ impl JffState {
                 if *self.config.input() != old_input {
                     self.apply_input_config();
                 }
-                if *self.config.cursor() != old_cursor {
+                // A size from `cursor-size` lasts until here, like the HDR settings.
+                let had_size_override = self.cursor.clear_size_override();
+                if *self.config.cursor() != old_cursor || had_size_override {
                     let was_hidden = self.cursor.is_hidden();
                     self.cursor.configure(self.config.cursor());
                     if was_hidden != self.cursor.is_hidden() {

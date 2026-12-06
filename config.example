@@ -554,6 +554,8 @@ input {
 // The pointer image. `theme` and `size` fall back to $XCURSOR_THEME and $XCURSOR_SIZE, then to
 // "default" and 24. Both are exported to the apps jff starts, and a change applies on reload to
 // the cursor jff draws (an app that is already open keeps the size it read at its start).
+// `jff msg cursor-size set 48` (also `up`, `down`, `get`, `reset`) changes the size while jff runs,
+// until the next `reload-config`.
 cursor {
     theme "Adwaita"          // an XCursor theme folder name, see ~/.icons and /usr/share/icons
     size 32                  // px, 1 to 512
