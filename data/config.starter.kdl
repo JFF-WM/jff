@@ -1,57 +1,188 @@
-// jff starter configuration, written by `jff --init-config` (the installer runs it).
+// jff starter config
 //
-// A short, ready-to-use setup. `config.example` in the jff repository documents every option,
-// anything you leave out here uses the built-in default. jff reloads this file when you save it
-// (or on Alt+Shift+R). Check it with `jff check-config`.
+// Written by `jff --init-config`. Edit it and save: jff reloads the file by itself, or press
+// Alt+Shift+R. Most of it can also be changed with a mouse in jff Settings (Ctrl+Alt+S), which
+// keeps the comments you write here, and can split this file into several (cfg/*.kdl).
+// `config.example` lists every option. Check a file without starting jff:
+// `jff check-config FILE`.
 //
-// The paths of jff-settings and jfshell below were filled in with the directory jff is installed
-// in, which is where the installer puts them too, so they work without being on your PATH.
+// Once a config file exists, only the key binds in it exist: everything you want to keep has to
+// be listed in `binds` below. Colors are "#rrggbb" or "#rrggbbaa". Flags take a bare name,
+// #true or #false. Lines that start with // are examples, remove the // to use one.
+
+// ---------------------------------------------------------------------------------------------
+// Programs started with jff (once, a reload does not run them again)
+// ---------------------------------------------------------------------------------------------
+
+// jfshell is the desktop shell that comes with jff.
+autostart "@BINDIR@/jfshell"
+
+// Open the apps of the last session again at the next start, on the workspace they were on.
+restore-apps #true
+
+// Run a line through the shell, or a program with its arguments:
+// sh-autostart "systemctl --user restart xdg-desktop-portal"
+// autostart "gnome-keyring-daemon" "--start" "--components=secrets"
+
+// ---------------------------------------------------------------------------------------------
+// Look: gaps, borders, tiling containers and workspaces
+// ---------------------------------------------------------------------------------------------
 
 maximize-new-windows #true
-no-client-decorations #true
+no-client-decorations
+popup-radius 22
+gaps 20
+radius 10
+
+border {
+    width 3
+    color "#54493bff"
+    focus-color "#f2eedeff"
+    focus-color-2 "#865e3cff"
+    fade-ms 500
+    period-ms 6000
+    look plain
+    animate none          // spin, sweep, smoke, neon, aurora, none
+    // look "paper"
+}
+
+// Groups of windows that tile among themselves: drag a window to a screen edge, or use the
+// container binds below. Needed by `container-rule` and `open-in-container`.
 tiling-containers #true
 remember-container-layouts #true
-// Freezing a window (the Pause key) minimizes it first, unminimizing it thaws it.
-minimize-on-freeze #true
-drag-modifier "Super"
-gaps 30
-radius 10
-popup-radius 22
-
-// Off by default, turn on what you need:
-// restore-apps #true          // start again the apps that were open when the last session ended
-// warp-mouse-to-focus #true   // the pointer follows the keyboard focus
-// focus-follows-mouse #true
-// global-hotkeys #true        // clients may bind their own hotkeys (OBS, ...)
-// allow-tearing #true         // games: fullscreen windows may tear (less input lag)
-// force-tearing #true
-// wine-single-output #true    // Wine games see only one monitor
-
-// A GPU other than the primary one draws everything: render-device "/dev/dri/card1"
-
-screenshot {
-    include-cursor #false
-    copy-to-clipboard #true
-}
 
 workspaces {
     count 5
     per-output
 }
 
-workspace-wall {
-    height 150
-    thumbnails #true
-}
+// Apps that start together in one container: `spawn-container "dev"` (Super+B below).
+// container-template "dev" {
+//     run "kitty"
+//     run "firefox" app-id="firefox"
+// }
 
 window-animations {
-    open zoom
+    open zoom             // fade, zoom, slide, pop, none
     open-ms 250
     close-ms 80
 }
 
+// Blur behind the windows and panels listed here. Remove `only-window` and `only-layer` lines
+// and add `all-windows` or `all-layers` to blur more. `off` turns blur off, keeping the numbers.
+blur {
+    only-window "kitty"
+    only-window "Alacritty"
+    only-window "foot"
+    only-window "org.jfshell"
+    only-layer "JFShell-Bottom"
+    only-layer "JFShell-Top"
+    only-layer "JFShell-Clipboard"
+    only-layer "JFShell-Notes"
+    passes 3              // 1-31, each pass doubles the radius
+    offset 3.0            // sample stretch, bigger = blurrier (and blockier)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Behavior
+// ---------------------------------------------------------------------------------------------
+
+drag-modifier "Super"
+global-hotkeys #true
+focus-follows-mouse #false
+warp-mouse-to-focus #false
+
+// A frozen window (`toggle-freeze`, Pause) is minimized first, out of sight and not looking alive.
+minimize-on-freeze #true
+freeze-toast #false
+
+screenshot {
+    path "~/Pictures/"
+    include-cursor #false
+    copy-to-clipboard #true
+}
+
 osd {
     timeout-ms 5000
+    // font "Inter"
+}
+
+// A window that is still open 5 seconds after it was asked to close has its process killed.
+close-kill {
+    enable
+    seconds 5             // 1 to 3600, fractions allowed (2.5)
+}
+
+// log {
+//     enable
+//     path "~/jff-logs/"
+//     level "debug"       // trace, debug, default "info"
+// }
+
+// ---------------------------------------------------------------------------------------------
+// Keyboard and pointer
+// ---------------------------------------------------------------------------------------------
+
+keyboard {
+    // Hold a letter for 350 ms to get an accent popup
+    accent-picker {
+        hold-ms 350
+    }
+
+    // Super+. or Super+, opens the emoji grid at the text cursor
+    emoji-picker {
+        columns 8
+        max-results 48
+        preedit #true
+        keys "." ";"
+    }
+
+    // xkb {
+    //     layout "us"
+    //     options "grp:alt_shift_toggle,caps:escape"
+    // }
+    repeat-delay 300
+    repeat-rate 40
+
+    // QMK-style tap/hold keys and layers: caps lock is Escape on a tap and Ctrl when held,
+    // and holding space turns i j k l into the arrow keys.
+    // tap-hold {
+    //     key "capslock" {
+    //         tap "escape"
+    //         hold "ctrl"
+    //     }
+    //     key "space" {
+    //         hold-layer "nav"
+    //         term-ms 200
+    //     }
+    //     layer "nav" {
+    //         map "i" "up"
+    //         map "j" "left"
+    //         map "k" "down"
+    //         map "l" "right"
+    //     }
+    // }
+
+    // Spell suggestions on a key, from a LanguageTool server, hunspell or a word list:
+    // spell-suggest {
+    //     live-modifier "shift"
+    //     url "http://127.0.0.1:8081"
+    //     language "en-US"
+    //     // or: command "hunspell -d en_US -a"   or: dictionary "/path/words"
+    // }
+}
+
+cursor {
+    hide-after-ms 5000
+}
+
+// ---------------------------------------------------------------------------------------------
+// Overview, window switcher, workspace wall, hot corner and tabs
+// ---------------------------------------------------------------------------------------------
+
+workspace-wall {
+    height 150
+    thumbnails #true
 }
 
 hot-corner {
@@ -61,78 +192,46 @@ hot-corner {
 }
 
 switcher {
-    thumbnail-height 640   // px, 32 to 4096
-    slide-ms 150           // 0 to 2000, 0 = jump instead of slide
-}
-
-border {
-    width 0
-    color "#54493bff"
-    focus-color "#f2eedeff"
-    focus-color-2 "#865e3cff"
-    fade-ms 500
-    period-ms 6000
-    animate none
-    look plain
-}
-
-blur {
-    only-window "kitty"
-    only-window "Alacritty"
-    only-window "org.jfshell"
-    // jfshell's panels
-    only-layer "JFShell-Bottom"
-    only-layer "JFShell-Top"
-    only-layer "JFShell-Clipboard"
-    only-layer "JFShell-Notes"
-    passes 5            // 1-31, each pass doubles the radius
-    offset 5.0          // sample stretch, bigger = blurrier (and blockier)
-    // all-windows      // also blur windows that sent no blur region
-    // all-layers       // also blur panels/launchers on top/overlay layers
-    // behind-windows   // also blur windows behind (default: wallpaper only)
+    thumbnail-height 640  // px, 32 to 4096
+    slide-ms 150          // 0 to 2000, 0 = jump instead of slide
 }
 
 overview {
     backdrop-color "#22222299"
-    border 0
+    border 1
+    border-color "#241f31ff"
     search-background-color "#22222299"
     search-font-color "#f2f2f7"
-    border-color "#ebedf9"
     selection-color "#00000099"
-    selection-width 2
+    selection-width 3
     animation-ms 250
     blur
-    container-border-width 1
+    container-border-width 1            // px, 0 to 64, 0 = no border
     container-border-color "#00000050"
     container-radius 5
     container-background-color "#22222299"
     container-font-color "#fff"
 }
 
-// A window that is still open 5 seconds after it was asked to close is killed.
-close-kill {
-    enable
-    seconds 5
+// A window snapped to the bottom edge, or Super+Y: the container shown as a strip of tabs.
+tabs {
+    position "left"       // "top", "bottom", "left" or "right"
+    height 34             // px, height of one tab, 12 to 800
+    width 320             // px, the most a tab gets along top or bottom, the strip's width on a side
+    gap 12                // px, room between the strip and the window, 0 to 64
+    radius 10             // px, tab corner, 0 to 64
+    background "#00000000"    // the strip
+    active "#000"             // tab of the focused window
+    inactive "#ffffff5d"      // the other tabs
+    text "#fff"               // title on the active tab
+    inactive-text "#000222"   // title on the others
 }
 
-color-representation { yuv }
+// ---------------------------------------------------------------------------------------------
+// Displays: jff finds them by itself. A line per display only when you want to change one.
+// ---------------------------------------------------------------------------------------------
 
-cursor {
-    hide-when-typing #false
-    hide-after-ms 5000
-}
-
-keyboard {
-    // xkb {
-    //     layout "br"
-    //     variant "abnt2"
-    //     options "grp:alt_shift_toggle,caps:escape"
-    // }
-    repeat-delay 300
-    repeat-rate 40
-}
-
-// Monitors are set up automatically. To choose a mode, position or color profile:
+// allow-tearing
 // outputs {
 //     output "DP-1" {
 //         position 0 0
@@ -140,31 +239,88 @@ keyboard {
 //         adaptive-sync "fullscreen"
 //     }
 // }
+// primary-output "DP-1"
 
-// The shell. Other things to start:
-autostart "@BINDIR@/jfshell"
-sh-autostart "jfbg --daemon -i ~/.config/jff/fav.png"
+// ---------------------------------------------------------------------------------------------
+// Window rules: the first rule that fits a window applies. Every `match` line has to hold,
+// `any { }` needs one of its lines, `not-app-id`, `not-title` and `not-tag` turn a line around.
+// Open the app first and jff Settings can pick its app id and title from a list.
+// ---------------------------------------------------------------------------------------------
+
+// A game: tell the monitor a game is on screen, and open it on one display.
+// window-rule {
+//     match app-id="steam_proton"
+//     content-type "game"
+//     open-on-output "DP-1"
+// }
+
+// Spell suggestions while typing, in these two apps.
+// window-rule {
+//     any {
+//         match app-id="org.gnome.gedit"
+//         match app-id="org.mozilla.Thunderbird"
+//     }
+//     live-suggest
+// }
+
+// Give a window a tag by its title, then act on the tag. A rule with only a `tag` does not use
+// up the one rule a window gets, and rules are checked again when a title changes later.
+// window-rule { match app-id="com.obsproject.Studio" title="Scenes", tag "obs-scenes", }
+// window-rule { match app-id="com.obsproject.Studio" title="Sources", tag "obs-sources", }
+// window-rule {
+//     any {
+//         match tag="obs-scenes"
+//         match tag="obs-sources"
+//     }
+//     open-in-container "OBS"
+// }
+// container-rule { match app-id="com.obsproject.Studio", layout "obs", }
+
+// A named container for the terminals: Alt+T focuses it.
+// container-rule { match app-id="foot", name "Terminals" }
+
+// ---------------------------------------------------------------------------------------------
+// Key binds
+// ---------------------------------------------------------------------------------------------
 
 binds {
-    Alt+Return         { terminal; }
-    Ctrl+Alt+s         { spawn "@BINDIR@/jff-settings"; }
-    Alt+Tab            { switch-window; }
-    Alt+Shift+Tab      { switch-window-back; }
-    Alt+O              { overview; }
-    MouseBack          { overview; }
-    Alt+Q              { close; }
-    Alt+M              { maximize; }
-    Alt+Up             { maximize; }
-    Alt+F              { fullscreen; }
-    Super+F            { fullscreen; }
-    Alt+Shift+R        { reload-config; }
-    Ctrl+Alt+BackSpace { quit; }
-    Super+Escape       { toggle-shortcuts-inhibit; }
+    // Programs
+    Alt+Return { terminal; }
+    Ctrl+Alt+s { spawn "@BINDIR@/jff-settings"; }
+    // Alt+D { spawn "fuzzel", }                  // app launcher, needs fuzzel
+    // Super+L { spawn-sh "swaylock", }           // lock screen, needs swaylock
 
-    Print              { screenshot-area; }
-    Ctrl+Print         { screenshot-fullscreen; }
-    Alt+Print          { screenshot-window; }
+    // Windows
+    Alt+Up { maximize; }
+    Alt+M { maximize; }
+    Super+F { fullscreen; }
+    Alt+Q { close; }
+    Alt+O { overview; }
+    MouseBack { overview; }
+    Alt+Tab { switch-window; }
+    Alt+Shift+Tab { switch-window-back; }
+    Super+M { minimize; }
+    Super+Shift+M { unminimize; }
+    Super+Minus { scratchpad; }
+    Super+Shift+Minus { move-to-scratchpad; }
+    Super+U { focus-urgent; }
+    Super+Shift+S { toggle-stats; }
+    Pause { toggle-freeze; }
+    // Super+Left { snap-left, }
+    // Super+Right { snap-right, }
+    // Super+Up { snap-top, }
+    // Super+Down { snap-bottom, }                 // with several windows: tabs
 
+    // Tiling containers
+    Alt+J { container-next; }
+    Alt+K { container-prev; }
+    Super+Y { container-tabs; }
+    Super+E { container-eject; }
+    Super+Shift+D { container-drag; }
+    // Alt+T { focus-container "Terminals", }     // the container-rule above
+    // Super+B { spawn-container "dev", }         // the container-template above
+
+    // Workspaces
     Alt+1 { workspace 1; }
     Alt+2 { workspace 2; }
     Alt+3 { workspace 3; }
@@ -174,7 +330,6 @@ binds {
     Alt+7 { workspace 7; }
     Alt+8 { workspace 8; }
     Alt+9 { workspace 9; }
-
     Super+Shift+1 { move-to-workspace 1; }
     Super+Shift+2 { move-to-workspace 2; }
     Super+Shift+3 { move-to-workspace 3; }
@@ -184,34 +339,32 @@ binds {
     Super+Shift+7 { move-to-workspace 7; }
     Super+Shift+8 { move-to-workspace 8; }
     Super+Shift+9 { move-to-workspace 9; }
-
     Ctrl+Alt+Right { workspace-next; }
-    Ctrl+Alt+Left  { workspace-prev; }
+    Ctrl+Alt+Left { workspace-prev; }
 
-    // monitors
-    Super+Right       { focus-monitor "right"; }
-    Super+Left        { focus-monitor "left"; }
+    // Monitors
+    Super+Right { focus-monitor "right"; }
+    Super+Left { focus-monitor "left"; }
     Super+Shift+Right { move-to-monitor "right"; }
-    Super+Shift+Left  { move-to-monitor "left"; }
-    Super+Ctrl+Right  { move-workspace-to-monitor "right"; }
-    Super+Ctrl+Left   { move-workspace-to-monitor "left"; }
+    Super+Shift+Left { move-to-monitor "left"; }
+    Super+Ctrl+Right { move-workspace-to-monitor "right"; }
+    Super+Ctrl+Left { move-workspace-to-monitor "left"; }
 
-    // tiling containers
-    Alt+J { container-next; }
-    Alt+K { container-prev; }
+    // Screenshots
+    Print { screenshot-area; }
+    Ctrl+Print { screenshot-fullscreen; }
+    Alt+Print { screenshot-window; }
 
-    // minimize, scratchpad
-    Super+M           { minimize; }
-    Super+Shift+M     { unminimize; }
-    Super+Minus       { scratchpad; }
-    Super+Shift+Minus { move-to-scratchpad; }
+    // Brightness, zoom and shortcuts
+    XF86MonBrightnessUp { brightness-up; }
+    XF86MonBrightnessDown { brightness-down; }
+    Super+Escape { toggle-shortcuts-inhibit; }
+    // Super+Alt+equal { zoom-in, }
+    // Super+Alt+minus { zoom-out, }
+    // Super+Alt+0 { zoom-reset, }
 
-    // magnifier
-    Super+Ctrl+equal { zoom-in; }
-    Super+Ctrl+minus { zoom-out; }
-    Super+Ctrl+0     { zoom-reset; }
-
-    Super+U       { focus-urgent; }
-    Super+Shift+S { toggle-stats; }
-    Pause         { toggle-freeze; }
+    // Session
+    Alt+Shift+R { reload-config; }
+    Ctrl+Alt+BackSpace { quit; }
 }
+
