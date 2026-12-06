@@ -77,7 +77,5 @@ features = [
 
 [profile.release]
 debug = "line-tables-only"
-# Whole-program optimisation across smithay and the rest: the frame path and the event-loop tick
-# call into it constantly. Costs build time, not behaviour.
-lto = "thin"
-codegen-units = 1
+lto = "off"
+codegen-units = 16
