@@ -548,6 +548,53 @@ fn hold_key_takes_a_key_and_milliseconds() {
 }
 
 #[test]
+fn click_hold_takes_a_button_and_optionally_milliseconds() {
+    assert_eq!(
+        parse_request("click-hold left 500"),
+        Ok(Request::ClickHold(ClickButton::Left, Some(500)))
+    );
+    assert_eq!(
+        parse_request("click-hold   right    1"),
+        Ok(Request::ClickHold(ClickButton::Right, Some(1)))
+    );
+    assert_eq!(
+        parse_request("click-hold middle 60000"),
+        Ok(Request::ClickHold(ClickButton::Middle, Some(60000)))
+    );
+    // without a time the button stays down until `click-release`
+    assert_eq!(
+        parse_request("click-hold left"),
+        Ok(Request::ClickHold(ClickButton::Left, None))
+    );
+    assert!(parse_request("click-hold").is_err());
+    assert!(parse_request("click-hold 500").is_err());
+    assert!(parse_request("click-hold left 0").is_err());
+    assert!(parse_request("click-hold left -5").is_err());
+    assert!(parse_request("click-hold left 500ms").is_err());
+    assert!(parse_request("click-hold left 60001").is_err());
+    assert!(parse_request("click-hold left 500 1").is_err());
+    assert!(parse_request("click-hold side 500").is_err());
+    assert!(parse_request("click-hold side").is_err());
+    assert!(COMMANDS.contains("click-hold"));
+}
+
+#[test]
+fn click_release_takes_an_optional_button() {
+    assert_eq!(
+        parse_request("click-release"),
+        Ok(Request::ClickRelease(None))
+    );
+    assert_eq!(
+        parse_request("click-release right"),
+        Ok(Request::ClickRelease(Some(ClickButton::Right)))
+    );
+    assert!(parse_request("click-release side").is_err());
+    assert!(parse_request("click-release left right").is_err());
+    assert!(parse_request("click-release 500").is_err());
+    assert!(COMMANDS.contains("click-release"));
+}
+
+#[test]
 fn toggle_overview_takes_no_arguments() {
     assert_eq!(
         parse_request("toggle-overview"),

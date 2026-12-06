@@ -1,5 +1,6 @@
 //! Keys and the wheel from the IPC: `jff msg type-key KEY`, `jff msg hold-key KEY MS` and
-//! `jff msg scroll up|down|left|right [N]`.
+//! `jff msg scroll up|down|left|right [N]`. `jff msg click-hold left|right|middle [MS]` holds a
+//! mouse button down the way `hold-key` holds a key, and `jff msg click-release` lets go of it.
 //!
 //! The keys go through [`JffState::keyboard_key`], the path of a key the key engine makes up
 //! (tap-hold). So bindings, the overview, the pickers and the focused client all see them as
@@ -12,7 +13,7 @@
 
 use std::time::Duration;
 
-use smithay::backend::input::{Axis, AxisSource, InputTime, KeyState, Keycode};
+use smithay::backend::input::{Axis, AxisSource, ButtonState, InputTime, KeyState, Keycode};
 use smithay::input::keyboard::{xkb, KeyboardSource};
 use smithay::input::pointer::AxisFrame;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
@@ -152,6 +153,69 @@ impl JffState {
         for &code in codes.iter().rev() {
             self.inject_key_event(code, false);
         }
+    }
+
+    /// Press the mouse button `button` (an evdev code) where the pointer is. With `ms` it lets
+    /// go after that many milliseconds, as a real button goes down and up, without, it stays down
+    /// until [`JffState::inject_click_release`]. The pointer can move in between (`move-cursor`),
+    /// which makes it a drag. The error is what the IPC answers when the button is already held by
+    /// an earlier call or the timer could not be started.
+    pub(crate) fn inject_click_hold(&mut self, button: u32, ms: Option<u64>) -> Result<(), String> {
+        if self.held_buttons.contains_key(&button) {
+            return Err("that button is already held down by click-hold".to_string());
+        }
+        self.idle_notifier_state.notify_activity(&self.seat);
+        self.pointer_button(button, ButtonState::Pressed, InputTime::now());
+        let Some(ms) = ms else {
+            self.held_buttons.insert(button, None);
+            return Ok(());
+        };
+        let timer = self.loop_handle.insert_source(
+            Timer::from_duration(Duration::from_millis(ms)),
+            move |_, _, state| {
+                // The timer drops itself, `click-release` is what removes it earlier.
+                if state.held_buttons.remove(&button).is_some() {
+                    state.idle_notifier_state.notify_activity(&state.seat);
+                    state.pointer_button(button, ButtonState::Released, InputTime::now());
+                }
+                TimeoutAction::Drop
+            },
+        );
+        match timer {
+            Ok(token) => {
+                self.held_buttons.insert(button, Some(token));
+                Ok(())
+            }
+            Err(_) => {
+                // Nothing would ever let go of the button.
+                self.pointer_button(button, ButtonState::Released, InputTime::now());
+                Err("could not start the timer that releases the button".to_string())
+            }
+        }
+    }
+
+    /// Let go of the button `button` (an evdev code) `click-hold` holds, every one held without
+    /// it, and stop the timer that would have done it later. The evdev codes let go of, the
+    /// lowest first, none for a button that is not held.
+    pub(crate) fn inject_click_release(&mut self, button: Option<u32>) -> Vec<u32> {
+        let mut codes: Vec<u32> = match button {
+            Some(code) => self
+                .held_buttons
+                .contains_key(&code)
+                .then_some(code)
+                .into_iter()
+                .collect(),
+            None => self.held_buttons.keys().copied().collect(),
+        };
+        codes.sort_unstable();
+        for &code in &codes {
+            if let Some(Some(token)) = self.held_buttons.remove(&code) {
+                self.loop_handle.remove(token);
+            }
+            self.idle_notifier_state.notify_activity(&self.seat);
+            self.pointer_button(code, ButtonState::Released, InputTime::now());
+        }
+        codes
     }
 
     /// One key event by evdev code, as if the keyboard had sent it.

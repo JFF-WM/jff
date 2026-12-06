@@ -46,6 +46,8 @@
 //! scroll up|down|left|right [N]  turn the mouse wheel N notches (1 without N, 1 to 100) where the pointer is, reply `{"ok":true,"direction":"down","clicks":3,"x":960,"y":540}`. It takes the path of a real wheel: the window under the pointer gets it as a wheel scroll (`wl_pointer.axis_value120`), and the zoom, the overview and a tab strip handle it as they handle a physical wheel
 //! type-key KEY               press and release a key (`a`, `A`, `Return`, `F5`, `ctrl+c`, `ctrl+shift+t`)
 //! hold-key KEY MS            press a key, hold it for MS milliseconds (1 to 60000), then release it
+//! click-hold left|right|middle [MS]  press that button where the pointer is and hold it: for MS milliseconds (1 to 60000) and then release it, or without MS until `click-release`. The reply comes at once, `{"ok":true,"button":"left","ms":500,"x":960,"y":540}` (`"ms":null` without MS), so `move-cursor` (or `scroll`) in between is a drag, and the release is where the pointer is then. The press and the release take the path of a real button, like `click`. A button already held by `click-hold` is an error
+//! click-release [left|right|middle]  let go of a button `click-hold` holds, every one held without a button, and cancel its timer, reply `{"ok":true,"released":["left"]}` (`[]` when nothing was held, so it is safe to run again)
 //! toggle-overview            open the window overview, or close it when it is open
 //! stats                      what happened to the focused window on its way to the screen, as
 //!                            JSON (client, shown and display frame rates, what the frames cost
@@ -533,6 +535,25 @@ pub enum ScrollDirection {
     Right,
 }
 
+impl ClickButton {
+    /// The evdev code of the button.
+    fn code(self) -> u32 {
+        match self {
+            Self::Left => BTN_LEFT,
+            Self::Right => BTN_RIGHT,
+            Self::Middle => BTN_MIDDLE,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Middle => "middle",
+        }
+    }
+}
+
 impl ScrollDirection {
     pub fn name(self) -> &'static str {
         match self {
@@ -708,6 +729,10 @@ pub enum Request {
     Brightness(Option<crate::feature::brightness::Change>, Option<String>),
     /// `click left|right|middle`: a press and release at the pointer.
     Click(ClickButton),
+    /// `click-hold left|right|middle [MS]`: press a button, and release it after MS milliseconds, or never without MS.
+    ClickHold(ClickButton, Option<u64>),
+    /// `click-release [left|right|middle]`: let go of a button `click-hold` holds, every one without a button.
+    ClickRelease(Option<ClickButton>),
     /// `scroll up|down|left|right [N]`: turn the wheel N notches where the pointer is.
     Scroll(ScrollDirection, u32),
     /// `type-key KEY`: a press and release of a key, as typed (`a`, `Return`, `ctrl+c`).
@@ -752,6 +777,28 @@ pub enum CursorSizeOp {
     Reset,
 }
 
+/// The word of `click-hold` and `click-release`, already checked by the caller.
+fn parse_click_button(word: &str) -> ClickButton {
+    match word {
+        "left" => ClickButton::Left,
+        "right" => ClickButton::Right,
+        _ => ClickButton::Middle,
+    }
+}
+
+/// The `MS` of `hold-key KEY MS` and `click-hold BUTTON MS`.
+fn parse_hold_ms(time: &str) -> Result<u64, String> {
+    time.parse::<u64>()
+        .ok()
+        .filter(|ms| (1..=crate::input::inject::MAX_HOLD_MS).contains(ms))
+        .ok_or_else(|| {
+            format!(
+                "{time:?} is not a time in milliseconds, use 1 to {}",
+                crate::input::inject::MAX_HOLD_MS
+            )
+        })
+}
+
 /// The word of `scroll up|down|left|right`, already checked by the caller.
 fn parse_scroll_direction(word: &str) -> ScrollDirection {
     match word {
@@ -787,7 +834,7 @@ fn parse_cursor_size_number(word: &str) -> Result<i32, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, cursor-size, click, scroll, type-key, hold-key, toggle-overview, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, cursor-size, click, scroll, type-key, hold-key, click-hold, click-release, toggle-overview, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1139,17 +1186,29 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             return Err("type-key needs one key, like a, Return or ctrl+c".to_string());
         }
         ("hold-key", [key, time]) => {
-            let ms = time
-                .parse::<u64>()
-                .ok()
-                .filter(|ms| (1..=crate::input::inject::MAX_HOLD_MS).contains(ms))
-                .ok_or_else(|| {
-                    format!(
-                        "{time:?} is not a time in milliseconds, use 1 to {}",
-                        crate::input::inject::MAX_HOLD_MS
-                    )
-                })?;
-            return Ok(Request::HoldKey((*key).to_string(), ms));
+            return Ok(Request::HoldKey((*key).to_string(), parse_hold_ms(time)?));
+        }
+        ("click-hold", [button @ ("left" | "right" | "middle")]) => {
+            return Ok(Request::ClickHold(parse_click_button(button), None));
+        }
+        ("click-hold", [button @ ("left" | "right" | "middle"), time]) => {
+            return Ok(Request::ClickHold(
+                parse_click_button(button),
+                Some(parse_hold_ms(time)?),
+            ));
+        }
+        ("click-hold", _) => {
+            return Err(
+                "click-hold needs left, right or middle and optionally a time in milliseconds, like click-hold left 500"
+                    .to_string(),
+            );
+        }
+        ("click-release", []) => return Ok(Request::ClickRelease(None)),
+        ("click-release", [button @ ("left" | "right" | "middle")]) => {
+            return Ok(Request::ClickRelease(Some(parse_click_button(button))));
+        }
+        ("click-release", _) => {
+            return Err("click-release takes left, right or middle, or nothing for every held button".to_string());
         }
         ("hold-key", _) => {
             return Err("hold-key needs a key and a time in milliseconds, like hold-key b 100"
@@ -1874,6 +1933,36 @@ impl JffState {
                     "{{\"ok\":true,\"button\":\"{name}\",\"x\":{},\"y\":{}}}\n",
                     at.x.round() as i32,
                     at.y.round() as i32
+                ))
+            }
+            Request::ClickHold(button, ms) => {
+                self.inject_click_hold(button.code(), ms)?;
+                let at = self
+                    .seat
+                    .get_pointer()
+                    .map(|p| p.current_location())
+                    .unwrap_or_default();
+                Ok(format!(
+                    "{{\"ok\":true,\"button\":\"{}\",\"ms\":{},\"x\":{},\"y\":{}}}\n",
+                    button.name(),
+                    ms.map_or_else(|| "null".to_string(), |ms| ms.to_string()),
+                    at.x.round() as i32,
+                    at.y.round() as i32
+                ))
+            }
+            Request::ClickRelease(button) => {
+                let released = self.inject_click_release(button.map(ClickButton::code));
+                let names: Vec<String> = released
+                    .iter()
+                    .map(|&code| match code {
+                        BTN_LEFT => json_str("left"),
+                        BTN_RIGHT => json_str("right"),
+                        _ => json_str("middle"),
+                    })
+                    .collect();
+                Ok(format!(
+                    "{{\"ok\":true,\"released\":[{}]}}\n",
+                    names.join(",")
                 ))
             }
             Request::Scroll(direction, clicks) => {
@@ -3132,6 +3221,14 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("scroll up|down|left|right [N]", "turn the mouse wheel"),
             ("type-key KEY", "press and release a key, like a or ctrl+c"),
             ("hold-key KEY MS", "hold a key for MS milliseconds"),
+            (
+                "click-hold left|right|middle [MS]",
+                "hold a mouse button, for MS milliseconds or until click-release",
+            ),
+            (
+                "click-release [left|right|middle]",
+                "let go of a button click-hold holds",
+            ),
             ("toggle-overview", "open or close the overview"),
             (
                 "hdr on|off|toggle [MONITOR]",

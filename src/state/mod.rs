@@ -451,6 +451,10 @@ pub struct JffState {
     pub screenshot: Option<crate::feature::screenshot::ScreenshotUi>,
     /// Mouse buttons whose press ran a compositor binding: their release isn't forwarded.
     pub swallowed_buttons: std::collections::HashSet<u32>,
+    /// Buttons `jff msg click-hold` holds down right now, so one is not pressed twice, each with
+    /// the timer that releases it (none for a hold that lasts until `click-release`).
+    pub held_buttons:
+        std::collections::HashMap<u32, Option<smithay::reexports::calloop::RegistrationToken>>,
     /// The surface (and its origin) holding an active pointer lock, kept so mouse motion doesn't hit-test again while the cursor can't move.
     pub locked_pointer_under: Option<(WlSurface, Point<f64, Logical>)>,
     /// Keys whose press was kept from clients (a binding, the overview): their release is kept
@@ -841,6 +845,7 @@ impl JffState {
             closing: Vec::new(),
             screenshot: None,
             swallowed_buttons: Default::default(),
+            held_buttons: Default::default(),
             locked_pointer_under: None,
             suppressed_keys: Default::default(),
             key_repeat: Default::default(),
