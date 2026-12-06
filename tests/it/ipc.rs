@@ -902,12 +902,48 @@ fn hdr_set_refuses_what_the_config_would_refuse() {
 }
 
 #[test]
+fn output_enable_is_parsed() {
+    use jff_wm::ipc::OutputOp;
+    for (line, op) in [
+        ("output on DP-1", OutputOp::On),
+        ("output off DP-1", OutputOp::Off),
+        ("output toggle DP-1", OutputOp::Toggle),
+    ] {
+        assert_eq!(
+            parse_request(line),
+            Ok(Request::OutputEnable(op, "DP-1".to_string())),
+            "{line:?}"
+        );
+    }
+    for line in [
+        "output off",
+        "output on DP-1 DP-2",
+        "output DP-1 off",
+        "output sleep DP-1",
+    ] {
+        assert!(parse_request(line).is_err(), "{line:?} was accepted");
+    }
+    // the older forms still parse
+    assert!(parse_request("output create").is_ok());
+    assert!(parse_request("output remove TRANSIENT-0").is_ok());
+}
+
+#[test]
 fn dpms_is_parsed() {
     use jff_wm::ipc::DpmsOp;
     assert_eq!(parse_request("dpms"), Ok(Request::Dpms(DpmsOp::Get, None)));
-    assert_eq!(parse_request("dpms get"), Ok(Request::Dpms(DpmsOp::Get, None)));
-    assert_eq!(parse_request("dpms off"), Ok(Request::Dpms(DpmsOp::Off, None)));
-    assert_eq!(parse_request("dpms on"), Ok(Request::Dpms(DpmsOp::On, None)));
+    assert_eq!(
+        parse_request("dpms get"),
+        Ok(Request::Dpms(DpmsOp::Get, None))
+    );
+    assert_eq!(
+        parse_request("dpms off"),
+        Ok(Request::Dpms(DpmsOp::Off, None))
+    );
+    assert_eq!(
+        parse_request("dpms on"),
+        Ok(Request::Dpms(DpmsOp::On, None))
+    );
     assert_eq!(
         parse_request("dpms toggle"),
         Ok(Request::Dpms(DpmsOp::Toggle, None))
@@ -920,7 +956,12 @@ fn dpms_is_parsed() {
         parse_request("dpms get HDMI-A-1"),
         Ok(Request::Dpms(DpmsOp::Get, Some("HDMI-A-1".to_string())))
     );
-    for line in ["dpms DP-1", "dpms sleep", "dpms off DP-1 DP-2", "dpms DP-1 off"] {
+    for line in [
+        "dpms DP-1",
+        "dpms sleep",
+        "dpms off DP-1 DP-2",
+        "dpms DP-1 off",
+    ] {
         assert!(parse_request(line).is_err(), "{line:?} was accepted");
     }
     assert!(COMMANDS.contains("dpms"));
@@ -930,14 +971,26 @@ fn dpms_is_parsed() {
 fn cursor_size_is_parsed() {
     use jff_wm::ipc::CursorSizeOp;
     let parsed = |line| parse_request(line);
-    assert_eq!(parsed("cursor-size"), Ok(Request::CursorSize(CursorSizeOp::Get)));
-    assert_eq!(parsed("cursor-size get"), Ok(Request::CursorSize(CursorSizeOp::Get)));
+    assert_eq!(
+        parsed("cursor-size"),
+        Ok(Request::CursorSize(CursorSizeOp::Get))
+    );
+    assert_eq!(
+        parsed("cursor-size get"),
+        Ok(Request::CursorSize(CursorSizeOp::Get))
+    );
     assert_eq!(
         parsed("cursor-size set 48"),
         Ok(Request::CursorSize(CursorSizeOp::Set(48)))
     );
-    assert_eq!(parsed("cursor-size up"), Ok(Request::CursorSize(CursorSizeOp::By(4))));
-    assert_eq!(parsed("cursor-size down"), Ok(Request::CursorSize(CursorSizeOp::By(-4))));
+    assert_eq!(
+        parsed("cursor-size up"),
+        Ok(Request::CursorSize(CursorSizeOp::By(4)))
+    );
+    assert_eq!(
+        parsed("cursor-size down"),
+        Ok(Request::CursorSize(CursorSizeOp::By(-4)))
+    );
     assert_eq!(
         parsed("cursor-size up 10"),
         Ok(Request::CursorSize(CursorSizeOp::By(10)))

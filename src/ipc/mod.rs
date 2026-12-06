@@ -60,6 +60,7 @@
 //! brightness [get|up [N]|down [N]|set N] [MONITOR]  the built-in panel's backlight: read it, move it by N percent (5 without N) or set it to N percent (1 to 100), reply `{"ok":true,"device":"intel_backlight","percent":50,"level":480,"max":960}`. Without a panel backlight the monitor named by MONITOR (an output name as `outputs` lists it, the one under the pointer when left out) is set over DDC/CI (`ddcutil`) and the reply is at once `{"ok":true,"backend":"ddc","output":"card1-DP-1","pending":true}`, the new level comes as a toast
 //! status                     windows and workspace state in one reply (for panels)
 //! outputs                    every monitor: area, scanout, adaptive sync, colors and HDR
+//! output on|off|toggle MONITOR  take a monitor out of jff or bring it back: `off` is `output "NAME" { off }` of the config at runtime, the monitor goes dark and leaves the layout, its windows move to the others, and only `output on` lights it again (`dpms off` only powers a panel down and keeps its place, any input wakes it). MONITOR is an output name as `outputs` lists it, or a connected monitor that is off. It lasts until `reload-config`, which puts the config file's `off` back. Switching off the only lit monitor is refused. Reply `{"ok":true,"name":"DP-1","enabled":false}`. Only on a monitor jff drives directly
 //! output create [WxH]        make a virtual monitor (a transient output, 1920x1080 without a size) that stays until `output remove`, reply `{"ok":true,"output":"TRANSIENT-0","width":1920,"height":1080}`
 //! output remove NAME         remove a virtual monitor `output create` made, its windows move to the other monitors
 //! hotkeys                    the global hotkeys clients bound (xx-hotkey-v1): who, which trigger, whether it is held
@@ -650,6 +651,8 @@ pub enum Request {
     WindowThumbnail(u64, Option<(u32, u32)>),
     /// `move-cursor X Y`: put the pointer there (clamped to the monitors).
     MoveCursor(i32, i32),
+    /// `output on|off|toggle MONITOR`: take a monitor out of jff or bring it back until the config is reloaded.
+    OutputEnable(OutputOp, String),
     /// `dpms [on|off|toggle|get] [MONITOR]`: switch monitors off and on, every monitor without a name.
     Dpms(DpmsOp, Option<String>),
     /// `cursor-size [get|set N|up [N]|down [N]|reset]`: read or change the cursor size until the config is reloaded.
@@ -688,6 +691,15 @@ pub enum Request {
     /// `watch [GROUP...]`: keep the connection and stream events. No groups means all of them.
     /// Only the accept loop can carry this out (see `serve`).
     Watch(Vec<Group>),
+}
+
+/// What `output on|off|toggle` asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputOp {
+    On,
+    Off,
+    /// Off when the monitor is lit, else on.
+    Toggle,
 }
 
 /// What `dpms` asks for.
@@ -994,8 +1006,18 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             return Ok(Request::OutputCreate(Some(parse_output_size(size)?)));
         }
         ("output", ["remove", name]) => return Ok(Request::OutputRemove(name.to_string())),
+        ("output", [op @ ("on" | "off" | "toggle"), monitor]) => {
+            let op = match *op {
+                "on" => OutputOp::On,
+                "off" => OutputOp::Off,
+                _ => OutputOp::Toggle,
+            };
+            return Ok(Request::OutputEnable(op, monitor.to_string()));
+        }
         ("output", _) => {
-            return Err("output needs create [WxH] or remove NAME".to_string());
+            return Err(
+                "output needs on|off|toggle MONITOR, create [WxH] or remove NAME".to_string(),
+            );
         }
         ("outputs", []) => return Ok(Request::Outputs),
         ("outputs", _) => return Err("outputs takes no arguments".to_string()),
@@ -1686,6 +1708,13 @@ impl JffState {
                 Ok(format!(
                     "{{\"ok\":true,\"output\":{},\"width\":{width},\"height\":{height}}}\n",
                     json_str(&output.name())
+                ))
+            }
+            Request::OutputEnable(op, name) => {
+                let enabled = self.set_output_enabled(op, &name)?;
+                Ok(format!(
+                    "{{\"ok\":true,\"name\":{},\"enabled\":{enabled}}}\n",
+                    json_str(&name),
                 ))
             }
             Request::OutputRemove(name) => {
@@ -3020,6 +3049,10 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("spawn PROGRAM [ARGS]", "run a program"),
             ("spawn-sh COMMAND LINE", "run a command line in the shell"),
             ("move-cursor X Y", "move the pointer"),
+            (
+                "output on|off|toggle MONITOR",
+                "take a monitor out of jff or bring it back",
+            ),
             (
                 "dpms [on|off|toggle|get] [MONITOR]",
                 "switch monitors off and on",

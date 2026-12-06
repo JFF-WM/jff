@@ -23,6 +23,7 @@ use smithay::wayland::fractional_scale::with_fractional_scale;
 
 use crate::config::{Config, ModeRequest, OutputConfig, RuleOutput, WindowRule};
 use crate::desk::{Side, WindowId, WindowMode};
+use crate::ipc::OutputOp;
 use crate::primitives::edid::Identity;
 use crate::primitives::geom;
 use crate::primitives::layout::{self, Rect};
@@ -432,6 +433,43 @@ impl JffState {
                 self.retiring_globals.push((global, retirement));
             }
         }
+    }
+
+    /// `output on|off|toggle MONITOR`: the `off` of the monitor's `output` block, changed until
+    /// the config is reloaded, then the monitors lit again as it says. Returns whether `name` is
+    /// lit now. `Err` is a sentence for the user.
+    pub fn set_output_enabled(&mut self, op: OutputOp, name: &str) -> Result<bool, String> {
+        if !self.backend.is_tty() {
+            return Err("a monitor can only be switched on a display jff drives directly".into());
+        }
+        if !self.monitors().iter().any(|monitor| monitor.name == name) {
+            return Err(format!("there is no monitor {name:?}"));
+        }
+        let lit = self.outputs.iter().any(|output| output.name() == name);
+        let enable = match op {
+            OutputOp::On => true,
+            OutputOp::Off => false,
+            OutputOp::Toggle => !lit,
+        };
+        // Never leave the user with every monitor dark, as with wlr-output-management.
+        if !enable && lit && self.outputs.iter().all(|output| output.name() == name) {
+            return Err(format!(
+                "{name} is the only monitor that is lit, switching it off would leave no screen"
+            ));
+        }
+        if enable != lit {
+            self.config.update_output(name, |config| config.off = !enable);
+            self.reconcile_outputs();
+            self.queue_redraw_all();
+        }
+        let now_lit = self.outputs.iter().any(|output| output.name() == name);
+        if now_lit != enable {
+            return Err(format!(
+                "{name} could not be switched {} (no free CRTC or no usable mode)",
+                if enable { "on" } else { "off" },
+            ));
+        }
+        Ok(now_lit)
     }
 
     /// Apply a changed config to the monitors that are already connected.
