@@ -1472,17 +1472,20 @@ impl JffState {
 
     /// A picture of `window` that fits in `max_w` by `max_h` pixels (never enlarged), drawn at
     /// that size. A window that is a member of a container is pictured as the whole container
-    /// (all its members, in their tiles), so every member of a container has the same thumbnail.
+    /// (all its members, in their tiles), so every member of a container has the same thumbnail,
+    /// unless `own` asks for the window alone (a panel listing every window wants that: the tabs
+    /// of a tabbed container are not the same picture).
     /// Pixels are premultiplied, like `capture_window`.
     pub(crate) fn capture_window_thumbnail(
         &mut self,
         window: &Window,
         max_w: u32,
         max_h: u32,
+        own: bool,
     ) -> Result<Captured, String> {
         let color = crate::protocol::color_management::capture_color(&self.config);
         // A window in a container is shown as the whole container, however many windows it has.
-        if let Some(container) = self.desk.container_of(|w| w == window) {
+        if let Some(container) = self.desk.container_of(|w| w == window).filter(|_| !own) {
             let (_, _, full) = self.container_capture_geometry(container)?;
             let shrink = thumbnail_shrink(full, max_w, max_h);
             let (elements, scale_factor, size) =

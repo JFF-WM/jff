@@ -80,8 +80,9 @@
 //! screenshot-area            freeze the monitor under the pointer and pick a rectangle to save
 //! screenshot-fullscreen      save a picture of the monitor under the pointer
 //! screenshot-window          save a picture of the window the user works in
-//! window-thumbnail ID [MAXW MAXH]  PNG of a window that fits MAXW x MAXH (default 320 x 200),
-//!                            a window in a container gives the whole container's picture
+//! window-thumbnail ID [MAXW MAXH [own]]  PNG of a window that fits MAXW x MAXH (default 320 x 200),
+//!                            a window in a container gives the whole container's picture, unless
+//!                            the word `own` follows the size: then it is the window alone
 //!                            at $XDG_RUNTIME_DIR/jff-wm/thumbs/thumb-ID.png, for panel previews,
 //!                            reply {"ok":true,"path":...,"width":...,"height":...}
 //! clipboard-history          the copies jff keeps of the clipboard, newest first (see `clipboard { history N }`)
@@ -692,9 +693,11 @@ pub enum Request {
     ScreenshotFullscreen,
     /// `screenshot-window`: the window the user works in.
     ScreenshotWindow,
-    /// `window-thumbnail ID [MAXW MAXH]`: a small picture of a window, in a file. For a window in a
-    /// container it is a picture of the whole container.
-    WindowThumbnail(u64, Option<(u32, u32)>),
+    /// `window-thumbnail ID [MAXW MAXH [own]]`: a small picture of a window, in a file. For a window
+    /// in a container it is a picture of the whole container, unless the last field (`own`) is set:
+    /// then it is the window alone, so every member of a container (every tab of a tabbed one) has
+    /// a picture of its own.
+    WindowThumbnail(u64, Option<(u32, u32)>, bool),
     /// `move-cursor X Y`: put the pointer there (clamped to the monitors).
     MoveCursor(i32, i32),
     /// `output on|off|toggle MONITOR`: take a monitor out of jff or bring it back until the config is reloaded.
@@ -1134,7 +1137,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             let id = id
                 .parse::<u64>()
                 .map_err(|_| format!("{id:?} is not a window id"))?;
-            return Ok(Request::WindowThumbnail(id, None));
+            return Ok(Request::WindowThumbnail(id, None, false));
         }
         ("window-thumbnail", [id, w, h]) => {
             let id = id
@@ -1144,10 +1147,23 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 Ok(n) if (1..=4096).contains(&n) => Ok(n),
                 _ => Err(format!("{word:?} is not a size from 1 to 4096 pixels")),
             };
-            return Ok(Request::WindowThumbnail(id, Some((side(w)?, side(h)?))));
+            return Ok(Request::WindowThumbnail(id, Some((side(w)?, side(h)?)), false));
+        }
+        ("window-thumbnail", [id, w, h, own]) => {
+            if *own != "own" {
+                return Err(format!("{own:?} is not `own`"));
+            }
+            let id = id
+                .parse::<u64>()
+                .map_err(|_| format!("{id:?} is not a window id"))?;
+            let side = |word: &str| match word.parse::<u32>() {
+                Ok(n) if (1..=4096).contains(&n) => Ok(n),
+                _ => Err(format!("{word:?} is not a size from 1 to 4096 pixels")),
+            };
+            return Ok(Request::WindowThumbnail(id, Some((side(w)?, side(h)?)), true));
         }
         ("window-thumbnail", _) => {
-            return Err("window-thumbnail needs ID and optionally MAXW MAXH".to_string());
+            return Err("window-thumbnail needs ID and optionally MAXW MAXH [own]".to_string());
         }
         ("screenshot-area", []) => return Ok(Request::ScreenshotArea),
         ("screenshot-fullscreen", []) => return Ok(Request::ScreenshotFullscreen),
@@ -1785,10 +1801,10 @@ impl JffState {
             Request::ScreenshotWindow => self
                 .screenshot_window()
                 .map(|()| "{\"ok\":true}\n".to_string()),
-            Request::WindowThumbnail(id, max) => {
+            Request::WindowThumbnail(id, max, own) => {
                 let window = self.target_window(Some(id))?;
                 let (max_w, max_h) = max.unwrap_or((320, 200));
-                let picture = self.capture_window_thumbnail(&window, max_w, max_h)?;
+                let picture = self.capture_window_thumbnail(&window, max_w, max_h, own)?;
                 let dir = crate::feature::screenshot::save::thumbnail_dir()
                     .ok_or("there is no $XDG_RUNTIME_DIR to put the picture in")?;
                 let (width, height) = (picture.width, picture.height);
@@ -3221,7 +3237,7 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("screenshot-fullscreen", "capture the screen"),
             ("screenshot-window", "capture the focused window"),
             (
-                "window-thumbnail ID [MAXW MAXH]",
+                "window-thumbnail ID [MAXW MAXH [own]]",
                 "small PNG of a window, for previews",
             ),
         ],
