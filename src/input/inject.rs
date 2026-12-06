@@ -2,7 +2,8 @@
 //! `jff msg scroll up|down|left|right [N]`. `jff msg click-hold left|right|middle [MS]` holds a
 //! mouse button down the way `hold-key` holds a key, and `jff msg click-release` lets go of it.
 //! `jff msg hold-key KEY` without a time holds the key until `jff msg release-key`, or until a key
-//! is pressed on the real keyboard.
+//! is pressed on the real keyboard. `jff msg click-hold BUTTON` without a time holds the button
+//! until `jff msg click-release`, or until a button is pressed on the real mouse.
 //!
 //! The keys go through [`JffState::keyboard_key`], the path of a key the key engine makes up
 //! (tap-hold). So bindings, the overview, the pickers and the focused client all see them as

@@ -183,6 +183,15 @@ impl JffState {
             let released = self.inject_key_release_held(None);
             tracing::info!("a key was pressed on the keyboard: let go of {released:?}");
         }
+        // The same for the mouse: a button pressed on the real mouse lets go of the buttons
+        // `click-hold` holds (and stops their timers). The press itself goes on as usual, so
+        // clicking the held button again is a fresh click.
+        if !self.held_buttons.is_empty()
+            && matches!(&event, InputEvent::PointerButton { event } if event.state() == ButtonState::Pressed)
+        {
+            let released = self.inject_click_release(None);
+            tracing::info!("a button was pressed on the mouse: let go of {released:?}");
+        }
         // The cursor is for whatever was used last: a finger has no use for one.
         match &event {
             InputEvent::TouchDown { .. } | InputEvent::TouchMotion { .. } => {
