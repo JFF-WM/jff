@@ -455,6 +455,10 @@ pub struct JffState {
     /// the timer that releases it (none for a hold that lasts until `click-release`).
     pub held_buttons:
         std::collections::HashMap<u32, Option<smithay::reexports::calloop::RegistrationToken>>,
+    /// The keys `jff msg hold-key KEY` (without a time) holds down right now: what was asked for
+    /// and the evdev codes pressed for it, in the order they were pressed. A real key press lets go
+    /// of them, so a forgotten hold cannot leave the keyboard stuck.
+    pub held_keys: Vec<(String, Vec<u32>)>,
     /// The surface (and its origin) holding an active pointer lock, kept so mouse motion doesn't hit-test again while the cursor can't move.
     pub locked_pointer_under: Option<(WlSurface, Point<f64, Logical>)>,
     /// Keys whose press was kept from clients (a binding, the overview): their release is kept
@@ -846,6 +850,7 @@ impl JffState {
             screenshot: None,
             swallowed_buttons: Default::default(),
             held_buttons: Default::default(),
+            held_keys: Vec::new(),
             locked_pointer_under: None,
             suppressed_keys: Default::default(),
             key_repeat: Default::default(),

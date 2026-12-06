@@ -45,7 +45,8 @@
 //! click left|right|middle    press and release that button where the pointer is
 //! scroll up|down|left|right [N]  turn the mouse wheel N notches (1 without N, 1 to 100) where the pointer is, reply `{"ok":true,"direction":"down","clicks":3,"x":960,"y":540}`. It takes the path of a real wheel: the window under the pointer gets it as a wheel scroll (`wl_pointer.axis_value120`), and the zoom, the overview and a tab strip handle it as they handle a physical wheel
 //! type-key KEY               press and release a key (`a`, `A`, `Return`, `F5`, `ctrl+c`, `ctrl+shift+t`)
-//! hold-key KEY MS            press a key, hold it for MS milliseconds (1 to 60000), then release it
+//! hold-key KEY [MS]          press a key and hold it: for MS milliseconds (1 to 60000) and then release it, or without MS until `release-key`. A key pressed on the real keyboard lets go of the keys held without MS (it is still delivered), so a forgotten hold cannot leave the keyboard stuck. `hold-key ctrl` then `type-key c` types Ctrl+C: a key held that way is not pressed or let go of again. Reply `{"ok":true,"key":"ctrl","ms":null}`. A KEY already held without MS is an error
+//! release-key [KEY]          let go of a key `hold-key` holds without MS, written as it was held (`ctrl+c`), every one held without a KEY, reply `{"ok":true,"released":["ctrl"]}` (`[]` when nothing was held, so it is safe to run again)
 //! click-hold left|right|middle [MS]  press that button where the pointer is and hold it: for MS milliseconds (1 to 60000) and then release it, or without MS until `click-release`. The reply comes at once, `{"ok":true,"button":"left","ms":500,"x":960,"y":540}` (`"ms":null` without MS), so `move-cursor` (or `scroll`) in between is a drag, and the release is where the pointer is then. The press and the release take the path of a real button, like `click`. A button already held by `click-hold` is an error
 //! click-release [left|right|middle]  let go of a button `click-hold` holds, every one held without a button, and cancel its timer, reply `{"ok":true,"released":["left"]}` (`[]` when nothing was held, so it is safe to run again)
 //! toggle-overview            open the window overview, or close it when it is open
@@ -737,8 +738,10 @@ pub enum Request {
     Scroll(ScrollDirection, u32),
     /// `type-key KEY`: a press and release of a key, as typed (`a`, `Return`, `ctrl+c`).
     TypeKey(String),
-    /// `hold-key KEY MS`: press a key, and release it after MS milliseconds.
-    HoldKey(String, u64),
+    /// `hold-key KEY [MS]`: press a key, and release it after MS milliseconds, or never without MS.
+    HoldKey(String, Option<u64>),
+    /// `release-key [KEY]`: let go of a key `hold-key` holds without a time, every one without a KEY.
+    ReleaseKey(Option<String>),
     /// `watch [GROUP...]`: keep the connection and stream events. No groups means all of them.
     /// Only the accept loop can carry this out (see `serve`).
     Watch(Vec<Group>),
@@ -834,7 +837,7 @@ fn parse_cursor_size_number(word: &str) -> Result<i32, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, cursor-size, click, scroll, type-key, hold-key, click-hold, click-release, toggle-overview, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, cursor-size, click, scroll, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1185,8 +1188,12 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("type-key", _) => {
             return Err("type-key needs one key, like a, Return or ctrl+c".to_string());
         }
+        ("hold-key", [key]) => return Ok(Request::HoldKey((*key).to_string(), None)),
         ("hold-key", [key, time]) => {
-            return Ok(Request::HoldKey((*key).to_string(), parse_hold_ms(time)?));
+            return Ok(Request::HoldKey(
+                (*key).to_string(),
+                Some(parse_hold_ms(time)?),
+            ));
         }
         ("click-hold", [button @ ("left" | "right" | "middle")]) => {
             return Ok(Request::ClickHold(parse_click_button(button), None));
@@ -1211,8 +1218,15 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             return Err("click-release takes left, right or middle, or nothing for every held button".to_string());
         }
         ("hold-key", _) => {
-            return Err("hold-key needs a key and a time in milliseconds, like hold-key b 100"
-                .to_string());
+            return Err(
+                "hold-key needs a key and optionally a time in milliseconds, like hold-key b 100"
+                    .to_string(),
+            );
+        }
+        ("release-key", []) => return Ok(Request::ReleaseKey(None)),
+        ("release-key", [key]) => return Ok(Request::ReleaseKey(Some((*key).to_string()))),
+        ("release-key", _) => {
+            return Err("release-key takes a key, or nothing for every held key".to_string());
         }
         ("workspace", ["next"]) => return Ok(Request::Workspace(Goto::Next)),
         ("workspace", ["prev"]) => return Ok(Request::Workspace(Goto::Prev)),
@@ -1984,10 +1998,25 @@ impl JffState {
                 Ok(format!("{{\"ok\":true,\"key\":{}}}\n", json_str(&key)))
             }
             Request::HoldKey(key, ms) => {
-                self.inject_key(&key, Some(ms))?;
+                match ms {
+                    Some(ms) => self.inject_key(&key, Some(ms))?,
+                    None => self.inject_key_hold(&key)?,
+                }
                 Ok(format!(
-                    "{{\"ok\":true,\"key\":{},\"ms\":{ms}}}\n",
-                    json_str(&key)
+                    "{{\"ok\":true,\"key\":{},\"ms\":{}}}\n",
+                    json_str(&key),
+                    ms.map_or_else(|| "null".to_string(), |ms| ms.to_string()),
+                ))
+            }
+            Request::ReleaseKey(key) => {
+                let released: Vec<String> = self
+                    .inject_key_release_held(key.as_deref())
+                    .iter()
+                    .map(|name| json_str(name))
+                    .collect();
+                Ok(format!(
+                    "{{\"ok\":true,\"released\":[{}]}}\n",
+                    released.join(",")
                 ))
             }
             // The connection has to stay open, which a reply can't express. `serve` handles
@@ -3220,7 +3249,11 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("click left|right|middle", "click a button"),
             ("scroll up|down|left|right [N]", "turn the mouse wheel"),
             ("type-key KEY", "press and release a key, like a or ctrl+c"),
-            ("hold-key KEY MS", "hold a key for MS milliseconds"),
+            (
+                "hold-key KEY [MS]",
+                "hold a key, for MS milliseconds or until release-key",
+            ),
+            ("release-key [KEY]", "let go of a key hold-key holds"),
             (
                 "click-hold left|right|middle [MS]",
                 "hold a mouse button, for MS milliseconds or until click-release",

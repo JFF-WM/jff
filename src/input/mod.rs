@@ -175,6 +175,14 @@ impl JffState {
         if self.output_power.waits_for_input() && wakes_monitors(&event) {
             self.wake_dpms_outputs();
         }
+        // A key pressed on the real keyboard lets go of the keys `hold-key` holds, so a hold
+        // that was forgotten cannot leave the keyboard stuck. The key itself goes on as usual.
+        if !self.held_keys.is_empty()
+            && matches!(&event, InputEvent::Keyboard { event } if event.state() == KeyState::Pressed)
+        {
+            let released = self.inject_key_release_held(None);
+            tracing::info!("a key was pressed on the keyboard: let go of {released:?}");
+        }
         // The cursor is for whatever was used last: a finger has no use for one.
         match &event {
             InputEvent::TouchDown { .. } | InputEvent::TouchMotion { .. } => {

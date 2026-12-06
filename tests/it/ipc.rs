@@ -529,22 +529,37 @@ fn type_key_takes_one_key() {
 }
 
 #[test]
-fn hold_key_takes_a_key_and_milliseconds() {
+fn hold_key_takes_a_key_and_optionally_milliseconds() {
     assert_eq!(
         parse_request("hold-key b 100"),
-        Ok(Request::HoldKey("b".to_string(), 100))
+        Ok(Request::HoldKey("b".to_string(), Some(100)))
     );
     assert_eq!(
         parse_request("hold-key   b    100"),
-        Ok(Request::HoldKey("b".to_string(), 100))
+        Ok(Request::HoldKey("b".to_string(), Some(100)))
+    );
+    // without a time the key stays down until `release-key`
+    assert_eq!(
+        parse_request("hold-key ctrl+c"),
+        Ok(Request::HoldKey("ctrl+c".to_string(), None))
     );
     assert!(parse_request("hold-key").is_err());
-    assert!(parse_request("hold-key b").is_err());
     assert!(parse_request("hold-key b 0").is_err());
     assert!(parse_request("hold-key b -5").is_err());
     assert!(parse_request("hold-key b 100ms").is_err());
     assert!(parse_request("hold-key b 60001").is_err());
     assert!(parse_request("hold-key b 100 200").is_err());
+}
+
+#[test]
+fn release_key_takes_an_optional_key() {
+    assert_eq!(parse_request("release-key"), Ok(Request::ReleaseKey(None)));
+    assert_eq!(
+        parse_request("release-key ctrl+c"),
+        Ok(Request::ReleaseKey(Some("ctrl+c".to_string())))
+    );
+    assert!(parse_request("release-key a b").is_err());
+    assert!(COMMANDS.contains("release-key"));
 }
 
 #[test]

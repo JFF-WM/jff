@@ -1,6 +1,8 @@
 //! Keys and the wheel from the IPC: `jff msg type-key KEY`, `jff msg hold-key KEY MS` and
 //! `jff msg scroll up|down|left|right [N]`. `jff msg click-hold left|right|middle [MS]` holds a
 //! mouse button down the way `hold-key` holds a key, and `jff msg click-release` lets go of it.
+//! `jff msg hold-key KEY` without a time holds the key until `jff msg release-key`, or until a key
+//! is pressed on the real keyboard.
 //!
 //! The keys go through [`JffState::keyboard_key`], the path of a key the key engine makes up
 //! (tap-hold). So bindings, the overview, the pickers and the focused client all see them as
@@ -84,6 +86,12 @@ impl JffState {
         // in, and typed on, the configured one.
         self.restore_seat_keymap();
         let codes = self.keys_for_spec(spec)?;
+        // A key an earlier `hold-key` keeps down is not pressed again, nor let go of here:
+        // `hold-key ctrl` and then `type-key c` types Ctrl+C.
+        let codes: Vec<u32> = codes
+            .into_iter()
+            .filter(|code| !self.held_keys.iter().any(|(_, held)| held.contains(code)))
+            .collect();
         for &code in &codes {
             self.inject_key_event(code, true);
         }
@@ -146,6 +154,56 @@ impl JffState {
             pointer.axis(self, frame);
             pointer.frame(self);
         }
+    }
+
+    /// Press `spec` and keep it down until `inject_key_release_held`, which `release-key` calls
+    /// and a key pressed on the real keyboard calls too. A key another hold keeps down already
+    /// (a modifier two holds share) is pressed once. The error is what the IPC answers when there
+    /// is no such key or `spec` is held already.
+    pub(crate) fn inject_key_hold(&mut self, spec: &str) -> Result<(), String> {
+        self.restore_seat_keymap();
+        let codes = self.keys_for_spec(spec)?;
+        if self.held_keys.iter().any(|(held, _)| held == spec) {
+            return Err(format!("{spec:?} is already held down"));
+        }
+        for &code in &codes {
+            if !self
+                .held_keys
+                .iter()
+                .any(|(_, other)| other.contains(&code))
+            {
+                self.inject_key_event(code, true);
+            }
+        }
+        self.held_keys.push((spec.to_string(), codes));
+        Ok(())
+    }
+
+    /// Let go of the keys `inject_key_hold` holds for `spec`, all of them without it, the last
+    /// pressed first. A key another hold still has down stays down. What was let go of, in the
+    /// order it was pressed, nothing for a `spec` that is not held.
+    pub(crate) fn inject_key_release_held(&mut self, spec: Option<&str>) -> Vec<String> {
+        let mut released = Vec::new();
+        let mut index = self.held_keys.len();
+        while index > 0 {
+            index -= 1;
+            if spec.is_some_and(|spec| self.held_keys[index].0 != spec) {
+                continue;
+            }
+            let (name, codes) = self.held_keys.remove(index);
+            for &code in codes.iter().rev() {
+                if !self
+                    .held_keys
+                    .iter()
+                    .any(|(_, other)| other.contains(&code))
+                {
+                    self.inject_key_event(code, false);
+                }
+            }
+            released.push(name);
+        }
+        released.reverse();
+        released
     }
 
     /// Let go of `codes`, the last pressed first.
