@@ -152,9 +152,9 @@ fn a_line_with_only_an_app_id_has_no_place() {
 
 #[test]
 fn bad_lines_are_skipped() {
-    // The last line has eleven fields, one more than the format has.
+    // The last line has twelve fields, one more than the format has.
     let list = parse_apps(
-        "foot\tx\tDP-1\n\n\tnot an id? \nfirefox\t2\tDP-1\ntoo\t1\tmany\t1\t2\ta\tb\t3\tc\ttrue\textra\n",
+        "foot\tx\tDP-1\n\n\tnot an id? \nfirefox\t2\tDP-1\ntoo\t1\tmany\t1\t2\ta\tb\t3\tc\ttrue\ttrue\textra\n",
     );
     assert_eq!(list, vec![place("firefox", Some(2), "DP-1")]);
     assert!(parse_apps("").is_empty());

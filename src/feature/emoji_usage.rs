@@ -16,7 +16,7 @@ fn path() -> Option<PathBuf> {
 pub fn parse(text: &str) -> Vec<(String, u32)> {
     text.lines()
         .filter_map(|line| {
-            let (count, glyph) = line.split_once(' ')?;
+            let (count, glyph) = line.trim().split_once(' ')?;
             let count: u32 = count.trim().parse().ok()?;
             let glyph = glyph.trim();
             (!glyph.is_empty()).then(|| (glyph.to_owned(), count))

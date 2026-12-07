@@ -8,7 +8,6 @@ use jff_wm::primitives::brightness::{
 };
 use jff_wm::protocol::xx_hotkey::mods_state;
 use smithay::input::keyboard::xkb;
-use smithay::input::keyboard::Keysym;
 
 #[test]
 fn percent_rounds_to_the_nearest_whole_percent() {
@@ -125,13 +124,12 @@ fn brightness_keys_are_there_by_default() {
 }
 
 #[test]
-fn a_bad_brightness_step_drops_the_bind() {
+fn a_bad_brightness_step_is_a_config_error() {
+    // Like any other bind with an argument it cannot use: the config is refused, not the bind
+    // quietly dropped.
     for step in ["0", "101", "-3", "\"x\""] {
         let text = format!("binds {{\n    Alt+b {{ brightness-up {step}; }}\n}}\n");
-        let config = Config::parse(&text).unwrap();
-        let mut mods = mods_state(0);
-        mods.alt = true;
-        assert!(config.action_for(&mods, Keysym::b).is_none());
+        assert!(Config::parse(&text).is_err(), "step {step}");
     }
 }
 
