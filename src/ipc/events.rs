@@ -573,12 +573,15 @@ pub struct LayerInfo {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+    /// `layer-all hide` put it aside: it is not drawn and holds no room, `x`, `y`, `width` and
+    /// `height` are where it was.
+    pub hidden: bool,
 }
 
 impl LayerInfo {
     fn members(&self) -> String {
         format!(
-            "\"id\":{},\"namespace\":{},\"layer\":{},\"output\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{}",
+            "\"id\":{},\"namespace\":{},\"layer\":{},\"output\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{},\"hidden\":{}",
             self.id,
             json_str(&self.namespace),
             json_str(&self.layer),
@@ -586,7 +589,8 @@ impl LayerInfo {
             self.x,
             self.y,
             self.width,
-            self.height
+            self.height,
+            self.hidden
         )
     }
 

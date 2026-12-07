@@ -53,6 +53,9 @@
 //! click-hold left|right|middle [MS]  press that button where the pointer is and hold it: for MS milliseconds (1 to 60000) and then release it, or without MS until `click-release` or until a button is pressed on the real mouse (the press is still delivered). The reply comes at once, `{"ok":true,"button":"left","ms":500,"x":960,"y":540}` (`"ms":null` without MS), so `move-cursor` (or `scroll`) in between is a drag, and the release is where the pointer is then. The press and the release take the path of a real button, like `click`. A button already held by `click-hold` is an error
 //! click-release [left|right|middle]  let go of a button `click-hold` holds, every one held without a button, and cancel its timer, reply `{"ok":true,"released":["left"]}` (`[]` when nothing was held, so it is safe to run again)
 //! toggle-overview            open the window overview, or close it when it is open
+//! layer-all hide             hide every mapped layer-shell surface but the wallpaper (panels, bars, launchers, notifications) and give the room their exclusive zones held to the windows, as if the panels were not there. The clients are not told: their surfaces stay alive and keep their state, they are only not drawn, take no pointer or keys and get no frame callbacks. Menus they had open are closed. A layer that was not mapped, or was hidden already, is left alone, so a second `hide` only takes what mapped since. Refused while the session is locked. Reply `{"ok":true,"changed":3,"layers":[LAYER,...]}` (`changed` is how many were hidden now, `layers` is what `layer-all get` gives)
+//! layer-all unhide           map the layers `layer-all hide` hid again, in the order they went, and take their room back from the windows. Only those: layers not hidden by `layer-all hide` are not touched. Reply like `hide`, `changed` is how many came back
+//! layer-all get              read only: every layer-shell surface with its `hidden` flag, the same `layers` as `status`, reply `{"ok":true,"layers":[LAYER,...]}`
 //! stats                      what happened to the focused window on its way to the screen, as
 //!                            JSON (client, shown and display frame rates, what the frames cost
 //!                            jff against the refresh interval, sync, commit-to-screen latency
@@ -229,7 +232,7 @@
 //!  "screenshot":false,                   screenshot selection is open
 //!  "locked":false,                         the session is locked
 //!  "popups":[POPUP,...],                   mapped menus and popovers
-//!  "layers":[LAYER,...],                   mapped panels, bars, launchers, wallpapers
+//!  "layers":[LAYER,...],                   mapped panels, bars, launchers, wallpapers, and the ones `layer-all hide` put aside (`hidden` true)
 //!  "dbus_annotations":[ANNOTATION,...],    DBus objects apps tied to a window or to themselves (xdg-dbus-annotation, KDE appmenu, gtk_shell1)
 //!  "keyboard":{"active":1,"layouts":[LAYOUT,...]}}    the keyboard layouts and the one in use (see `keyboard-layouts`)
 //! ```
@@ -268,7 +271,7 @@
 //! popup-opened     id, window, layer, x, y, width, height      popups
 //! popup-closed     id                                        popups
 //! layer-opened     id, namespace, layer, output, x, y,       layers
-//!                  width, height
+//!                  width, height, hidden
 //! layer-closed     id                                        layers
 //! dbus-annotation  id, window, pid, interface, service_name,   dbus-annotation
 //!                  object_path
@@ -724,6 +727,9 @@ pub enum Request {
     CursorSize(CursorSizeOp),
     /// `toggle-overview`: open the overview, or close it when it is open.
     ToggleOverview,
+    /// `layer-all hide|unhide|get`: put every panel aside and give its room to the windows, bring
+    /// them back, or list the layers.
+    LayerAll(LayerAllOp),
     /// `hdr on|off|toggle [MONITOR]` and `sdr-white [+|-]NITS [MONITOR]`: change HDR on a monitor until the config is reloaded.
     Hdr(crate::primitives::hdr_output::HdrChange, Option<String>),
     /// `hdr-set MONITOR KEY VALUE...`: change one HDR setting of a monitor until the config is reloaded or `hdr-reset`.
@@ -787,6 +793,15 @@ pub enum DpmsOp {
     Off,
     /// Off when any of the monitors is on, else on.
     Toggle,
+}
+
+/// What `layer-all` asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerAllOp {
+    Hide,
+    Unhide,
+    /// Only read.
+    Get,
 }
 
 /// What `cursor-size` asks for.
@@ -859,7 +874,7 @@ fn parse_cursor_size_number(word: &str) -> Result<i32, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, move-cursor-rel, cursor-position, pointer-stream, cursor-size, click, scroll, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, move-cursor-rel, cursor-position, pointer-stream, cursor-size, click, scroll, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1095,6 +1110,10 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                     .to_string(),
             );
         }
+        ("layer-all", ["hide"]) => return Ok(Request::LayerAll(LayerAllOp::Hide)),
+        ("layer-all", ["unhide"]) => return Ok(Request::LayerAll(LayerAllOp::Unhide)),
+        ("layer-all", ["get"]) => return Ok(Request::LayerAll(LayerAllOp::Get)),
+        ("layer-all", _) => return Err("layer-all takes hide, unhide or get".to_string()),
         ("toggle-overview", []) => return Ok(Request::ToggleOverview),
         ("toggle-overview", _) => return Err("toggle-overview takes no arguments".to_string()),
         ("stats", []) => return Ok(Request::Stats),
@@ -1970,6 +1989,20 @@ impl JffState {
                     )),
                 }
             }
+            Request::LayerAll(op) => {
+                let changed = match op {
+                    LayerAllOp::Hide => Some(self.hide_all_layers()?),
+                    LayerAllOp::Unhide => Some(self.unhide_all_layers()),
+                    LayerAllOp::Get => None,
+                };
+                let layers: Vec<String> =
+                    self.layer_list().iter().map(LayerInfo::to_json).collect();
+                let changed = changed.map_or(String::new(), |n| format!("\"changed\":{n},"));
+                Ok(format!(
+                    "{{\"ok\":true,{changed}\"layers\":[{}]}}\n",
+                    layers.join(",")
+                ))
+            }
             Request::Dpms(op, monitor) => {
                 let report = self.dpms(op, monitor.as_deref())?;
                 let outputs: Vec<String> = report
@@ -2670,7 +2703,7 @@ impl JffState {
         out
     }
 
-    /// Every mapped panel, bar, launcher and wallpaper.
+    /// Every mapped panel, bar, launcher and wallpaper, and the ones `layer-all hide` put aside.
     fn layer_list(&self) -> Vec<LayerInfo> {
         let mut out = Vec::new();
         for output in &self.outputs {
@@ -2698,8 +2731,30 @@ impl JffState {
                     y: oy + geo.loc.y,
                     width: geo.size.w,
                     height: geo.size.h,
+                    hidden: false,
                 });
             }
+        }
+        for hidden in &self.hidden_layers {
+            let (ox, oy, _, _) = output_rect(&hidden.output);
+            let geo = hidden.geometry;
+            out.push(LayerInfo {
+                id: surface_id(hidden.layer.wl_surface()),
+                namespace: hidden.layer.namespace().to_string(),
+                layer: match hidden.layer.layer() {
+                    Layer::Background => "background",
+                    Layer::Bottom => "bottom",
+                    Layer::Top => "top",
+                    Layer::Overlay => "overlay",
+                }
+                .to_string(),
+                output: hidden.output.name(),
+                x: ox + geo.loc.x,
+                y: oy + geo.loc.y,
+                width: geo.size.w,
+                height: geo.size.h,
+                hidden: true,
+            });
         }
         out.sort_by_key(|l| l.id);
         out
@@ -3487,6 +3542,10 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
                 "let go of a button click-hold holds",
             ),
             ("toggle-overview", "open or close the overview"),
+            (
+                "layer-all hide|unhide|get",
+                "hide panels and give their room to windows, bring them back, or list layers",
+            ),
             (
                 "hdr on|off|toggle [MONITOR]",
                 "turn HDR on a monitor on or off",

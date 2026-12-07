@@ -375,6 +375,14 @@ impl JffState {
         for layer in smithay::desktop::layer_map_for_output(output).layers() {
             layer.layer_surface().send_close();
         }
+        // The ones `layer-all hide` put aside on it as well.
+        self.hidden_layers.retain(|hidden| {
+            let stays = &hidden.output != output;
+            if !stays {
+                hidden.layer.layer_surface().send_close();
+            }
+            stays
+        });
         if self.overview.as_ref().is_some_and(|ov| ov.shows(output)) {
             self.abort_overview();
         }

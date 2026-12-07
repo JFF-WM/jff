@@ -29,7 +29,7 @@ use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Physical, Point, Rectangle, Scale, Size};
+use smithay::utils::{IsAlive, Logical, Physical, Point, Rectangle, Scale, Size};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::wlr_layer::{
     KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData,
@@ -196,6 +196,21 @@ pub fn layers_above(fullscreen: &[Rect], rect: Rect, overview: bool) -> &'static
 
 /// Layers drawn (and hit-tested) behind windows, topmost first.
 pub const BELOW_WINDOWS: [Layer; 2] = [Layer::Bottom, Layer::Background];
+
+/// What `layer-all hide` takes away: everything but the wallpaper, which is no panel and
+/// reserves no room.
+pub const HIDEABLE: [Layer; 3] = [Layer::Overlay, Layer::Top, Layer::Bottom];
+
+/// A layer surface `layer-all hide` took out of its monitor's layer map. Out of the map it is not
+/// drawn, not hit-tested, gets no keyboard and no frame callbacks, and Smithay leaves its
+/// exclusive zone out when it arranges the monitor, so windows take the room it held. The client
+/// is not told anything: its surface stays alive and keeps its state.
+pub struct HiddenLayer {
+    pub output: Output,
+    pub layer: LayerSurface,
+    /// Where it was on its monitor when it went, for `layer-all get`.
+    pub geometry: Rectangle<i32, Logical>,
+}
 
 /// What's under a point: a window, or a layer surface (a panel, launcher, wallpaper). Each
 /// carries the surface that gets the pointer and where that surface's origin is, in the shared
@@ -487,6 +502,9 @@ impl WlrLayerShellHandler for JffState {
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
+        // A hidden one is in no map: forget it here.
+        self.hidden_layers
+            .retain(|hidden| hidden.layer.layer_surface() != &surface);
         let found = self.outputs.iter().find_map(|output| {
             let map = layer_map_for_output(output);
             let layer = map
@@ -565,6 +583,100 @@ impl JffState {
             zone.size.w.min(rect.2),
             zone.size.h.min(rect.3),
         )
+    }
+
+    /// `layer-all hide`: take every mapped panel, bar, launcher and notification surface (see
+    /// [`HIDEABLE`]) out of its monitor's layer map and keep it aside until
+    /// [`JffState::unhide_all_layers`]. The room their exclusive zones held goes to the windows at
+    /// once. Layers that are not mapped (a launcher that hid itself) are left alone, and layers
+    /// already put aside stay where they are, so a second call only takes what mapped since.
+    /// Returns how many were put aside now. Refused while the session is locked.
+    pub fn hide_all_layers(&mut self) -> Result<usize, String> {
+        if self.session_locked() {
+            return Err("the session is locked".to_string());
+        }
+        let mut found: Vec<(Output, LayerSurface)> = Vec::new();
+        for output in &self.outputs {
+            let map = layer_map_for_output(output);
+            found.extend(
+                map.layers()
+                    .filter(|layer| {
+                        HIDEABLE.contains(&layer.layer()) && is_mapped(layer.wl_surface())
+                    })
+                    .map(|layer| (output.clone(), layer.clone())),
+            );
+        }
+        if found.is_empty() {
+            return Ok(0);
+        }
+        // Their menus go first: popups are found through the layer maps.
+        self.dismiss_popups();
+        let zones = self.layer_zones();
+        for (output, layer) in &found {
+            let geometry = {
+                let mut map = layer_map_for_output(output);
+                let geometry = map.layer_geometry(layer).unwrap_or_default();
+                map.unmap_layer(layer);
+                geometry
+            };
+            self.hidden_layers.push(HiddenLayer {
+                output: output.clone(),
+                layer: layer.clone(),
+                geometry,
+            });
+        }
+        self.layers_rearranged(&zones);
+        Ok(found.len())
+    }
+
+    /// `layer-all unhide`: map the layers `layer-all hide` put aside again, in the order they
+    /// were taken, and take their room back from the windows. Only those: a layer that was not
+    /// mapped when `hide` ran is not touched. One whose client went away is dropped, one whose
+    /// monitor went away is told to close. Returns how many came back.
+    pub fn unhide_all_layers(&mut self) -> usize {
+        if self.hidden_layers.is_empty() {
+            return 0;
+        }
+        let zones = self.layer_zones();
+        let mut restored = 0;
+        for hidden in std::mem::take(&mut self.hidden_layers) {
+            if !hidden.layer.alive() {
+                continue;
+            }
+            if !self.outputs.contains(&hidden.output) {
+                hidden.layer.layer_surface().send_close();
+                continue;
+            }
+            let result = layer_map_for_output(&hidden.output).map_layer(&hidden.layer);
+            match result {
+                Ok(()) => restored += 1,
+                Err(err) => {
+                    tracing::warn!("could not map the hidden layer surface again: {err:?}");
+                    hidden.layer.layer_surface().send_close();
+                }
+            }
+        }
+        self.layers_rearranged(&zones);
+        restored
+    }
+
+    /// The part of each monitor the panels left free, in the order of `outputs`.
+    fn layer_zones(&self) -> Vec<Rectangle<i32, Logical>> {
+        self.outputs
+            .iter()
+            .map(|output| layer_map_for_output(output).non_exclusive_zone())
+            .collect()
+    }
+
+    /// Layers came or went: windows take the room that changed, the keyboard and the pointer
+    /// are worked out again from what is mapped now, and everything is drawn anew.
+    fn layers_rearranged(&mut self, zones_before: &[Rectangle<i32, Logical>]) {
+        if self.layer_zones() != zones_before {
+            self.relayout_outputs();
+        }
+        self.update_keyboard_focus();
+        self.refresh_pointer_focus();
+        self.queue_redraw_all();
     }
 
     /// Place the layer surfaces of every monitor again (after a mode or position change).

@@ -1153,6 +1153,32 @@ fn cursor_size_is_parsed() {
 }
 
 #[test]
+fn layer_all_is_parsed() {
+    use jff_wm::ipc::LayerAllOp;
+    assert_eq!(
+        parse_request("layer-all hide"),
+        Ok(Request::LayerAll(LayerAllOp::Hide))
+    );
+    assert_eq!(
+        parse_request("layer-all unhide"),
+        Ok(Request::LayerAll(LayerAllOp::Unhide))
+    );
+    assert_eq!(
+        parse_request("layer-all get"),
+        Ok(Request::LayerAll(LayerAllOp::Get))
+    );
+    for line in [
+        "layer-all",
+        "layer-all toggle",
+        "layer-all hide top",
+        "layer-all get now",
+    ] {
+        assert!(parse_request(line).is_err(), "{line:?} was accepted");
+    }
+    assert!(COMMANDS.contains("layer-all"));
+}
+
+#[test]
 fn hdr_reset_is_parsed() {
     assert_eq!(
         parse_request("hdr-reset DP-1"),

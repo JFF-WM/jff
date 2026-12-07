@@ -482,6 +482,9 @@ pub struct JffState {
     pub warped_focus: Option<Window>,
     /// A panel the user clicked that takes keys when asked (`on_demand`).
     pub layer_on_demand_focus: Option<WlSurface>,
+    /// Panels and launchers `layer-all hide` took out of their monitor's layer map, in the order
+    /// they were taken (see `protocol/layer_shell.rs`).
+    pub hidden_layers: Vec<crate::protocol::layer_shell::HiddenLayer>,
     /// Serials of the key presses, clicks and touches clients got, for xdg-activation tokens.
     pub input_serials: crate::input::serials::InputSerials,
     /// The menu that currently holds keyboard and pointer, if any.
@@ -861,6 +864,7 @@ impl JffState {
             focused_window: None,
             warped_focus: None,
             layer_on_demand_focus: None,
+            hidden_layers: Vec::new(),
             input_serials: Default::default(),
             popup_grab: None,
             fingers: Default::default(),

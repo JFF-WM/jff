@@ -85,6 +85,7 @@ fn layer(id: u64) -> LayerInfo {
         y: 1040,
         width: 1920,
         height: 40,
+        hidden: false,
     }
 }
 
@@ -1272,8 +1273,11 @@ fn popup_and_layer_events_are_flat_json() {
     assert_eq!(
         Event::LayerOpened(layer(3)).to_json(),
         "{\"event\":\"layer-opened\",\"id\":3,\"namespace\":\"panel\",\"layer\":\"top\",\
-         \"output\":\"DP-1\",\"x\":0,\"y\":1040,\"width\":1920,\"height\":40}"
+         \"output\":\"DP-1\",\"x\":0,\"y\":1040,\"width\":1920,\"height\":40,\"hidden\":false}"
     );
+    let mut aside = layer(3);
+    aside.hidden = true;
+    assert!(aside.to_json().ends_with("\"height\":40,\"hidden\":true}"));
     assert_eq!(Event::PopupClosed { id: 7 }.group(), Group::Popups);
     assert_eq!(Event::LayerClosed { id: 3 }.group(), Group::Layers);
 }
