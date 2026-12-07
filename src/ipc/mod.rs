@@ -66,6 +66,7 @@
 //!                            each request without drawing anything, so the first reply can have
 //!                            `"stats":null`
 //! toggle-stats               show or hide the stats overlay (the `toggle-stats` action)
+//! zoom [PERCENT|reset]       the screen magnifier (`zoom { … }` in the config): `zoom 10` zooms in by 10 percent (the zoom is 10 percent bigger than it is now), `zoom -10` zooms out by 10 percent (exactly undoing a `zoom 10`), `zoom reset` back to the screen as it is, `zoom` alone only reads it. PERCENT is a whole number from 1 to 10000 with an optional sign and `%`. Stops at `zoom { max }` and at no zoom. Reply `{"ok":true,"zoom":120,"max":2000}`: the zoom it is going to, in percent (100 is no zoom, the animation may still be running)
 //! quit                       quit jff (the `quit` action), reply `{"ok":true}` before it goes
 //! brightness [get|up [N]|down [N]|set N] [MONITOR]  the built-in panel's backlight: read it, move it by N percent (5 without N) or set it to N percent (1 to 100), reply `{"ok":true,"device":"intel_backlight","percent":50,"level":480,"max":960}`. Without a panel backlight the monitor named by MONITOR (an output name as `outputs` lists it, the one under the pointer when left out) is set over DDC/CI (`ddcutil`) and the reply is at once `{"ok":true,"backend":"ddc","output":"card1-DP-1","pending":true}`, the new level comes as a toast
 //! status                     windows and workspace state in one reply (for panels)
@@ -630,6 +631,33 @@ impl LayoutTarget {
     }
 }
 
+/// What `zoom` asks of the screen magnifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoomCmd {
+    /// Only read the zoom.
+    Status,
+    /// Back to the screen as it is.
+    Reset,
+    /// Zoom in (positive) or out (negative) by this many percent.
+    ByPercent(i32),
+}
+
+/// The most `zoom PERCENT` takes.
+pub const MAX_ZOOM_PERCENT: i32 = 10_000;
+
+/// The `PERCENT` of `zoom PERCENT`: `10`, `+10`, `-10` or `10%`, never 0.
+fn parse_zoom_percent(word: &str) -> Result<i32, String> {
+    word.trim_end_matches('%')
+        .parse::<i32>()
+        .ok()
+        .filter(|n| *n != 0 && n.abs() <= MAX_ZOOM_PERCENT)
+        .ok_or_else(|| {
+            format!(
+                "{word:?} is not a percentage, use 1 to {MAX_ZOOM_PERCENT}, negative to zoom out"
+            )
+        })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Windows,
@@ -749,6 +777,8 @@ pub enum Request {
     /// `stats`: the numbers of the stats overlay for the focused window, as JSON. Starts
     /// counting if nothing is (for a few seconds after the last request, nothing is drawn).
     Stats,
+    /// `zoom [PERCENT|reset]`: change or read the screen magnifier.
+    Zoom(ZoomCmd),
     /// `toggle-stats`: show or hide the stats overlay.
     ToggleStats,
     /// `quit`: stop the compositor, as the `quit` action does.
@@ -874,7 +904,7 @@ fn parse_cursor_size_number(word: &str) -> Result<i32, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, move-cursor-rel, cursor-position, pointer-stream, cursor-size, click, scroll, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, move-cursor-rel, cursor-position, pointer-stream, cursor-size, click, scroll, zoom, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1118,6 +1148,12 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("toggle-overview", _) => return Err("toggle-overview takes no arguments".to_string()),
         ("stats", []) => return Ok(Request::Stats),
         ("stats", _) => return Err("stats takes no arguments".to_string()),
+        ("zoom", []) => return Ok(Request::Zoom(ZoomCmd::Status)),
+        ("zoom", ["reset"]) => return Ok(Request::Zoom(ZoomCmd::Reset)),
+        ("zoom", [percent]) => {
+            return Ok(Request::Zoom(ZoomCmd::ByPercent(parse_zoom_percent(percent)?)));
+        }
+        ("zoom", _) => return Err("zoom takes a percentage like 10 or -10, or reset".to_string()),
         ("toggle-stats", []) => return Ok(Request::ToggleStats),
         ("toggle-stats", _) => return Err("toggle-stats takes no arguments".to_string()),
         ("quit", []) => return Ok(Request::Quit),
@@ -1960,6 +1996,14 @@ impl JffState {
                 self.arm_stats_timer();
                 self.queue_redraw_all();
                 Ok(self.stats.json())
+            }
+            Request::Zoom(cmd) => {
+                let (level, max) = self.zoom_command(cmd);
+                Ok(format!(
+                    "{{\"ok\":true,\"zoom\":{},\"max\":{}}}\n",
+                    (level * 100.0).round() as i64,
+                    (max * 100.0).round() as i64
+                ))
             }
             Request::ToggleStats => {
                 self.toggle_stats();
@@ -3563,6 +3607,10 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
                 "HDR settings back to the config file's",
             ),
             ("stats", "frame statistics"),
+            (
+                "zoom [PERCENT|reset]",
+                "zoom the screen in (10) or out (-10) by a percentage, or reset it",
+            ),
             ("toggle-stats", "show or hide the statistics"),
             ("quit", "quit jff"),
             (

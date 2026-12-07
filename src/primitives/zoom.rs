@@ -194,6 +194,17 @@ impl Zoom {
         self.set_target(now, self.to / step, duration);
     }
 
+    /// Change the zoom by `percent`: 10 makes it 10 % bigger, -10 undoes that exactly (it divides
+    /// by the same factor). Up to `max`, down to no zoom.
+    pub fn zoom_by_percent(&mut self, now: Instant, percent: f64, max: f64, duration: Duration) {
+        let factor = 1.0 + percent.abs() / 100.0;
+        if percent >= 0.0 {
+            self.zoom_in(now, factor, max, duration);
+        } else {
+            self.zoom_out(now, factor, duration);
+        }
+    }
+
     /// Back to the screen as it is.
     pub fn reset(&mut self, now: Instant, duration: Duration) {
         self.set_target(now, MIN_LEVEL, duration);

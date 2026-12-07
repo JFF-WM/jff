@@ -1035,6 +1035,38 @@ fn scroll_is_parsed() {
 }
 
 #[test]
+fn zoom_is_parsed() {
+    use jff_wm::ipc::ZoomCmd;
+    assert_eq!(parse_request("zoom"), Ok(Request::Zoom(ZoomCmd::Status)));
+    assert_eq!(
+        parse_request("zoom reset"),
+        Ok(Request::Zoom(ZoomCmd::Reset))
+    );
+    assert_eq!(
+        parse_request("zoom 10"),
+        Ok(Request::Zoom(ZoomCmd::ByPercent(10)))
+    );
+    assert_eq!(
+        parse_request("zoom +25%"),
+        Ok(Request::Zoom(ZoomCmd::ByPercent(25)))
+    );
+    assert_eq!(
+        parse_request("zoom -10"),
+        Ok(Request::Zoom(ZoomCmd::ByPercent(-10)))
+    );
+    for line in [
+        "zoom 0",
+        "zoom 10001",
+        "zoom many",
+        "zoom 1.5",
+        "zoom 10 20",
+    ] {
+        assert!(parse_request(line).is_err(), "{line:?} was accepted");
+    }
+    assert!(COMMANDS.contains("zoom"));
+}
+
+#[test]
 fn output_enable_is_parsed() {
     use jff_wm::ipc::OutputOp;
     for (line, op) in [

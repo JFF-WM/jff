@@ -27,7 +27,7 @@ use smithay::utils::{Buffer, Logical, Rectangle};
 use crate::feature::outputs::output_rect;
 use crate::primitives::layout;
 use crate::primitives::scroll_steps::ScrollSteps;
-use crate::primitives::zoom::{Pan, PointerStyle, Tracking, View, Zoom, MIN_LEVEL};
+use crate::primitives::zoom::{Pan, PointerStyle, Tracking, View, Zoom, MAX_LEVEL, MIN_LEVEL};
 use crate::render::effects::magnifier::{MagnifiedElement, MagnifierFrame};
 use crate::render::elements::JffElement;
 use crate::state::JffState;
@@ -151,6 +151,27 @@ impl JffState {
             .zoom
             .zoom_out(Instant::now(), settings.step, settings.animation);
         self.queue_redraw_all();
+    }
+
+    /// `jff msg zoom`: change the zoom by a percentage, reset it, or just read it. Gives back the
+    /// zoom it is going to (1.0 is none) and the most it can be.
+    pub fn zoom_command(&mut self, cmd: crate::ipc::ZoomCmd) -> (f64, f64) {
+        use crate::ipc::ZoomCmd;
+        let settings = self.config.zoom();
+        match cmd {
+            ZoomCmd::Status => {}
+            ZoomCmd::Reset => self.zoom_reset(),
+            ZoomCmd::ByPercent(percent) => {
+                self.zoom.zoom.zoom_by_percent(
+                    Instant::now(),
+                    f64::from(percent),
+                    settings.max,
+                    settings.animation,
+                );
+                self.queue_redraw_all();
+            }
+        }
+        (self.zoom.zoom.target(), settings.max.min(MAX_LEVEL))
     }
 
     /// Back to the screen as it is.
