@@ -40,6 +40,9 @@
 //! move-to-monitor TARGET [ID]  send a window (the focused one without an ID) to another monitor, the keyboard and the pointer follow
 //! move-workspace-to-monitor TARGET  trade the workspace the pointer's monitor shows with the one TARGET shows (needs `workspaces { per-output }`)
 //! move-cursor X Y            put the pointer at X, Y (pixels in the shared space, like events)
+//! move-cursor-rel DX DY      move the pointer by DX, DY pixels from where it is now (negative is left/up), clamped to the monitors, reply `{"ok":true,"x":960,"y":540}` with where it ended up
+//! cursor-position            where the pointer is now, reply `{"ok":true,"x":960,"y":540}`, nothing is moved
+//! pointer-stream             keep the connection open and send many requests on it, one per line, for a remote mouse. The reply is one line, `{"ok":true,"stream":"pointer"}`, then `move-cursor` and `move-cursor-rel` get no reply when they work (an error still does), every other request is answered as usual, in order, so `cursor-position` on the stream is also a barrier: its answer comes after every move sent before it. `move-cursor-rel` lines that arrive together are added up and applied as one move, any other request (`click`, `scroll`, `move-cursor`...) is run in order after the moves before it. `watch` and `pointer-stream` are errors inside the stream. Closing the connection ends it
 //! dpms [on|off|toggle|get] [MONITOR]  switch monitors off and on (their power, as `wlopm` does): one monitor (an output name as `outputs` lists it), every monitor without MONITOR. `toggle` switches everything off when any monitor of the choice is on, else on. `get` (also without arguments) only reads. Reply `{"ok":true,"outputs":[{"name":"DP-1","powered":false}],"failed":[]}`, `failed` names the monitors that could not be switched (it is an error when none could: jff does not drive the monitor directly, another VT is in front or it has no DPMS property). A monitor `dpms off` switched off comes back on with the next key press, button, scroll, pointer motion or touch (not within half a second of the command, so the release of the key bound to it does not wake it), or with `dpms on`. A monitor a client switched off over wlr-output-power-management is left to that client
 //! cursor-size [get|set N|up [N]|down [N]|reset]  the mouse cursor's size: read it, set it to N px (1 to 512), move it by N px (4 without N, kept within 1 to 512) or put the config file's back, reply `{"ok":true,"size":32,"theme":"default","overridden":true}`. A size set this way lasts until `reload-config` or `cursor-size reset`. It applies at once to the cursor jff draws (every client that uses the themed cursor or `wp_cursor_shape`), a program that loads its own cursor theme keeps its size until it is started again, as with a changed `cursor { size }`
 //! click left|right|middle    press and release that button where the pointer is
@@ -460,6 +463,10 @@ use crate::state::JffState;
 /// Requests longer than this are dropped.
 const MAX_REQUEST: usize = 4096;
 
+/// The most `pointer-stream` reads from a connection before it handles what it has: a client
+/// sending without pause cannot keep the compositor in one read loop.
+const MAX_STREAM_READ: usize = 64 * 1024;
+
 /// Bytes of events a slow watcher can have waiting before it's dropped.
 pub const MAX_PENDING: usize = 256 * 1024;
 
@@ -700,6 +707,14 @@ pub enum Request {
     WindowThumbnail(u64, Option<(u32, u32)>, bool),
     /// `move-cursor X Y`: put the pointer there (clamped to the monitors).
     MoveCursor(i32, i32),
+    /// `move-cursor-rel DX DY`: move the pointer by that many pixels from where it is now
+    /// (clamped to the monitors).
+    MoveCursorRel(i32, i32),
+    /// `cursor-position`: where the pointer is now.
+    CursorPosition,
+    /// `pointer-stream`: keep the connection and take one request per line from it, without a
+    /// reply for a move that works (a remote mouse).
+    PointerStream,
     /// `output on|off|toggle MONITOR`: take a monitor out of jff or bring it back until the config is reloaded.
     OutputEnable(OutputOp, String),
     /// `dpms [on|off|toggle|get] [MONITOR]`: switch monitors off and on, every monitor without a name.
@@ -840,7 +855,7 @@ fn parse_cursor_size_number(word: &str) -> Result<i32, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, cursor-size, click, scroll, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, move-cursor-rel, cursor-position, pointer-stream, cursor-size, click, scroll, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1179,6 +1194,20 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             return Ok(Request::MoveCursor(coord(x)?, coord(y)?));
         }
         ("move-cursor", _) => return Err("move-cursor needs X and Y".to_string()),
+        ("move-cursor-rel", [dx, dy]) => {
+            let delta = |word: &str| {
+                word.parse::<i32>()
+                    .map_err(|_| format!("{word:?} is not a whole number of pixels"))
+            };
+            return Ok(Request::MoveCursorRel(delta(dx)?, delta(dy)?));
+        }
+        ("move-cursor-rel", _) => {
+            return Err("move-cursor-rel needs DX and DY".to_string());
+        }
+        ("cursor-position", []) => return Ok(Request::CursorPosition),
+        ("cursor-position", _) => return Err("cursor-position takes no arguments".to_string()),
+        ("pointer-stream", []) => return Ok(Request::PointerStream),
+        ("pointer-stream", _) => return Err("pointer-stream takes no arguments".to_string()),
         ("click", ["left"]) => return Ok(Request::Click(ClickButton::Left)),
         ("click", ["right"]) => return Ok(Request::Click(ClickButton::Right)),
         ("click", ["middle"]) => return Ok(Request::Click(ClickButton::Middle)),
@@ -1402,6 +1431,22 @@ impl JffState {
     }
 
     /// Carry out one request, return the reply line.
+    /// Move the pointer by `dx`, `dy` from where it is now (clamped to the monitors) and return
+    /// where it ended up. It starts from the exact position, not the rounded one, so many small
+    /// steps do not drift.
+    fn move_cursor_rel(&mut self, dx: f64, dy: f64) -> (i32, i32) {
+        let from = self
+            .seat
+            .get_pointer()
+            .map(|p| p.current_location())
+            .unwrap_or_default();
+        if dx == 0.0 && dy == 0.0 {
+            // Nothing to move: do not send the clients a motion event that changes nothing.
+            return (from.x.round() as i32, from.y.round() as i32);
+        }
+        self.move_cursor((from.x + dx, from.y + dy))
+    }
+
     fn ipc_reply(&mut self, request: Request) -> String {
         match self.run_request(request) {
             Ok(reply) => reply,
@@ -1944,6 +1989,14 @@ impl JffState {
                 let (x, y) = self.move_cursor((f64::from(x), f64::from(y)));
                 Ok(format!("{{\"ok\":true,\"x\":{x},\"y\":{y}}}\n"))
             }
+            Request::MoveCursorRel(dx, dy) => {
+                let (x, y) = self.move_cursor_rel(f64::from(dx), f64::from(dy));
+                Ok(format!("{{\"ok\":true,\"x\":{x},\"y\":{y}}}\n"))
+            }
+            Request::CursorPosition => {
+                let (x, y) = self.move_cursor_rel(0.0, 0.0);
+                Ok(format!("{{\"ok\":true,\"x\":{x},\"y\":{y}}}\n"))
+            }
             Request::Click(button) => {
                 let (code, name) = match button {
                     ClickButton::Left => (BTN_LEFT, "left"),
@@ -2039,6 +2092,10 @@ impl JffState {
             // `watch` before it gets here.
             Request::Watch(_) => {
                 Err("watch keeps the connection open, it has no single reply".to_string())
+            }
+            // Likewise, `serve` starts the stream before it gets here.
+            Request::PointerStream => {
+                Err("pointer-stream keeps the connection open, it has no single reply".to_string())
             }
         }
     }
@@ -3035,6 +3092,17 @@ fn serve(handle: &LoopHandle<'static, JffState>, stream: UnixStream) {
                             // Its own source took over, this one has nothing left to do.
                             return Ok(PostAction::Remove);
                         }
+                        Ok(Request::PointerStream) => {
+                            // Whatever the client already sent after the first line belongs
+                            // to the stream.
+                            let rest = request
+                                .iter()
+                                .position(|&b| b == b'\n')
+                                .map_or_else(Vec::new, |i| request[i + 1..].to_vec());
+                            let _ = conn.write_all(b"{\"ok\":true,\"stream\":\"pointer\"}\n");
+                            start_pointer_stream(&loop_handle, conn, rest);
+                            return Ok(PostAction::Remove);
+                        }
                         Ok(parsed) => {
                             let reply = state.ipc_reply(parsed);
                             // a command may have moved, focused or changed anything
@@ -3094,6 +3162,107 @@ fn start_watch(
             state.subscribers.remove(index);
             state.subscribers_changed();
         }
+    }
+}
+
+/// `pointer-stream`: keep `conn` and run the requests that come in on it, one per line.
+///
+/// For a remote mouse, where a connection, a reply and a redraw per request would cost more than
+/// the move. A move that works gets no reply (an error does), every other request is answered. Everything that arrived since
+/// the last time the loop looked is handled together: `move-cursor-rel` lines are added up into
+/// one move, and any other request first applies the moves before it, so a move then a click
+/// still clicks where the move ended. One redraw is queued for the whole batch.
+fn start_pointer_stream(handle: &LoopHandle<'static, JffState>, conn: &UnixStream, first: Vec<u8>) {
+    let Ok(polled) = conn.try_clone() else {
+        tracing::warn!("ipc pointer stream not served: cannot duplicate the socket");
+        return;
+    };
+    let mut pending = first;
+    let result = handle.insert_source(
+        Generic::new(polled, Interest::READ, Mode::Level),
+        move |_, stream, state| {
+            let mut conn: &UnixStream = &**stream;
+            let mut hung_up = false;
+            let mut chunk = [0u8; 4096];
+            while pending.len() < MAX_STREAM_READ {
+                match conn.read(&mut chunk) {
+                    Ok(0) => {
+                        hung_up = true;
+                        break;
+                    }
+                    Ok(n) => pending.extend_from_slice(&chunk[..n]),
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => return Ok(PostAction::Remove),
+                }
+            }
+
+            // The complete lines (all of it once the client has hung up: the last line may
+            // have no newline), the rest waits for the next read.
+            let end = if hung_up {
+                pending.len()
+            } else {
+                pending
+                    .iter()
+                    .rposition(|&b| b == b'\n')
+                    .map_or(0, |i| i + 1)
+            };
+            let complete: Vec<u8> = pending.drain(..end).collect();
+            if pending.len() > MAX_REQUEST {
+                return Ok(PostAction::Remove);
+            }
+
+            let text = String::from_utf8_lossy(&complete);
+            let mut rel = (0.0_f64, 0.0_f64);
+            let mut ran = false;
+            for line in text.lines() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match parse_request(line) {
+                    Ok(Request::MoveCursorRel(dx, dy)) => {
+                        rel.0 += f64::from(dx);
+                        rel.1 += f64::from(dy);
+                        ran = true;
+                    }
+                    Ok(Request::Watch(_) | Request::PointerStream) => {
+                        let message = "watch and pointer-stream cannot run inside a pointer-stream";
+                        let _ = conn.write_all(error_reply(message).as_bytes());
+                    }
+                    Ok(other) => {
+                        if rel != (0.0, 0.0) {
+                            state.move_cursor_rel(rel.0, rel.1);
+                            rel = (0.0, 0.0);
+                        }
+                        // A move that works is not answered, anything else is: the client
+                        // reads those in order, so `cursor-position` is also a barrier.
+                        let silent = matches!(other, Request::MoveCursor(..));
+                        let reply = state.ipc_reply(other);
+                        ran = true;
+                        if !silent || !reply.starts_with("{\"ok\":true") {
+                            let _ = conn.write_all(reply.as_bytes());
+                        }
+                    }
+                    Err(message) => {
+                        let _ = conn.write_all(error_reply(&message).as_bytes());
+                    }
+                }
+            }
+            if rel != (0.0, 0.0) {
+                state.move_cursor_rel(rel.0, rel.1);
+            }
+            if ran {
+                state.queue_redraw_all();
+            }
+            Ok(if hung_up {
+                PostAction::Remove
+            } else {
+                PostAction::Continue
+            })
+        },
+    );
+    if let Err(err) = result {
+        tracing::warn!("ipc pointer stream not served: {}", err.error);
     }
 }
 
@@ -3250,6 +3419,15 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("spawn PROGRAM [ARGS]", "run a program"),
             ("spawn-sh COMMAND LINE", "run a command line in the shell"),
             ("move-cursor X Y", "move the pointer"),
+            (
+                "move-cursor-rel DX DY",
+                "move the pointer relative to where it is",
+            ),
+            ("cursor-position", "where the pointer is"),
+            (
+                "pointer-stream",
+                "keep the connection open for many pointer requests (remote mouse)",
+            ),
             (
                 "output on|off|toggle MONITOR",
                 "take a monitor out of jff or bring it back",

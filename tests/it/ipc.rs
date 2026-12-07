@@ -500,6 +500,38 @@ fn move_cursor_parses_two_numbers() {
 }
 
 #[test]
+fn move_cursor_rel_parses_two_signed_numbers() {
+    assert_eq!(
+        parse_request("move-cursor-rel 10 -20"),
+        Ok(Request::MoveCursorRel(10, -20))
+    );
+    assert_eq!(
+        parse_request("move-cursor-rel -5 0"),
+        Ok(Request::MoveCursorRel(-5, 0))
+    );
+    assert!(parse_request("move-cursor-rel").is_err());
+    assert!(parse_request("move-cursor-rel 1").is_err());
+    assert!(parse_request("move-cursor-rel 1 2 3").is_err());
+    assert!(parse_request("move-cursor-rel a b").is_err());
+    assert!(parse_request("move-cursor-rel 1.5 2").is_err());
+}
+
+#[test]
+fn cursor_position_takes_no_arguments() {
+    assert_eq!(
+        parse_request("cursor-position"),
+        Ok(Request::CursorPosition)
+    );
+    assert!(parse_request("cursor-position 1").is_err());
+}
+
+#[test]
+fn pointer_stream_takes_no_arguments() {
+    assert_eq!(parse_request("pointer-stream"), Ok(Request::PointerStream));
+    assert!(parse_request("pointer-stream 1").is_err());
+}
+
+#[test]
 fn click_parses_left_right_and_middle_only() {
     assert_eq!(
         parse_request("click left"),
