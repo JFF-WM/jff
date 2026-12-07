@@ -458,7 +458,8 @@ impl JffState {
             ));
         }
         if enable != lit {
-            self.config.update_output(name, |config| config.off = !enable);
+            self.config
+                .update_output(name, |config| config.off = !enable);
             self.reconcile_outputs();
             self.queue_redraw_all();
         }
@@ -470,6 +471,37 @@ impl JffState {
             ));
         }
         Ok(now_lit)
+    }
+
+    /// Read (`None`) or set the scale of a lit monitor, as `output "NAME" { scale }` of the config
+    /// at runtime: lasts until the config is reloaded. The monitor is not lit again, only drawn
+    /// at the new scale (see `reconcile_device`). Gives the scale the monitor has afterwards.
+    /// `Err` is a sentence for the user.
+    pub fn set_output_scale(&mut self, name: &str, scale: Option<f64>) -> Result<f64, String> {
+        if !self.backend.is_tty() {
+            return Err(
+                "a monitor's scale can only be set on a display jff drives directly".into(),
+            );
+        }
+        if !self.outputs.iter().any(|output| output.name() == name) {
+            return Err(format!("there is no lit monitor {name:?}"));
+        }
+        if let Some(scale) = scale {
+            // checked first, so a refused scale leaves no entry behind in the config
+            if !OutputConfig::default().set_scale(scale) {
+                return Err(format!("{scale} is out of range, a scale is 0.25 to 10"));
+            }
+            self.config.update_output(name, |config| {
+                config.set_scale(scale);
+            });
+            self.reconcile_outputs();
+            self.queue_redraw_all();
+        }
+        self.outputs
+            .iter()
+            .find(|output| output.name() == name)
+            .map(|output| output.current_scale().fractional_scale())
+            .ok_or_else(|| format!("monitor {name:?} went away"))
     }
 
     /// Apply a changed config to the monitors that are already connected.

@@ -70,6 +70,7 @@
 //! output on|off|toggle MONITOR  take a monitor out of jff or bring it back: `off` is `output "NAME" { off }` of the config at runtime, the monitor goes dark and leaves the layout, its windows move to the others, and only `output on` lights it again (`dpms off` only powers a panel down and keeps its place, any input wakes it). MONITOR is an output name as `outputs` lists it, or a connected monitor that is off. It lasts until `reload-config`, which puts the config file's `off` back. Switching off the only lit monitor is refused. Reply `{"ok":true,"name":"DP-1","enabled":false}`. Only on a monitor jff drives directly
 //! output create [WxH]        make a virtual monitor (a transient output, 1920x1080 without a size) that stays until `output remove`, reply `{"ok":true,"output":"TRANSIENT-0","width":1920,"height":1080}`
 //! output remove NAME         remove a virtual monitor `output create` made, its windows move to the other monitors
+//! output-scale MONITOR [SCALE]  the scale of a monitor (0.25 to 10): read it, or set it, reply `{"ok":true,"output":"DP-1","scale":1.5}`. Only the picture is drawn again at the new scale: the monitor is not lit again (no blink, nothing leaves it) and windows and panels are fitted to the new size. It is the `scale` of `output "NAME" { }` at runtime, so it lasts until the config is reloaded (put it in the config to keep it)
 //! hotkeys                    the global hotkeys clients bound (xx-hotkey-v1): who, which trigger, whether it is held
 //! keyboard-layouts           the layouts of the keyboard's keymap and the one in use
 //! switch-layout next|prev|N|CODE  make another layout the one in use (N counts from 1, CODE is `us`, `br`, ...)
@@ -736,6 +737,9 @@ pub enum Request {
     OutputCreate(Option<(i32, i32)>),
     /// `output remove NAME`: end a transient output `output create` made.
     OutputRemove(String),
+    /// `output-scale MONITOR [SCALE]`: read or set the scale of a lit monitor, without lighting it again.
+    /// The scale is in 1/120, as the config keeps it (an `f64` is no `Eq`).
+    OutputScale(String, Option<u32>),
     /// `stats`: the numbers of the stats overlay for the focused window, as JSON. Starts
     /// counting if nothing is (for a few seconds after the last request, nothing is drawn).
     Stats,
@@ -1122,6 +1126,20 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             return Err(
                 "output needs on|off|toggle MONITOR, create [WxH] or remove NAME".to_string(),
             );
+        }
+        ("output-scale", [name]) => return Ok(Request::OutputScale(name.to_string(), None)),
+        ("output-scale", [name, value]) => {
+            let scale: f64 = value
+                .parse()
+                .map_err(|_| format!("output-scale needs a number like 1.5, not {value:?}"))?;
+            if !(0.25..=10.0).contains(&scale) {
+                return Err(format!("{value} is out of range, a scale is 0.25 to 10"));
+            }
+            let units = (scale * 120.0).round() as u32;
+            return Ok(Request::OutputScale(name.to_string(), Some(units)));
+        }
+        ("output-scale", _) => {
+            return Err("output-scale takes MONITOR and a scale, like output-scale DP-1 1.5".to_string());
         }
         ("outputs", []) => return Ok(Request::Outputs),
         ("outputs", _) => return Err("outputs takes no arguments".to_string()),
@@ -1901,6 +1919,14 @@ impl JffState {
                 let enabled = self.set_output_enabled(op, &name)?;
                 Ok(format!(
                     "{{\"ok\":true,\"name\":{},\"enabled\":{enabled}}}\n",
+                    json_str(&name),
+                ))
+            }
+            Request::OutputScale(name, scale) => {
+                let scale =
+                    self.set_output_scale(&name, scale.map(|units| f64::from(units) / 120.0))?;
+                Ok(format!(
+                    "{{\"ok\":true,\"output\":{},\"scale\":{scale}}}\n",
                     json_str(&name),
                 ))
             }
@@ -3427,6 +3453,10 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             (
                 "pointer-stream",
                 "keep the connection open for many pointer requests (remote mouse)",
+            ),
+            (
+                "output-scale MONITOR [SCALE]",
+                "read or set a monitor's scale, without relighting it",
             ),
             (
                 "output on|off|toggle MONITOR",
