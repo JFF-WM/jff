@@ -4,6 +4,10 @@
 //! shows its focused window, which fills what the strip leaves. The strip holds one tab per
 //! window, in tree order, with the app's icon and the title. It is painted on the CPU once per
 //! change, like a toast, and drawn as a memory buffer right behind the shown window.
+//!
+//! A tab taken with the left button and moved carries its window like a drag by the title bar
+//! (`input::grabs::tile_move`): its tab and picture are left out of the strip while it goes. Let
+//! go over its own container it stays, at an edge or off the container it leaves it.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -19,7 +23,8 @@ use smithay::backend::renderer::element::memory::{
 use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::Window;
-use smithay::utils::{Logical, Physical, Point, Transform};
+use smithay::input::pointer::GrabStartData;
+use smithay::utils::{Logical, Physical, Point, Serial, Transform};
 
 use crate::config::{Config, TabsConfig};
 use crate::desk::{ContainerId, Desk, Entry};
@@ -29,7 +34,8 @@ use crate::feature::osd::{
     Pixel,
 };
 use crate::feature::overview_mode::thumb_elements;
-use crate::input::BTN_MIDDLE;
+use crate::input::grabs::tile_move::TileMoveEnd;
+use crate::input::{BTN_LEFT, BTN_MIDDLE};
 use crate::primitives::overview_grid::Thumb;
 use crate::primitives::tab_strip::{self, Tabs};
 use crate::primitives::tile_tree::Rect;
@@ -50,6 +56,8 @@ const INSET: f32 = 2.0;
 #[derive(Default)]
 pub struct TabStrips {
     painted: HashMap<ContainerId, Painted>,
+    /// The window being carried by its tab: its tab and picture are not drawn.
+    carried: Option<Window>,
 }
 
 struct Painted {
@@ -67,6 +75,8 @@ struct Label {
     app_id: String,
     title: String,
     active: bool,
+    /// Being carried away: the tab is left empty.
+    hidden: bool,
 }
 
 impl TabStrips {
@@ -81,7 +91,9 @@ impl TabStrips {
         monitor: Option<Rect>,
         fonts: Option<&Fonts>,
         scale: f64,
+        carried: Option<&Window>,
     ) {
+        self.carried = carried.cloned();
         self.painted
             .retain(|id, _| desk.container(*id).is_some_and(|c| c.tabs().is_some()));
         let style = config.tabs();
@@ -107,6 +119,7 @@ impl TabStrips {
                         app_id,
                         title,
                         active: entry.id == container.focused(),
+                        hidden: carried == Some(&entry.window),
                     }
                 })
                 .collect();
@@ -122,7 +135,7 @@ impl TabStrips {
                 color.map(f32::to_bits).hash(&mut hasher);
             }
             for label in &labels {
-                (&label.app_id, &label.title, label.active).hash(&mut hasher);
+                (&label.app_id, &label.title, label.active, label.hidden).hash(&mut hasher);
             }
             let key = hasher.finish();
             if self
@@ -157,6 +170,11 @@ impl TabStrips {
                 },
             );
         }
+    }
+
+    /// The window carried by its tab right now, whose picture is left out too.
+    pub fn carried(&self) -> Option<&Window> {
+        self.carried.as_ref()
     }
 
     /// The painted strip of `container`, where it is in the shared space, and the size of the
@@ -213,6 +231,7 @@ pub fn thumb_elements_of(
     container: ContainerId,
     origin: Point<i32, Logical>,
     radius: i32,
+    carried: Option<&Window>,
     out: &mut Vec<JffElement>,
 ) {
     let Some(shown) = desk.container(container) else {
@@ -227,6 +246,9 @@ pub fn thumb_elements_of(
     let members = desk.members(container);
     let rects = tab_strip::tab_rects(tab_strip::strip_rect(area, tabs), tabs, members.len());
     for (member, rect) in members.iter().zip(rects) {
+        if carried == Some(&member.window) {
+            continue;
+        }
         let Some(room) = tab_strip::thumb_area(rect, tabs) else {
             continue;
         };
@@ -300,6 +322,9 @@ fn paint(
     }
     let rects = tab_strip::tab_rects(strip, tabs, labels.len());
     for ((rect, label), icon) in rects.iter().zip(labels).zip(icons) {
+        if label.hidden {
+            continue;
+        }
         let fill = if label.active {
             style.active
         } else {
@@ -517,6 +542,7 @@ impl JffState {
         at: Point<f64, Logical>,
         button: u32,
         above: Option<&Window>,
+        serial: Serial,
     ) -> bool {
         if !self.config.tiling_containers() {
             return false;
@@ -534,6 +560,23 @@ impl JffState {
                     }
                 } else {
                     self.focus_window(&window);
+                    // Taken by the left button it goes with the pointer: the window is carried
+                    // like one dragged by its title bar, its tab hidden while it is, and a
+                    // click that does not move is only a click.
+                    if button == BTN_LEFT {
+                        let start_data = GrabStartData {
+                            focus: None,
+                            button,
+                            location: at,
+                        };
+                        self.start_tile_move(
+                            &window,
+                            start_data,
+                            serial,
+                            TileMoveEnd::Release,
+                            true,
+                        );
+                    }
                 }
                 true
             }

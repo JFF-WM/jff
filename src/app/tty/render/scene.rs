@@ -379,6 +379,7 @@ pub(super) fn collect_scene_elements(
                         container,
                         origin,
                         config.tabs().radius,
+                        tabs.carried(),
                         elements,
                     );
                     tabs.elements(&mut *renderer, container, origin, scale.x, elements);

@@ -1035,8 +1035,11 @@ impl JffState {
                 Some(Under::Window(window, ..)) => Some(window.clone()),
                 _ => None,
             };
-            if self.tab_click(at, button, behind.as_ref()) {
-                self.swallowed_buttons.insert(button);
+            if self.tab_click(at, button, behind.as_ref(), serial) {
+                // A tab taken to be dragged owns the pointer: its release has to reach the grab.
+                if self.tile_carry.is_none() {
+                    self.swallowed_buttons.insert(button);
+                }
                 return;
             }
             if behind.is_none() {
@@ -1300,7 +1303,7 @@ impl JffState {
         // A window of a tiling container is carried to another place in the layout and not moved
         // by itself, its place comes from the tree.
         if self.desk.container_of(|w| w == window).is_some() {
-            return self.start_tile_move(window, start_data, serial, TileMoveEnd::Release);
+            return self.start_tile_move(window, start_data, serial, TileMoveEnd::Release, false);
         }
         let Some((pos, size)) = self
             .desk

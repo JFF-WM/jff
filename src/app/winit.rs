@@ -308,6 +308,10 @@ impl JffState {
             tab_monitor,
             self.osd.fonts(),
             tab_scale,
+            self.tile_carry
+                .as_ref()
+                .filter(|carry| carry.shown && carry.tab)
+                .map(|carry| &carry.window),
         );
         let Backend::Winit(winit) = &mut self.backend else {
             return;
@@ -492,6 +496,7 @@ impl JffState {
                                 container,
                                 origin,
                                 self.config.tabs().radius,
+                                self.tab_strips.carried(),
                                 &mut elements,
                             );
                             self.tab_strips.elements(

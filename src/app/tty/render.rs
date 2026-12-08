@@ -261,6 +261,10 @@ impl JffState {
             Some(rect),
             self.osd.fonts(),
             output_scale,
+            self.tile_carry
+                .as_ref()
+                .filter(|carry| carry.shown && carry.tab)
+                .map(|carry| &carry.window),
         );
 
         let scene::SceneFlags {

@@ -1387,6 +1387,7 @@ impl JffState {
                         container,
                         origin,
                         self.config.tabs().radius,
+                        self.tab_strips.carried(),
                         &mut elements,
                     );
                     self.tab_strips.elements(

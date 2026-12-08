@@ -24,6 +24,10 @@ use smithay::utils::{Logical, Point};
 use crate::input::BTN_LEFT;
 use crate::state::JffState;
 
+/// How far the pointer has to go from where the button went down before a drag counts as one,
+/// so a click that wobbles carries nothing.
+const DRAG_START: f64 = 4.0;
+
 /// How a tile move ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TileMoveEnd {
@@ -41,10 +45,17 @@ pub struct TileMoveGrab {
     last: Point<f64, Logical>,
     moved: bool,
     cancelled: bool,
+    /// Taken by its tab, see [`JffState::finish_tile_move`].
+    tab: bool,
 }
 
 impl TileMoveGrab {
-    pub fn new(start_data: GrabStartData<JffState>, window: Window, end: TileMoveEnd) -> Self {
+    pub fn new(
+        start_data: GrabStartData<JffState>,
+        window: Window,
+        end: TileMoveEnd,
+        tab: bool,
+    ) -> Self {
         Self {
             last: start_data.location,
             start_data,
@@ -52,6 +63,7 @@ impl TileMoveGrab {
             end,
             moved: false,
             cancelled: false,
+            tab,
         }
     }
 }
@@ -67,7 +79,11 @@ impl PointerGrab<JffState> for TileMoveGrab {
         // The carried client must not see the pointer move while we own it.
         handle.motion(data, None, event);
         self.last = event.location;
-        self.moved |= event.location != self.start_data.location;
+        let (dx, dy) = (
+            event.location.x - self.start_data.location.x,
+            event.location.y - self.start_data.location.y,
+        );
+        self.moved |= dx.hypot(dy) > DRAG_START;
         // Once it is really carried, show where it would go.
         if self.moved {
             data.update_tile_drop(event.location);
@@ -92,7 +108,11 @@ impl PointerGrab<JffState> for TileMoveGrab {
     ) {
         handle.button(data, event);
         let done = match self.end {
-            TileMoveEnd::Release => !handle.current_pressed().contains(&self.start_data.button),
+            // The press of a tab drag never went through the seat, so the button is not in
+            // `current_pressed`: its release is what ends the grab.
+            TileMoveEnd::Release => {
+                event.state == ButtonState::Released && event.button == self.start_data.button
+            }
             TileMoveEnd::Click => {
                 let pressed = event.state == ButtonState::Pressed;
                 self.cancelled = pressed && event.button != BTN_LEFT;
@@ -195,7 +215,7 @@ impl PointerGrab<JffState> for TileMoveGrab {
         data.tile_carry = None;
         let carried = self.moved || self.end == TileMoveEnd::Click;
         if carried && !self.cancelled {
-            data.finish_tile_move(&self.window, self.last);
+            data.finish_tile_move(&self.window, self.last, self.tab);
         }
     }
 }

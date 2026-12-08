@@ -131,6 +131,8 @@ pub struct TileCarry {
     pub shown: bool,
     /// Where it would be put down if let go now, `None` where letting go changes nothing.
     pub drop: Option<TileDrop>,
+    /// Taken by its tab in a tabbed container's strip.
+    pub tab: bool,
     /// Id of the highlight's fill, kept so the damage tracking sees one element move.
     pub fill: Id,
     /// When the carry began: the animation of the borders is measured from it.
@@ -1012,6 +1014,7 @@ impl JffState {
         start_data: GrabStartData<JffState>,
         serial: Serial,
         end: TileMoveEnd,
+        tab: bool,
     ) -> bool {
         if !self.config.tiling_containers() || self.desk.container_of(|w| w == window).is_none() {
             return false;
@@ -1038,7 +1041,7 @@ impl JffState {
             }
             None => (0.5, 0.5),
         };
-        let grab = TileMoveGrab::new(start_data, window.clone(), end);
+        let grab = TileMoveGrab::new(start_data, window.clone(), end, tab);
         pointer.set_grab(self, grab, serial, Focus::Clear);
         // After the grab is set: replacing a grab runs the old one's `unset`, which clears this.
         self.tile_carry = Some(TileCarry {
@@ -1046,6 +1049,7 @@ impl JffState {
             anchor,
             shown: false,
             drop: None,
+            tab,
             fill: Id::new(),
             since: Instant::now(),
         });
@@ -1082,10 +1086,13 @@ impl JffState {
                 leaves: true,
             })
         };
+        // A tab taken out of its strip leaves alone, whatever edge it is let go at, and lets
+        // the container be when it is let go over it.
+        let tab = self.tile_carry.as_ref().is_some_and(|carry| carry.tab);
         match self.edge_drop_mode(at) {
             // The container turns into tabs, nothing moves, when it already is tabs it is
             // dissolved, and the window ends up maximized.
-            Some(WindowMode::Snapped(Side::Bottom)) => {
+            Some(WindowMode::Snapped(Side::Bottom)) if !tab => {
                 let tabbed = self
                     .desk
                     .container_of(|w| w == window)
@@ -1098,6 +1105,9 @@ impl JffState {
         let Some(id) = self.desk.container_at(point) else {
             return leaves();
         };
+        if tab && self.desk.container_of(|w| w == window) == Some(id) {
+            return None;
+        }
         let (target, rect) = self.desk.drop_target(id, point, self.config.snap_gap())?;
         if self
             .desk
@@ -1135,6 +1145,7 @@ impl JffState {
             start_data,
             SERIAL_COUNTER.next_serial(),
             TileMoveEnd::Click,
+            false,
         );
     }
 
@@ -1146,7 +1157,7 @@ impl JffState {
     /// [`leaf_drop`]), and both containers are laid out again. Anywhere else (off every
     /// container, on another workspace's) it leaves its container and is maximized. Over the gap
     /// between two windows nothing happens.
-    pub fn finish_tile_move(&mut self, window: &Window, at: Point<f64, Logical>) {
+    pub fn finish_tile_move(&mut self, window: &Window, at: Point<f64, Logical>, tab: bool) {
         let Some(from) = self.desk.container_of(|w| w == window) else {
             return;
         };
@@ -1154,7 +1165,7 @@ impl JffState {
             // Dragged to the bottom edge: the container becomes tabs, the window stays in it.
             // Already tabs, it is over, like a tiled container snapped to a side: every
             // window goes back to the stack, maximized.
-            if mode == WindowMode::Snapped(Side::Bottom) {
+            if !tab && mode == WindowMode::Snapped(Side::Bottom) {
                 if self.container_is_tabbed(from) {
                     self.dissolve_container(from, window);
                 } else {
@@ -1163,7 +1174,8 @@ impl JffState {
                 return;
             }
             // Dragged to another snapping edge, a tabbed container is tiled again.
-            if matches!(mode, WindowMode::Snapped(_))
+            if !tab
+                && matches!(mode, WindowMode::Snapped(_))
                 && self
                     .desk
                     .container(from)
@@ -1174,7 +1186,7 @@ impl JffState {
             }
             // Dragged to the edge that snaps: the container is over, every window of it goes
             // back to the stack, maximized.
-            if matches!(mode, WindowMode::Snapped(_)) {
+            if !tab && matches!(mode, WindowMode::Snapped(_)) {
                 self.dissolve_container(from, window);
                 return;
             }
@@ -1201,6 +1213,10 @@ impl JffState {
             }
             return;
         };
+        // Let go over its own tabbed container, the tab stays where it is.
+        if tab && id == from {
+            return;
+        }
         let Some((target, rect)) = self.desk.drop_target(id, point, gap) else {
             return;
         };
