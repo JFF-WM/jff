@@ -2233,6 +2233,55 @@ impl<W> Desk<W> {
         Ok(())
     }
 
+    /// Move the tab of the window matching `pred` to place `index` of the strip of its own
+    /// tabbed container (`0` first, the number of tabs or more last), counted in the strip as it
+    /// is now: the place before the tab at `index`. The tab can be a window or a group of tiled
+    /// windows, which moves whole. Moving a tab to where it already is changes nothing, and so
+    /// does a container with one tab. The caller lays the container out again
+    /// ([`Desk::tile_container`]).
+    ///
+    /// Fails, and changes nothing, when there is no such window, it is in no container, or its
+    /// container is not tabbed.
+    pub fn move_tab(
+        &mut self,
+        pred: impl Fn(&W) -> bool,
+        index: usize,
+    ) -> Result<(), ContainerError> {
+        let Some(entry) = self.entries.iter().find(|e| pred(&e.window)) else {
+            return Err(ContainerError::NoSuchWindow);
+        };
+        let Some(from) = entry.container else {
+            return Err(ContainerError::NotInContainer);
+        };
+        let window = entry.id;
+        let Some(c) = self.container(from) else {
+            return Err(ContainerError::NoSuchContainer);
+        };
+        if c.tabs.is_none() {
+            return Err(ContainerError::NotTabbed);
+        }
+        let Some(group) = c.group_of(window).cloned() else {
+            // A tab of one window: it moves in the strip by itself.
+            return self.move_member_as_tab(pred, from, index);
+        };
+        let views = c.tab_views();
+        let Some(own) = views.iter().position(|tab| tab.window == group.focused) else {
+            return Ok(());
+        };
+        // The places behind its own close up when it goes.
+        let mut index = index.min(views.len());
+        if own < index {
+            index -= 1;
+        }
+        if views.len() < 2 || index == own {
+            return Ok(());
+        }
+        for leaf in group.tree.leaves() {
+            self.detach_member(from, leaf);
+        }
+        self.adopt_tab(from, group.tree, group.focused, index)
+    }
+
     /// Take the group tab of the window matching `pred` out of its tabbed container and make it
     /// a tiling container of its own: the tree of the group is the tree of the new container,
     /// the focused window of the group is its focused one. It starts on the workspace and the

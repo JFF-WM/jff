@@ -7,7 +7,9 @@
 //!
 //! A tab taken with the left button and moved carries its window like a drag by the title bar
 //! (`input::grabs::tile_move`): its tab and picture are left out of the strip while it goes. Let
-//! go over its own container it stays, at an edge or off the container it leaves it.
+//! go over its own strip it moves to the place the bar marks there (the tabs are reordered),
+//! over the shown tab of its own container it is tiled with it, at an edge or off the container it
+//! leaves it.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;

@@ -2289,3 +2289,73 @@ fn a_group_tab_moves_to_another_tabbed_container() {
         Err(ContainerError::NotAGroup)
     );
 }
+
+/// The windows of the tabs of `id`, in the order of the strip, as the name of the first window
+/// of each.
+fn strip_order(d: &TestDesk, id: ContainerId) -> Vec<&'static str> {
+    d.container(id)
+        .expect("the container exists")
+        .tab_views()
+        .iter()
+        .map(|tab| window_of(d, tab.window))
+        .collect()
+}
+
+#[test]
+fn a_tab_moves_to_another_place_of_its_strip() {
+    let (mut d, _tiled, tabbed) = tiled_and_tabbed();
+    assert_eq!(strip_order(&d, tabbed), ["c", "d"]);
+    // After the last tab.
+    assert_eq!(d.move_tab(|w| *w == "c", 2), Ok(()));
+    assert_eq!(strip_order(&d, tabbed), ["d", "c"]);
+    // Before the first.
+    assert_eq!(d.move_tab(|w| *w == "c", 0), Ok(()));
+    assert_eq!(strip_order(&d, tabbed), ["c", "d"]);
+    // Where it already is, on either side of itself: nothing changes.
+    assert_eq!(d.move_tab(|w| *w == "c", 0), Ok(()));
+    assert_eq!(d.move_tab(|w| *w == "c", 1), Ok(()));
+    assert_eq!(strip_order(&d, tabbed), ["c", "d"]);
+}
+
+#[test]
+fn a_group_tab_moves_whole_in_its_strip() {
+    let (mut d, tiled, tabbed) = tiled_and_tabbed();
+    d.absorb_container_as_tab(tiled, tabbed, 0)
+        .expect("absorbed");
+    let counts = |d: &TestDesk| -> Vec<usize> {
+        d.container(tabbed)
+            .expect("the container exists")
+            .tab_views()
+            .iter()
+            .map(|tab| tab.count)
+            .collect()
+    };
+    assert_eq!(counts(&d), [2, 1, 1]);
+    // The group goes behind the last tab, and to the middle.
+    assert_eq!(d.move_tab(|w| *w == "a", 3), Ok(()));
+    assert_eq!(counts(&d), [1, 1, 2]);
+    assert_eq!(d.move_tab(|w| *w == "a", 1), Ok(()));
+    assert_eq!(counts(&d), [1, 2, 1]);
+    // It is still one group of both windows, in the container.
+    let container = d.container(tabbed).expect("the container exists");
+    assert_eq!(
+        container.group_of(id_of(&d, "a")).map(|g| g.tree().len()),
+        Some(2)
+    );
+    assert_eq!(d.container_of(|w| *w == "b"), Some(tabbed));
+    // Its own place on either side of it changes nothing.
+    assert_eq!(d.move_tab(|w| *w == "a", 1), Ok(()));
+    assert_eq!(d.move_tab(|w| *w == "a", 2), Ok(()));
+    assert_eq!(counts(&d), [1, 2, 1]);
+}
+
+#[test]
+fn only_a_tab_of_a_tabbed_container_moves_in_its_strip() {
+    let (mut d, tiled, _tabbed) = tiled_and_tabbed();
+    assert_eq!(d.move_tab(|w| *w == "a", 0), Err(ContainerError::NotTabbed));
+    assert_eq!(
+        d.move_tab(|w| *w == "nobody", 0),
+        Err(ContainerError::NoSuchWindow)
+    );
+    assert!(d.container(tiled).is_some());
+}

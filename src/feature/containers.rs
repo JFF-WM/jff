@@ -1150,6 +1150,13 @@ impl JffState {
             }
         }
         if tab && self.desk.container_of(|w| w == window) == Some(id) {
+            // A tab let go over the strip of its own container goes to that place of the strip.
+            if let Some(reorder) = self.tab_reorder_at(window, id, point) {
+                return reorder.map(|(_, mark)| TileDrop {
+                    rect: mark,
+                    leaves: false,
+                });
+            }
             // A tab let go over the shown tab of its own container is tiled with it.
             let (_, rect, drop) = self.tab_tile_at(window, id, point)?;
             return Some(TileDrop {
@@ -1189,6 +1196,13 @@ impl JffState {
         if self.tile_carry.as_ref().is_some_and(|carry| carry.tab)
             && self.desk.container_at(point) == Some(from)
         {
+            // Over the strip of its own container it goes to that place of the strip.
+            if let Some(reorder) = self.tab_reorder_at(window, from, point) {
+                return reorder.map(|(_, mark)| TileDrop {
+                    rect: mark,
+                    leaves: false,
+                });
+            }
             let (_, rect, drop) = self.tab_tile_at(window, from, point)?;
             return Some(TileDrop {
                 rect: match drop {
@@ -1268,6 +1282,9 @@ impl JffState {
         let point = (at.x, at.y);
         let over = self.desk.container_at(point);
         if tab && over == Some(from) {
+            if self.reorder_tab_at_drop(window, from, at) {
+                return;
+            }
             self.tile_tab_at_drop(window, from, at);
             return;
         }
@@ -1442,6 +1459,9 @@ impl JffState {
         // Let go over the shown tab of its own tabbed container, the tab is tiled with it. Over
         // the strip, or over its own window, it stays where it is.
         if tab && id == from {
+            if self.reorder_tab_at_drop(window, id, at) {
+                return;
+            }
             self.tile_tab_at_drop(window, id, at);
             return;
         }
@@ -1477,6 +1497,58 @@ impl JffState {
             self.desk
                 .tile_target(|w| w == window, id, point, self.config.snap_gap())?;
         Some((target, rect, leaf_drop(rect, point)))
+    }
+
+    /// Where the tab of `window`, carried over the strip of its own tabbed container `id`, would
+    /// go if it was let go at `point`: the place in the strip and the bar that marks it.
+    /// Outer `None` when `point` is not over the strip (the tab is not being reordered), inner
+    /// `None` when that place is where the tab already is (nothing would change).
+    #[allow(clippy::type_complexity)]
+    fn tab_reorder_at(
+        &self,
+        window: &Window,
+        id: ContainerId,
+        point: (f64, f64),
+    ) -> Option<Option<(usize, Rect)>> {
+        let (index, mark) = strip_slot(&self.desk, id, point)?;
+        let own = self.desk.find_by(|w| w == window).and_then(|entry| {
+            self.desk
+                .container(id)?
+                .tab_views()
+                .iter()
+                .position(|tab| tab.window == entry.id)
+        });
+        // The place right before the tab and the one right after it are both where it is.
+        if own.is_some_and(|own| index == own || index == own + 1) {
+            return Some(None);
+        }
+        Some(Some((index, mark)))
+    }
+
+    /// The tab of `window` was let go at `at` over its own container `id`: when that is over its
+    /// strip, the tab (a window, or a whole group) moves to the place the pointer marks and the
+    /// container is laid out again. Returns true when `at` was over the strip, whether the tab
+    /// moved or was already there, so the caller does not tile it with the shown tab.
+    fn reorder_tab_at_drop(
+        &mut self,
+        window: &Window,
+        id: ContainerId,
+        at: Point<f64, Logical>,
+    ) -> bool {
+        let Some(slot) = self.tab_reorder_at(window, id, (at.x, at.y)) else {
+            return false;
+        };
+        if let Some((index, _)) = slot {
+            match self.desk.move_tab(|w| w == window, index) {
+                Ok(()) => {
+                    self.retile_container(id);
+                    self.autosave_container_layout(id);
+                }
+                Err(err) => tracing::warn!("could not move the tab in its strip: {err:?}"),
+            }
+        }
+        self.focus_window(window);
+        true
     }
 
     /// The tab of `window` was let go at `at` over its own container `id`: it is tiled with the
