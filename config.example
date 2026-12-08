@@ -852,6 +852,36 @@ window-rule { match app-id="kitty"; opacity 0.9; }
 // }
 
 // ---------------------------------------------------------------------------------------------
+// Layout rules. Any number of blocks.
+//
+// How windows that open on an output, or on one workspace of an output, are laid out.
+//   match output="NAME"   the output; left out the rule is for every output
+//   match workspace=N     workspace N (from 1) of that output; needs `match output`, as every
+//                         output has its own workspace 1 with `workspaces { per-output }`
+//   mode "MODE"           tiling:  a new window joins the workspace's tiling container, or starts
+//                                  one filling the usable area
+//                         tabs:    the same, with the container shown as tabs
+//                         stacked: new windows stay plain windows, no container
+//                         auto:    the default, a window joins the container that had the keyboard
+// The most specific rule that fits wins (workspace, then output, then every output), the first
+// of equals. Snapping and dragging to an edge are not affected. Dialogs, restored windows and
+// windows a `window-rule` keeps `floating` stay out, and `open-in-container` wins.
+// ---------------------------------------------------------------------------------------------
+
+// layout-rule {
+//     match output="HDMI-A-2"
+//     mode "tabs"
+// }
+// layout-rule {
+//     match output="DP-1"
+//     mode "tiling"
+// }
+// layout-rule {
+//     match output="DP-1" workspace=3
+//     mode "stacked"
+// }
+
+// ---------------------------------------------------------------------------------------------
 // Container templates (need `tiling-containers`). Any number of blocks.
 //
 // A named group of apps that start together in one container. The bind `spawn-container "NAME"`

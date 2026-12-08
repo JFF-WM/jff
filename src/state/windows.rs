@@ -133,7 +133,9 @@ impl JffState {
                             return;
                         }
                     }
-                    self.join_container_on_map(&window);
+                    if !self.open_in_layout_container(&window, None) {
+                        self.join_container_on_map(&window);
+                    }
                 }
             }
             return;
@@ -242,7 +244,14 @@ impl JffState {
                 return;
             }
         }
-        if window.is_some_and(|window| self.join_container_on_map(&window)) {
+        // `layout-rule` `tiling` / `tabs`: a plain new window opens inside a container.
+        let by_layout = restored.is_none()
+            && !dialog
+            && !zoned
+            && window
+                .as_ref()
+                .is_some_and(|window| self.open_in_layout_container(window, rule.as_ref()));
+        if by_layout || window.is_some_and(|window| self.join_container_on_map(&window)) {
             if restore_maximized {
                 self.set_mode(&toplevel, WindowMode::Maximized);
             }

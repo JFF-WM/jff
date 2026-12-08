@@ -281,6 +281,28 @@ impl Config {
         &self.container_rules
     }
 
+    /// The `layout-rule` blocks, in file order.
+    pub fn layout_rules(&self) -> &[LayoutRule] {
+        &self.layout_rules
+    }
+
+    /// How windows that open on workspace `workspace` (from 0) of `output` are laid out: the most
+    /// specific `layout-rule` that fits wins (workspace, then output, then every output), the
+    /// first of equals. [`ContainerMode::Auto`] when none fits.
+    pub fn container_mode(&self, output: &str, workspace: usize) -> ContainerMode {
+        self.layout_rules
+            .iter()
+            .filter(|rule| rule.fits(output, workspace))
+            .reduce(|best, rule| {
+                if rule.specificity() > best.specificity() {
+                    rule
+                } else {
+                    best
+                }
+            })
+            .map_or(ContainerMode::Auto, |rule| rule.mode)
+    }
+
     /// The `container-template` blocks, in file order.
     pub fn container_templates(&self) -> &[ContainerTemplate] {
         &self.container_templates

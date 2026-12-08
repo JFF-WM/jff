@@ -22,7 +22,7 @@ use smithay::utils::{IsAlive, Logical, Physical, Point, Rectangle, Serial, SERIA
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::SurfaceCachedState;
 
-use crate::config::{Border, Config, WindowFacts, WindowRule};
+use crate::config::{Border, Config, ContainerMode, WindowFacts, WindowRule};
 use crate::desk::{ContainerId, Desk, Entry, Pos, Side, WindowMode};
 use crate::feature::osd::toplevel_names;
 use crate::feature::outputs::output_rect;
@@ -328,6 +328,11 @@ impl JffState {
             );
             return false;
         }
+        // A `layout-rule` makes this workspace `stacked`: new windows stay plain windows.
+        if self.layout_mode_of(window) == ContainerMode::Stacked {
+            tracing::debug!("new window not joined: its workspace is stacked");
+            return false;
+        }
         // With a panel or launcher menu holding the keyboard no window has it, the window the
         // user was working in is still the one the new window comes from.
         let current = self
@@ -356,6 +361,94 @@ impl JffState {
         }
         self.finish_join(id, window);
         tracing::info!("new window joined container {}", id.get());
+        true
+    }
+
+    /// What a `layout-rule` says new windows are on the output and workspace `window` is on now.
+    fn layout_mode_of(&self, window: &Window) -> ContainerMode {
+        self.desk
+            .find_by(|w| w == window)
+            .map_or(ContainerMode::Auto, |entry| {
+                self.config.container_mode(&entry.output, entry.workspace)
+            })
+    }
+
+    /// A window that first shows, on an output and workspace whose `layout-rule` is `tiling` or
+    /// `tabs`: it joins the container there, or starts one filling the usable area (tabs for
+    /// `tabs`). `rule` is the window's `window-rule`, whose monitor and workspace are applied
+    /// first so the window is judged where it will be. Returns true when the window is in a
+    /// container, false, having changed nothing, for `auto`, `stacked`, a dialog, a window a
+    /// rule keeps `floating`, or `tiling-containers` off. Not for restored windows or ones in a
+    /// zone: the caller leaves those out.
+    pub(crate) fn open_in_layout_container(
+        &mut self,
+        window: &Window,
+        rule: Option<&WindowRule>,
+    ) -> bool {
+        if self.config.layout_rules().is_empty()
+            || !self.config.tiling_containers()
+            || self.overview_active()
+            || self.session_locked()
+            || self.is_dialog(window)
+            || self.floats_by_rule(window)
+        {
+            return false;
+        }
+        let Some(root) = window
+            .toplevel()
+            .map(|toplevel| toplevel.wl_surface().clone())
+        else {
+            return false;
+        };
+        if let Some(rule) = rule {
+            self.apply_rule_monitor_and_workspace(&root, rule);
+        }
+        let Some((pos, size, workspace, output)) = self
+            .desk
+            .find_by(|w| w == window)
+            .filter(|e| e.container.is_none() && e.mode != WindowMode::Fullscreen)
+            .map(|e| {
+                (
+                    e.pos,
+                    e.window.geometry().size,
+                    e.workspace,
+                    e.output.clone(),
+                )
+            })
+        else {
+            return false;
+        };
+        let mode = self.config.container_mode(&output, workspace);
+        if !matches!(mode, ContainerMode::Tiling | ContainerMode::Tabs) {
+            return false;
+        }
+        self.focus_before_open.remove(&root);
+        let monitor = self.rect_for_window(pos, (size.w, size.h));
+        if let Some(id) = self.desk.container_for_new(workspace, &output) {
+            let gap = self.config.snap_gap();
+            if let Err(err) = self.desk.join_container(id, None, |w| w == window, gap) {
+                tracing::warn!(
+                    "layout-rule: could not join container {}: {err:?}",
+                    id.get()
+                );
+                return false;
+            }
+            self.finish_join(id, window);
+            tracing::info!("layout-rule {mode:?}: window joined container {}", id.get());
+            return true;
+        }
+        let Ok(id) = self.desk.create_container(|w| w == window, None) else {
+            return false;
+        };
+        self.desk.float_in_place_where(|w| w == window);
+        if mode == ContainerMode::Tabs {
+            self.desk
+                .set_container_tabs(id, Some(self.config.tabs().layout));
+        }
+        let area = self.snapped_area(monitor);
+        self.tile_and_configure(id, area);
+        self.focus_mapped_window(window);
+        tracing::info!("layout-rule {mode:?}: container {} started", id.get());
         true
     }
 

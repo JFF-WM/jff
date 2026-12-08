@@ -1659,6 +1659,22 @@ impl<W> Desk<W> {
             .map(|c| c.id)
     }
 
+    /// The oldest container on `workspace` (0-based) of monitor `output` that a new window can
+    /// join: one that has been laid out and whose focused member is not fullscreen.
+    pub fn container_for_new(&self, workspace: usize, output: &str) -> Option<ContainerId> {
+        self.containers
+            .iter()
+            .find(|c| {
+                c.workspace == workspace
+                    && c.output == output
+                    && c.area.is_some()
+                    && !self
+                        .find_by_id(c.focused)
+                        .is_some_and(|e| e.mode == WindowMode::Fullscreen)
+            })
+            .map(|c| c.id)
+    }
+
     /// Send a container, with all its windows, to `workspace`, on top of it. Returns false when
     /// there is no such container.
     pub fn move_container_to_workspace(&mut self, id: ContainerId, workspace: usize) -> bool {

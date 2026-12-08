@@ -45,6 +45,7 @@
 //! `remember-container-layouts` (off by default, needs `tiling-containers`) remembers how every container was arranged (its splits and ratios, and which window stood where) by the app ids of its windows, until jff ends. When windows with the same app ids are tiled into a new container together again, for instance after one was dragged to the edge, which takes the container apart, and then another one is dragged to the edge, which tiles them all again, the container gets that arrangement instead of the default split. A `container-rule` `layout` wins over it. It accepts a bare name or `#true` / `#false`.
 //! `restore-apps` starts the applications that were open when the last session ended (one launch per app, found by the app id of its windows in the installed `.desktop` files, see `feature::app_restore`), puts each of their windows on the monitor and the workspace it was on, and keeps that list up to date while you work. It is off by default, and while it is off jff neither reads nor writes the list. It accepts a bare name or `#true` / `#false`. Turning it on in a running session starts saving, and the next start restores. Its monitor and workspace win over those of a `window-rule`, a monitor that is not connected any more leaves the window where it opens by default.
 //! `container-rule { match app-id="…", title="…", tag="…", name "…" }` (any number, the `match` lines all have to hold, the first rule that fits a window gives the container its name): a rule does not create a container, it names the one the user creates, from the first window that fits. `name` and `layout "NAME"` are its actions (`layout` applies the saved container layout NAME, see `save-container-layout`, every time a window that fits the rule joins a container, so tagged windows find their slot as they open), `jff check-config` warns about a rule with neither, and any other key inside it is an error.
+//! `layout-rule { match output="NAME" workspace=N, mode "auto"|"tiling"|"tabs"|"stacked" }` (any number, needs `tiling-containers` except for `stacked`): how windows that open on that output are laid out. `tiling`: a new window joins the tiling container of that workspace, or starts one that fills the usable area, `tabs`: the same with the container shown as tabs, `stacked`: new windows stay plain windows, and do not join a container that has the keyboard either, `auto` (the default, also where no rule fits): as before, a window joins the container that had the keyboard when it opened. Snapping, dragging to an edge and the container binds are not touched by it. A dialog, a restored window, one a `window-rule` keeps `floating` and one in a zone stay out, and `open-in-container` still wins. `match output` is the output's name, left out the rule is for every output. `match workspace` (from 1) is for that workspace of that output only and needs `match output`, because per-output workspaces share their numbers: without it, workspace 1 of every output would fit. The most specific rule that fits wins (output and workspace, then output, then neither), the first of equals. It is read when a window opens, so a reload applies to the next window and containers that exist keep their kind.
 //! `binds` has five actions for containers: `focus-container "NAME"` focuses the first container with that name on the current workspace (an error toast when there is none), `container-next` and `container-prev` move the focus to the next or previous window of the focused window's container in tree order, wrapping, and do nothing for a window that is in no container. `maximize` on a window of a container makes it fill the container's rectangle, the others stay under it, and `maximize` again (or the window closing) shows the tree again. A window that closes leaves the tree, and the others take its room. `container-drag` picks up the focused window of a container with the pointer: the next left click puts it down (a right click cancels), over another window of a container the middle swaps the two places and an edge puts it beside that window, at the edge of the monitor or off every container it leaves the container and snaps, maximizes or floats as any dropped window does. Dragging a window of a container by its titlebar or with `drag-modifier` does the same. `container-eject` takes the focused window out of its container and floats it. Both do nothing for a window that is in no container. `save-container-layout "NAME"` saves the shape of the focused window's container (its splits and ratios, one slot per window, the slot of a tagged window keeps the tag, see `window-rule` `tag`) and `apply-container-layout "NAME"` puts the container in that shape again: each window goes to the slot with its tag, the others fill the free slots in their current order, a slot with no window closes up and a window with no slot is split off the last one. Both show an error toast when they cannot. The layouts are kept in `$XDG_STATE_HOME/jff-wm/container-layouts` (see `jff msg layout-list`).
 //!
 //! `container-template "NAME" { run "prog" "arg" … app-id="ID" }` (any number, needs `tiling-containers`) is a named group of apps, and the bind `spawn-container "NAME"` starts it: every `run` is started and the windows they open tile together in one container called NAME, on the workspace and monitor the bind was pressed on. The name is the container's identity, so a second press while that container exists shows it and focuses it instead of starting the apps again, like a scratchpad. `app-id` is the app id the window opens with and defaults to the file name of the program (`run "kitty"` expects `kitty`), it is how the window is told apart from others, so an app whose id differs from its program (a Flatpak, a wrapper script) needs it. An app that `restore-apps` has put back is taken into the container instead of being started a second time, and one it is starting at this moment is waited for, not started again. `jff check-config` warns about a `spawn-container` with no such template, a name used twice, and templates without `tiling-containers`.
@@ -271,6 +272,7 @@ pub const TOP_LEVEL_NODES: &[&str] = &[
     "remember-container-layouts",
     "hide-behind-containers",
     "container-rule",
+    "layout-rule",
     "container-template",
     "color-representation",
     "color-management",
@@ -1798,6 +1800,43 @@ impl ContainerRule {
     }
 }
 
+/// How windows that open on a workspace are laid out, from its `layout-rule`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ContainerMode {
+    /// Nothing special: a window joins the container that had the keyboard, if any.
+    #[default]
+    Auto,
+    /// A new window joins the workspace's container, or starts a tiled one.
+    Tiling,
+    /// A new window joins the workspace's container, or starts one shown as tabs.
+    Tabs,
+    /// A new window stays a plain window and joins no container.
+    Stacked,
+}
+
+/// A `layout-rule { match output="NAME" workspace=N, mode "…" }` block.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LayoutRule {
+    /// The output it is for. `None` fits every output.
+    pub output: Option<String>,
+    /// The workspace on that output, from 0. Only ever set together with `output`.
+    pub workspace: Option<usize>,
+    pub mode: ContainerMode,
+}
+
+impl LayoutRule {
+    /// Whether the rule is for workspace `workspace` of `output`.
+    pub fn fits(&self, output: &str, workspace: usize) -> bool {
+        self.output.as_deref().is_none_or(|o| o == output)
+            && self.workspace.is_none_or(|w| w == workspace)
+    }
+
+    /// Higher wins: a workspace rule beats an output rule, which beats one for every output.
+    fn specificity(&self) -> u8 {
+        u8::from(self.output.is_some()) + u8::from(self.workspace.is_some())
+    }
+}
+
 /// One `run` line of a `container-template`: a program to start, and the app id its window
 /// will have.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2001,6 +2040,8 @@ pub struct Config {
     hide_behind_containers: bool,
     /// `container-rule` blocks, in file order.
     container_rules: Vec<ContainerRule>,
+    /// `layout-rule` blocks, in file order.
+    layout_rules: Vec<LayoutRule>,
     /// `container-template` blocks, in file order. The first one with a name is the one used.
     container_templates: Vec<ContainerTemplate>,
     /// `color-representation { yuv }`: draw YUV buffers with the matrix and range the client
@@ -2179,6 +2220,7 @@ impl Default for Config {
                 remember_container_layouts: false,
                 hide_behind_containers: true,
                 container_rules: Vec::new(),
+                layout_rules: Vec::new(),
                 container_templates: Vec::new(),
                 color_representation_yuv: true,
                 color_management: ColorManagementConfig::default(),
@@ -2366,6 +2408,26 @@ impl Config {
             if rule.name.is_none() && rule.layout.is_none() {
                 warnings.push(format!(
                     "container-rule {} has no name or layout, it does nothing",
+                    i + 1
+                ));
+            }
+        }
+        for (i, rule) in config.layout_rules().iter().enumerate() {
+            if config
+                .layout_rules()
+                .iter()
+                .take(i)
+                .any(|earlier| earlier.output == rule.output && earlier.workspace == rule.workspace)
+            {
+                warnings.push(format!(
+                    "layout-rule {} is for the same output and workspace as an earlier one, \
+                     which wins",
+                    i + 1
+                ));
+            }
+            if rule.mode != ContainerMode::Stacked && !config.tiling_containers() {
+                warnings.push(format!(
+                    "layout-rule {} does nothing while tiling-containers is off",
                     i + 1
                 ));
             }
@@ -2655,6 +2717,15 @@ impl Config {
             }
         }
 
+        let mut layout_rules = Vec::new();
+        for node in doc.nodes() {
+            if node.name().value() == "layout-rule" {
+                let n = layout_rules.len() + 1;
+                layout_rules
+                    .push(parse_layout_rule(node).with_context(|| format!("in layout-rule {n}"))?);
+            }
+        }
+
         let mut container_templates = Vec::new();
         for node in doc.nodes() {
             if node.name().value() == "container-template" {
@@ -2717,6 +2788,7 @@ impl Config {
             remember_container_layouts,
             hide_behind_containers,
             container_rules,
+            layout_rules,
             container_templates,
             color_representation_yuv,
             color_management,
@@ -2750,7 +2822,8 @@ impl Config {
                     Ok(_) => kept.push_str(&format!("{node}\n")),
                     Err(err) => {
                         let label = match name {
-                            "window-rule" | "container-rule" | "container-template" => {
+                            "window-rule" | "container-rule" | "layout-rule"
+                            | "container-template" => {
                                 format!("{name} {number}")
                             }
                             _ => name.to_string(),

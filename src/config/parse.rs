@@ -772,6 +772,75 @@ pub(super) fn parse_container_rule(node: &KdlNode) -> anyhow::Result<ContainerRu
     Ok(rule)
 }
 
+/// A `layout-rule` block: `match output="NAME"` and `match workspace=N`, then `mode`.
+pub(super) fn parse_layout_rule(node: &KdlNode) -> anyhow::Result<LayoutRule> {
+    if !node.entries().is_empty() {
+        bail!("layout-rule takes a block, not arguments");
+    }
+    let mut rule = LayoutRule::default();
+    let mut mode = None;
+    for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
+        match child.name().value() {
+            "match" => {
+                if !positional(child).is_empty() {
+                    bail!("match takes name=value pairs, like match output=\"DP-1\"");
+                }
+                for entry in child.entries() {
+                    let Some(key) = entry.name().map(|key| key.value()) else {
+                        continue;
+                    };
+                    match key {
+                        "output" => {
+                            let name = entry
+                                .value()
+                                .as_string()
+                                .filter(|name| !name.is_empty())
+                                .context("match output takes the name of an output")?;
+                            rule.output = Some(name.to_owned());
+                        }
+                        "workspace" => {
+                            let max = i64::try_from(MAX_WORKSPACES)?;
+                            let number = entry
+                                .value()
+                                .as_integer()
+                                .and_then(|n| i64::try_from(n).ok())
+                                .filter(|n| (1..=max).contains(n))
+                                .with_context(|| {
+                                    format!(
+                                        "match workspace takes a number from 1 to {MAX_WORKSPACES}"
+                                    )
+                                })?;
+                            rule.workspace = Some(usize::try_from(number - 1)?);
+                        }
+                        other => bail!("layout-rule cannot match {other}: use output or workspace"),
+                    }
+                }
+            }
+            "mode" => {
+                mode = Some(match string_arg(child)?.as_str() {
+                    "auto" => ContainerMode::Auto,
+                    "tiling" => ContainerMode::Tiling,
+                    "tabs" => ContainerMode::Tabs,
+                    "stacked" => ContainerMode::Stacked,
+                    other => bail!(
+                        "mode {other:?} is not known: use \"auto\", \"tiling\", \"tabs\" or \"stacked\""
+                    ),
+                });
+            }
+            other => bail!("unknown layout-rule setting {other:?}"),
+        }
+    }
+    // A workspace number alone would fit that workspace of every output at once, so which
+    // output it is for must be said.
+    if rule.workspace.is_some() && rule.output.is_none() {
+        bail!(
+            "match workspace needs match output too: without it the rule would fit that workspace on every output"
+        );
+    }
+    rule.mode = mode.context("layout-rule needs a mode")?;
+    Ok(rule)
+}
+
 /// A `container-template "NAME" { run "prog" "arg" … app-id="ID" }` block.
 pub(super) fn parse_container_template(node: &KdlNode) -> anyhow::Result<ContainerTemplate> {
     let name = match positional(node).as_slice() {
