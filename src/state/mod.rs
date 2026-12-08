@@ -398,6 +398,9 @@ pub struct JffState {
     /// ext-transient-output: virtual monitors made on request
     /// (`protocol/ext_transient_output.rs`).
     pub transient_outputs: TransientOutputs,
+    /// The output views: rectangles that show a virtual output of their own
+    /// (`feature/output_views.rs`).
+    pub output_views: crate::feature::output_views::OutputViews,
     /// wp-color-representation: how a surface's buffer values are encoded, stored only so far
     /// (`protocol/color_representation.rs`).
     pub color_representation_manager: ColorRepresentationManager,
@@ -828,6 +831,7 @@ impl JffState {
             virtual_keyboard_state,
             transient_seats,
             transient_outputs,
+            output_views: Default::default(),
             color_representation_manager,
             color_management,
             xx_capture_color,

@@ -27,6 +27,10 @@ impl JffState {
         // The cycle is over: clients that committed without damage get their callback now.
         advance_frame_sequence(&output);
         self.send_frame_callbacks(&output);
+        for view in self.shown_views(&output, self.covered(&output), self.overview_on(&output)) {
+            advance_frame_sequence(&view);
+            self.send_frame_callbacks(&view);
+        }
 
         let ongoing = self.animations_ongoing();
         if let Backend::Tty(tty) = &mut self.backend {
@@ -126,6 +130,10 @@ impl JffState {
         }
         // the frame is on screen, so clients waiting on a fifo barrier may commit again
         self.release_fifo_barriers(&output);
+        let views = self.shown_views(&output, self.covered(&output), self.overview_on(&output));
+        for view in &views {
+            self.release_fifo_barriers(view);
+        }
 
         // Draw again right away when a commit or an animation asked for it. Otherwise the
         // monitor goes idle: nothing is drawn until something asks for it. The drawing itself
@@ -143,6 +151,9 @@ impl JffState {
         if matches!(lit.redraw, RedrawState::Idle) {
             // Same cycle as the last frame, so only surfaces that have not had a callback yet get one.
             self.send_frame_callbacks(&output);
+            for view in &views {
+                self.send_frame_callbacks(view);
+            }
         }
     }
 

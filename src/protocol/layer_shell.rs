@@ -220,6 +220,97 @@ pub enum Under {
     Layer(LayerSurface, WlSurface, Point<f64, Logical>),
 }
 
+/// What `JffState::hit_at` found at a point of the shared space.
+pub struct Hit {
+    /// What is there. Inside a view the positions it carries are in the view's output's space.
+    pub under: Option<Under>,
+    /// The view the point is in, `None` on the monitor itself.
+    pub view: Option<crate::primitives::output_view::ViewMap>,
+}
+
+impl Hit {
+    fn of(under: Option<Under>) -> Self {
+        Self { under, view: None }
+    }
+}
+
+/// [`JffState::layer_under`] over `outputs`, in the space they are placed in.
+fn layer_under_on<'a>(
+    outputs: impl IntoIterator<Item = &'a Output>,
+    pos: Point<f64, Logical>,
+    layers: &[Layer],
+) -> Option<(LayerSurface, WlSurface, Point<f64, Logical>)> {
+    for output in outputs {
+        let rect = output_rect(output);
+        if !layout::contains(rect, (pos.x, pos.y)) {
+            continue;
+        }
+        let origin: Point<i32, Logical> = (rect.0, rect.1).into();
+        let local = pos - origin.to_f64();
+        let map = layer_map_for_output(output);
+        for layer in layers {
+            for surface in map.layers_on(*layer).rev() {
+                let Some(geo) = map.layer_geometry(surface) else {
+                    continue;
+                };
+                let inside = local - geo.loc.to_f64();
+                if let Some((wl_surface, loc)) =
+                    surface.surface_under(inside, WindowSurfaceType::ALL)
+                {
+                    return Some((
+                        surface.clone(),
+                        wl_surface,
+                        (loc + geo.loc + origin).to_f64(),
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// [`JffState::layer_popup_under`] over `outputs`.
+fn layer_popup_under_on<'a>(
+    outputs: impl IntoIterator<Item = &'a Output>,
+    pos: Point<f64, Logical>,
+    layers: &[Layer],
+) -> Option<(LayerSurface, WlSurface, Point<f64, Logical>)> {
+    for output in outputs {
+        let rect = output_rect(output);
+        if !layout::contains(rect, (pos.x, pos.y)) {
+            continue;
+        }
+        let origin: Point<i32, Logical> = (rect.0, rect.1).into();
+        let local = pos - origin.to_f64();
+        let map = layer_map_for_output(output);
+        for layer in layers {
+            for surface in map.layers_on(*layer).rev() {
+                let Some(geo) = map.layer_geometry(surface) else {
+                    continue;
+                };
+                let inside = local - geo.loc.to_f64();
+                for (popup, popup_offset) in PopupManager::popups_for_surface(surface.wl_surface())
+                {
+                    let offset = popup_offset - popup.geometry().loc;
+                    if let Some((wl_surface, loc)) = under_from_surface_tree(
+                        popup.wl_surface(),
+                        inside - offset.to_f64(),
+                        (0, 0),
+                        WindowSurfaceType::ALL,
+                    ) {
+                        return Some((
+                            surface.clone(),
+                            wl_surface,
+                            (loc + offset + geo.loc + origin).to_f64(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Whether the surface has a buffer attached, which is what "mapped" means for it.
 pub(crate) fn is_mapped(surface: &WlSurface) -> bool {
     with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
@@ -482,6 +573,11 @@ impl WlrLayerShellHandler for JffState {
             .as_ref()
             .and_then(Output::from_resource)
             .filter(|output| self.outputs.contains(output))
+            .or_else(|| {
+                // A view in front of the monitor under the pointer takes its panels.
+                let at = self.seat.get_pointer()?.current_location();
+                self.view_hit(at).map(|view| view.output)
+            })
             .or_else(|| self.output_at_pointer());
         let Some(output) = output else {
             tracing::warn!("no monitor for the new layer surface {namespace:?}, closing it");
@@ -505,7 +601,7 @@ impl WlrLayerShellHandler for JffState {
         // A hidden one is in no map: forget it here.
         self.hidden_layers
             .retain(|hidden| hidden.layer.layer_surface() != &surface);
-        let found = self.outputs.iter().find_map(|output| {
+        let found = self.layer_outputs().find_map(|output| {
             let map = layer_map_for_output(output);
             let layer = map
                 .layers()
@@ -522,7 +618,11 @@ impl WlrLayerShellHandler for JffState {
             };
             // A panel that goes away gives its space back.
             if zone_before != zone_after {
-                self.relayout_outputs();
+                if self.is_view_output(&output.name()) {
+                    self.relayout_views();
+                } else {
+                    self.relayout_outputs();
+                }
             }
         }
 
@@ -550,10 +650,11 @@ impl JffState {
             .or_else(|| self.outputs.first().cloned())
     }
 
-    /// The monitor that covers exactly `rect`.
+    /// The monitor (or output of a view) that covers exactly `rect`.
     pub(crate) fn output_for_rect(&self, rect: Rect) -> Option<Output> {
         self.outputs
             .iter()
+            .chain(self.output_views.iter().map(|view| &view.output))
             .find(|output| output_rect(output) == rect)
             .cloned()
     }
@@ -662,10 +763,16 @@ impl JffState {
 
     /// The part of each monitor the panels left free, in the order of `outputs`.
     fn layer_zones(&self) -> Vec<Rectangle<i32, Logical>> {
-        self.outputs
-            .iter()
+        self.layer_outputs()
             .map(|output| layer_map_for_output(output).non_exclusive_zone())
             .collect()
+    }
+
+    /// The monitors and the outputs of the views: every output that has a layer map.
+    fn layer_outputs(&self) -> impl Iterator<Item = &Output> {
+        self.outputs
+            .iter()
+            .chain(self.output_views.iter().map(|view| &view.output))
     }
 
     /// Layers came or went: windows take the room that changed, the keyboard and the pointer
@@ -673,6 +780,7 @@ impl JffState {
     fn layers_rearranged(&mut self, zones_before: &[Rectangle<i32, Logical>]) {
         if self.layer_zones() != zones_before {
             self.relayout_outputs();
+            self.relayout_views();
         }
         self.update_keyboard_focus();
         self.refresh_pointer_focus();
@@ -681,7 +789,7 @@ impl JffState {
 
     /// Place the layer surfaces of every monitor again (after a mode or position change).
     pub fn arrange_layers(&self) {
-        for output in &self.outputs {
+        for output in self.layer_outputs() {
             layer_map_for_output(output).arrange();
         }
     }
@@ -692,33 +800,7 @@ impl JffState {
         pos: Point<f64, Logical>,
         layers: &[Layer],
     ) -> Option<(LayerSurface, WlSurface, Point<f64, Logical>)> {
-        for output in &self.outputs {
-            let rect = output_rect(output);
-            if !layout::contains(rect, (pos.x, pos.y)) {
-                continue;
-            }
-            let origin: Point<i32, Logical> = (rect.0, rect.1).into();
-            let local = pos - origin.to_f64();
-            let map = layer_map_for_output(output);
-            for layer in layers {
-                for surface in map.layers_on(*layer).rev() {
-                    let Some(geo) = map.layer_geometry(surface) else {
-                        continue;
-                    };
-                    let inside = local - geo.loc.to_f64();
-                    if let Some((wl_surface, loc)) =
-                        surface.surface_under(inside, WindowSurfaceType::ALL)
-                    {
-                        return Some((
-                            surface.clone(),
-                            wl_surface,
-                            (loc + geo.loc + origin).to_f64(),
-                        ));
-                    }
-                }
-            }
-        }
-        None
+        layer_under_on(&self.outputs, pos, layers)
     }
 
     /// Like `layer_under` but only menus of layer surfaces count.
@@ -727,46 +809,17 @@ impl JffState {
         pos: Point<f64, Logical>,
         layers: &[Layer],
     ) -> Option<(LayerSurface, WlSurface, Point<f64, Logical>)> {
-        for output in &self.outputs {
-            let rect = output_rect(output);
-            if !layout::contains(rect, (pos.x, pos.y)) {
-                continue;
-            }
-            let origin: Point<i32, Logical> = (rect.0, rect.1).into();
-            let local = pos - origin.to_f64();
-            let map = layer_map_for_output(output);
-            for layer in layers {
-                for surface in map.layers_on(*layer).rev() {
-                    let Some(geo) = map.layer_geometry(surface) else {
-                        continue;
-                    };
-                    let inside = local - geo.loc.to_f64();
-                    for (popup, popup_offset) in
-                        PopupManager::popups_for_surface(surface.wl_surface())
-                    {
-                        let offset = popup_offset - popup.geometry().loc;
-                        if let Some((wl_surface, loc)) = under_from_surface_tree(
-                            popup.wl_surface(),
-                            inside - offset.to_f64(),
-                            (0, 0),
-                            WindowSurfaceType::ALL,
-                        ) {
-                            return Some((
-                                surface.clone(),
-                                wl_surface,
-                                (loc + offset + geo.loc + origin).to_f64(),
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        None
+        layer_popup_under_on(&self.outputs, pos, layers)
     }
 
     /// The monitors whose topmost window is fullscreen.
     pub fn fullscreen_rects(&self) -> Vec<Rect> {
-        self.output_rects()
+        self.fullscreen_rects_in(self.output_rects())
+    }
+
+    /// The areas of `rects` whose topmost window is fullscreen.
+    fn fullscreen_rects_in(&self, rects: Vec<Rect>) -> Vec<Rect> {
+        rects
             .into_iter()
             .filter(|rect| {
                 self.desk
@@ -786,10 +839,13 @@ impl JffState {
     }
 
     /// What's at `pos`, front to back: overlay and top layers, windows, bottom and background
-    /// layers.
-    pub fn under(&self, pos: Point<f64, Logical>) -> Option<Under> {
-        // Layers a fullscreen window covers can't take the pointer either.
-        let fullscreen = self.fullscreen_rects();
+    /// layers. An output view is in front of the windows: where it is drawn, what is in it
+    /// answers, in the space of its output (see [`Hit`]).
+    pub fn hit_at(&self, pos: Point<f64, Logical>) -> Hit {
+        // Layers a fullscreen window covers can't take the pointer either, nor those a view
+        // covers with one in its output.
+        let mut fullscreen = self.fullscreen_rects();
+        fullscreen.extend(self.nested_cover_rects());
         let above: &[Layer] = match fullscreen
             .iter()
             .find(|rect| layout::contains(**rect, (pos.x, pos.y)))
@@ -797,21 +853,63 @@ impl JffState {
             Some(rect) => layers_above(&fullscreen, *rect, false),
             None => &ABOVE_WINDOWS,
         };
-        if let Some((layer, surface, loc)) = self.layer_under(pos, above) {
-            return Some(Under::Layer(layer, surface, loc));
+        let as_layer = |(layer, surface, loc)| Some(Under::Layer(layer, surface, loc));
+        if let Some(found) = self.layer_under(pos, above) {
+            return Hit::of(as_layer(found));
         }
         // Menus of panels behind the windows are still in front of them.
-        if let Some((layer, surface, loc)) = self.layer_popup_under(pos, &BELOW_WINDOWS) {
-            return Some(Under::Layer(layer, surface, loc));
+        if let Some(found) = self.layer_popup_under(pos, &BELOW_WINDOWS) {
+            return Hit::of(as_layer(found));
         }
-        if let Some((window, surface, loc)) = self.surface_under(pos) {
-            return Some(Under::Window(window, surface, loc));
+        // A view is a window: it is in front of the windows below it in the stack and behind
+        // the ones above it. Its backdrop is opaque, so what it does not hold is nothing, not
+        // the windows of the monitor behind it.
+        let window_hit = self.surface_under(pos);
+        if let Some(view) = self.view_hit(pos) {
+            let covered_by_window = window_hit.as_ref().is_some_and(|(window, _, _)| {
+                crate::feature::output_views::window_rank(&self.desk, window) < view.rank
+            });
+            if !covered_by_window {
+                let at = view.map.to_view((pos.x, pos.y)).into();
+                return Hit {
+                    under: self.under_output(&view.output, at),
+                    view: Some(view.map),
+                };
+            }
         }
-        self.layer_under(pos, &BELOW_WINDOWS)
-            .map(|(layer, surface, loc)| Under::Layer(layer, surface, loc))
+        if let Some((window, surface, loc)) = window_hit {
+            return Hit::of(Some(Under::Window(window, surface, loc)));
+        }
+        Hit::of(self.layer_under(pos, &BELOW_WINDOWS).and_then(as_layer))
     }
 
-    /// The surface that should get the pointer at `pos`, and where its origin is.
+    /// What's at `pos` of the shared space, without the view it may be in.
+    pub fn under(&self, pos: Point<f64, Logical>) -> Option<Under> {
+        self.hit_at(pos).under
+    }
+
+    /// [`JffState::hit_at`] for the point `at` of the space of `output` (an output view's): its
+    /// layers, windows and menus, with the same fullscreen rule as a monitor.
+    fn under_output(&self, output: &Output, at: Point<f64, Logical>) -> Option<Under> {
+        let area = output_rect(output);
+        let fullscreen = self.fullscreen_rects_in(vec![area]);
+        let above = layers_above(&fullscreen, area, false);
+        let as_layer = |(layer, surface, loc)| Some(Under::Layer(layer, surface, loc));
+        if let Some(found) = layer_under_on([output], at, above) {
+            return as_layer(found);
+        }
+        if let Some(found) = layer_popup_under_on([output], at, &BELOW_WINDOWS) {
+            return as_layer(found);
+        }
+        if let Some((window, surface, loc)) = self.surface_under(at) {
+            return Some(Under::Window(window, surface, loc));
+        }
+        layer_under_on([output], at, &BELOW_WINDOWS).and_then(as_layer)
+    }
+
+    /// The surface that should get the pointer at `pos`, and where its origin is. Inside an
+    /// output view the origin is made up so that the pointer minus it is the position in the
+    /// surface (see `ViewMap::surface_origin`).
     pub fn pointer_focus_under(
         &self,
         pos: Point<f64, Logical>,
@@ -824,11 +922,19 @@ impl JffState {
         // connection and be handled all at once when it is thawed, which crashes it (see
         // `is_frozen`). A click on it still focuses and raises it (`under` is not filtered),
         // it just does not arrive.
-        self.under(pos).and_then(|under| match under {
+        let hit = self.hit_at(pos);
+        let (surface, loc) = hit.under.and_then(|under| match under {
             Under::Window(window, surface, loc) => (!self.is_window_frozen(&window)
                 && !self.is_frozen(&surface))
             .then_some((surface, loc)),
             Under::Layer(_, surface, loc) => (!self.is_frozen(&surface)).then_some((surface, loc)),
+        })?;
+        Some(match hit.view {
+            Some(map) => {
+                let origin = map.surface_origin((pos.x, pos.y), (loc.x, loc.y));
+                (surface, origin.into())
+            }
+            None => (surface, loc),
         })
     }
 
@@ -891,8 +997,7 @@ impl JffState {
     /// effects.
     pub fn layer_commit(&mut self, root: &WlSurface) -> bool {
         let Some(output) = self
-            .outputs
-            .iter()
+            .layer_outputs()
             .find(|output| {
                 layer_map_for_output(output)
                     .layer_for_surface(root, WindowSurfaceType::TOPLEVEL)
@@ -935,7 +1040,11 @@ impl JffState {
 
         // A panel that appeared, moved, or resized changes the room maximized windows have.
         if zone_changed {
-            self.relayout_outputs();
+            if self.is_view_output(&output.name()) {
+                self.relayout_views();
+            } else {
+                self.relayout_outputs();
+            }
         }
         true
     }

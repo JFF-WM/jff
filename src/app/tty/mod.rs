@@ -301,8 +301,12 @@ fn send_surface_feedback(
     states: &RenderElementStates,
     feedback: Option<&SurfaceDmabufFeedback>,
     only_topmost: bool,
+    hosted: &[Output],
 ) {
-    let rect = output_rect(output);
+    let rects: Vec<crate::primitives::layout::Rect> = std::iter::once(output)
+        .chain(hosted)
+        .map(output_rect)
+        .collect();
     let select = feedback.filter(|_| feedback_due(output)).map(|feedback| {
         move |surface: &WlSurface, _: &SurfaceData| {
             select_dmabuf_feedback(surface, states, &feedback.render, &feedback.scanout)
@@ -311,7 +315,7 @@ fn send_surface_feedback(
     for entry in desk.top_down() {
         let size = entry.window.geometry().size;
         let area = (entry.pos.0, entry.pos.1, size.w.max(1), size.h.max(1));
-        if !layout::intersects(area, rect) {
+        if !rects.iter().any(|rect| layout::intersects(area, *rect)) {
             continue;
         }
         entry.window.with_surfaces(|surface, data| {
@@ -334,19 +338,21 @@ fn send_surface_feedback(
             break;
         }
     }
-    for layer in layer_map_for_output(output).layers() {
-        layer.with_surfaces(|surface, data| {
-            update_surface_primary_scanout_output(
-                surface,
-                output,
-                data,
-                None,
-                states,
-                default_primary_scanout_output_compare,
-            );
-        });
-        if let Some(select) = &select {
-            layer.send_dmabuf_feedback(output, surface_primary_scanout_output, select);
+    for source in std::iter::once(output).chain(hosted) {
+        for layer in layer_map_for_output(source).layers() {
+            layer.with_surfaces(|surface, data| {
+                update_surface_primary_scanout_output(
+                    surface,
+                    output,
+                    data,
+                    None,
+                    states,
+                    default_primary_scanout_output_compare,
+                );
+            });
+            if let Some(select) = &select {
+                layer.send_dmabuf_feedback(output, surface_primary_scanout_output, select);
+            }
         }
     }
 }

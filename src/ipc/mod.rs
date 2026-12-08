@@ -74,6 +74,10 @@
 //! output on|off|toggle MONITOR  take a monitor out of jff or bring it back: `off` is `output "NAME" { off }` of the config at runtime, the monitor goes dark and leaves the layout, its windows move to the others, and only `output on` lights it again (`dpms off` only powers a panel down and keeps its place, any input wakes it). MONITOR is an output name as `outputs` lists it, or a connected monitor that is off. It lasts until `reload-config`, which puts the config file's `off` back. Switching off the only lit monitor is refused. Reply `{"ok":true,"name":"DP-1","enabled":false}`. Only on a monitor jff drives directly
 //! output create [WxH]        make a virtual monitor (a transient output, 1920x1080 without a size) that stays until `output remove`, reply `{"ok":true,"output":"TRANSIENT-0","width":1920,"height":1080}`
 //! output remove NAME         remove a virtual monitor `output create` made, its windows move to the other monitors
+//! output-container create [WxH]  make a view on the monitor under the pointer with a virtual output of its own that no monitor is laid out beside (4 views at most): without a size the output follows the view (60% of the monitor), with one it keeps that size, reply `{"ok":true,"container":1,"output":"TRANSIENT-0","width":1152,"height":648}`
+//! output-container resize ID WxH  resize a view (its top left stays, it is kept on its monitor), a followed output takes the new size once the size stood still for 80 ms, a fixed one is scaled, reply `{"ok":true,"container":1,"width":900,"height":500}`
+//! output-container remove ID|NAME  end a view and its output, the windows on it go to the monitor it was on
+//! output-container list      the views, reply `{"ok":true,"views":[{"id":1,"output":"TRANSIENT-0","host":"DP-1","x":384,"y":216,"width":1152,"height":648,"output_width":1152,"output_height":648,"fixed":false,"shown":true}]}`, `shown` is whether the view is drawn now (not under a fullscreen window, not in the overview)`
 //! output-scale MONITOR [SCALE]  the scale of a monitor (0.25 to 10): read it, or set it, reply `{"ok":true,"output":"DP-1","scale":1.5}`. Only the picture is drawn again at the new scale: the monitor is not lit again (no blink, nothing leaves it) and windows and panels are fitted to the new size. It is the `scale` of `output "NAME" { }` at runtime, so it lasts until the config is reloaded (put it in the config to keep it)
 //! hotkeys                    the global hotkeys clients bound (xx-hotkey-v1): who, which trigger, whether it is held
 //! keyboard-layouts           the layouts of the keyboard's keymap and the one in use
@@ -771,6 +775,15 @@ pub enum Request {
     OutputCreate(Option<(i32, i32)>),
     /// `output remove NAME`: end a transient output `output create` made.
     OutputRemove(String),
+    /// `output-container create [WxH]`: a view on the monitor under the pointer that owns a new
+    /// virtual output. Without a size the output follows the view.
+    OutputContainerCreate(Option<(i32, i32)>),
+    /// `output-container resize ID WxH`: change the size of a view.
+    OutputContainerResize(String, (i32, i32)),
+    /// `output-container remove ID|NAME`: end a view and its output.
+    OutputContainerRemove(String),
+    /// `output-container list`: the output views, as JSON.
+    OutputContainerList,
     /// `output-scale MONITOR [SCALE]`: read or set the scale of a lit monitor, without lighting it again.
     /// The scale is in 1/120, as the config keeps it (an `f64` is no `Eq`).
     OutputScale(String, Option<u32>),
@@ -1169,6 +1182,26 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             return Ok(Request::OutputCreate(Some(parse_output_size(size)?)));
         }
         ("output", ["remove", name]) => return Ok(Request::OutputRemove(name.to_string())),
+        ("output-container", ["create"]) => return Ok(Request::OutputContainerCreate(None)),
+        ("output-container", ["create", size @ ..]) if size.len() <= 2 => {
+            return Ok(Request::OutputContainerCreate(Some(parse_output_size(size)?)));
+        }
+        ("output-container", ["remove", key]) => {
+            return Ok(Request::OutputContainerRemove(key.to_string()));
+        }
+        ("output-container", ["resize", key, size @ ..]) if size.len() <= 2 => {
+            return Ok(Request::OutputContainerResize(
+                key.to_string(),
+                parse_output_size(size)?,
+            ));
+        }
+        ("output-container", ["list"]) => return Ok(Request::OutputContainerList),
+        ("output-container", _) => {
+            return Err(
+                "output-container needs create [WxH], resize ID WxH, remove ID|NAME or list"
+                    .to_string(),
+            );
+        }
         ("output", [op @ ("on" | "off" | "toggle"), monitor]) => {
             let op = match *op {
                 "on" => OutputOp::On,
@@ -1985,6 +2018,31 @@ impl JffState {
                     json_str(&name),
                 ))
             }
+            Request::OutputContainerCreate(size) => {
+                let made = self.create_output_view(size)?;
+                Ok(format!(
+                    "{{\"ok\":true,\"container\":{},\"output\":{},\"width\":{},\"height\":{}}}\n",
+                    made.id,
+                    json_str(&made.output),
+                    made.size.0,
+                    made.size.1,
+                ))
+            }
+            Request::OutputContainerResize(key, size) => {
+                let (id, rect) = self.resize_output_view(&key, size)?;
+                Ok(format!(
+                    "{{\"ok\":true,\"container\":{id},\"width\":{},\"height\":{}}}\n",
+                    rect.2, rect.3,
+                ))
+            }
+            Request::OutputContainerRemove(key) => {
+                let (id, output) = self.remove_output_view(&key)?;
+                Ok(format!(
+                    "{{\"ok\":true,\"container\":{id},\"output\":{}}}\n",
+                    json_str(&output)
+                ))
+            }
+            Request::OutputContainerList => Ok(self.output_views_json()),
             Request::OutputRemove(name) => {
                 self.remove_manual_transient_output(&name)?;
                 Ok(format!("{{\"ok\":true,\"output\":{}}}\n", json_str(&name)))

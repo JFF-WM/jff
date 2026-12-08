@@ -31,6 +31,7 @@ use crate::feature::tabs::{strip_slot, tab_slot};
 use crate::input::grabs::r#move::shrunk_geometry;
 use crate::input::grabs::tile_move::{TileMoveEnd, TileMoveGrab};
 use crate::input::grabs::tile_resize::TileResizeGrab;
+use crate::input::grabs::GrabSpace;
 use crate::input::BTN_LEFT;
 use crate::primitives::container_drop::{in_empty_half, leaf_drop, opposite, LeafDrop};
 use crate::primitives::container_view;
@@ -974,7 +975,8 @@ impl JffState {
             id,
             edges,
             (pos.0, pos.1, size.w, size.h),
-        );
+        )
+        .with_space(GrabSpace::of(self, window));
         pointer.set_grab(self, grab, serial, Focus::Clear);
         true
     }
@@ -1058,12 +1060,14 @@ impl JffState {
         };
         // Where the window was taken by: the picture is drawn hanging from the pointer there.
         // A window picked up by key may be far from the pointer: its middle then.
+        let space = GrabSpace::of(self, window);
+        let start = space.point(start_data.location);
         let anchor = match self.desk.pos_of(|w| w == window) {
             Some(pos) => {
                 let size = window.geometry().size;
                 let (w, h) = (f64::from(size.w.max(1)), f64::from(size.h.max(1)));
-                let fx = (start_data.location.x - f64::from(pos.0)) / w;
-                let fy = (start_data.location.y - f64::from(pos.1)) / h;
+                let fx = (start.x - f64::from(pos.0)) / w;
+                let fy = (start.y - f64::from(pos.1)) / h;
                 if (0.0..=1.0).contains(&fx) && (0.0..=1.0).contains(&fy) {
                     (fx, fy)
                 } else {
@@ -1072,7 +1076,7 @@ impl JffState {
             }
             None => (0.5, 0.5),
         };
-        let grab = TileMoveGrab::new(start_data, window.clone(), end, tab);
+        let grab = TileMoveGrab::new(start_data, window.clone(), end, tab).with_space(space);
         pointer.set_grab(self, grab, serial, Focus::Clear);
         // After the grab is set: replacing a grab runs the old one's `unset`, which clears this.
         self.tile_carry = Some(TileCarry {
@@ -1087,7 +1091,7 @@ impl JffState {
         });
         // Picked up by key, it follows the pointer at once, there is no first motion to wait for.
         if end == TileMoveEnd::Click {
-            let at = pointer.current_location();
+            let at = space.point(pointer.current_location());
             self.update_tile_drop(at);
         }
         true

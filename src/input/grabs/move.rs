@@ -14,6 +14,7 @@ use smithay::input::pointer::{
 use smithay::input::SeatHandler;
 use smithay::utils::{Logical, Point};
 
+use super::GrabSpace;
 use crate::desk::{Pos, WindowMode};
 use crate::primitives::geom;
 use crate::protocol::xx_zones::ZoneDrag;
@@ -28,10 +29,12 @@ pub struct MoveGrab {
     /// snapped ones only if they weren't moved.
     back_to: Option<WindowMode>,
     saved_restore: Option<(Pos, (i32, i32))>,
+    /// Where the pointer was last, in the space of the window.
     last: Point<f64, Logical>,
     moved: bool,
     /// The zone that moves along (Alt+drag on a member of a zone).
     zone: Option<ZoneDrag>,
+    space: GrabSpace,
 }
 
 impl MoveGrab {
@@ -45,7 +48,15 @@ impl MoveGrab {
             saved_restore: None,
             moved: false,
             zone: None,
+            space: GrabSpace::default(),
         }
+    }
+
+    /// Work in the space of the window's output (a view's).
+    pub fn with_space(mut self, space: GrabSpace) -> Self {
+        self.last = space.point(self.last);
+        self.space = space;
+        self
     }
 
     /// Move the zone of the window along with it.
@@ -99,10 +110,29 @@ impl PointerGrab<JffState> for MoveGrab {
         // The dragged client must not see the pointer move while we own it.
         handle.motion(data, None, event);
 
-        self.last = event.location;
-        self.moved |= event.location != self.start_data.location;
-        let pos = dragged_pos(self.initial_pos, self.start_data.location, event.location);
+        // A window dragged over the edge of an output view goes into it, and one dragged out of
+        // it goes to the monitor under the pointer. It keeps the point the pointer holds it by,
+        // and the drag goes on in the space of its new output.
         let window = self.window.clone();
+        if self.zone.is_none() {
+            if let Some(at) = data.desk.pos_of(|w| *w == window) {
+                let held: Point<f64, Logical> =
+                    (self.last.x - f64::from(at.0), self.last.y - f64::from(at.1)).into();
+                if let Some((map, pos)) =
+                    data.carry_drag_across(&window, self.space.map(), event.location, held)
+                {
+                    self.space = GrabSpace::new(map);
+                    self.start_data.location = event.location;
+                    self.initial_pos = pos;
+                    self.moved = true;
+                }
+            }
+        }
+
+        self.last = self.space.point(event.location);
+        self.moved |= event.location != self.start_data.location;
+        let start = self.space.point(self.start_data.location);
+        let pos = dragged_pos(self.initial_pos, start, self.last);
         data.desk.set_pos_where(|w| *w == window, pos);
         if let Some(zone) = &self.zone {
             data.zone_drag_to(

@@ -379,9 +379,10 @@ impl JffState {
                 return Some(window.clone());
             }
         }
-        // A workspace per monitor: the topmost window on the monitor in use comes first.
+        // A workspace per monitor: the topmost window on the monitor in use (or on the view the
+        // pointer is on) comes first.
         if self.desk.per_output() {
-            let active = self.active_output_name();
+            let active = self.workspace_output_name();
             if let Some(entry) = self.desk.top_down().find(|entry| entry.output == active) {
                 return Some(entry.window.clone());
             }

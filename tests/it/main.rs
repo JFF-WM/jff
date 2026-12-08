@@ -49,6 +49,7 @@ mod layout_template;
 mod logging;
 mod osd;
 mod output_management;
+mod output_view;
 mod outputs;
 mod overview_grid;
 mod overview_mode;

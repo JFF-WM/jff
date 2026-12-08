@@ -25,6 +25,7 @@ use smithay::wayland::shell::xdg::{
     SurfaceCachedState, ToplevelCachedState, ToplevelSurface, XdgToplevelSurfaceData,
 };
 
+use super::GrabSpace;
 use crate::desk::Pos;
 use crate::primitives::geom::{self, Edges, Size};
 use crate::state::JffState;
@@ -49,6 +50,7 @@ pub struct ResizeGrab {
     initial_size: Size,
     /// Whether this resize has been handed to the compositor state yet (on the first motion).
     registered: bool,
+    space: GrabSpace,
 }
 
 impl ResizeGrab {
@@ -70,7 +72,14 @@ impl ResizeGrab {
             initial_pos,
             initial_size,
             registered: false,
+            space: GrabSpace::default(),
         }
+    }
+
+    /// Work in the space of the window's output (a view's).
+    pub fn with_space(mut self, space: GrabSpace) -> Self {
+        self.space = space;
+        self
     }
 }
 
@@ -106,9 +115,13 @@ impl PointerGrab<JffState> for ResizeGrab {
             });
         }
 
+        let (now, start) = (
+            self.space.point(event.location),
+            self.space.point(self.start_data.location),
+        );
         let delta = (
-            (event.location.x - self.start_data.location.x).round() as i32,
-            (event.location.y - self.start_data.location.y).round() as i32,
+            (now.x - start.x).round() as i32,
+            (now.y - start.y).round() as i32,
         );
         let (min, max) = with_states(self.toplevel.wl_surface(), |states| {
             let mut cached = states.cached_state.get::<SurfaceCachedState>();

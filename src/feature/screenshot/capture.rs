@@ -1169,6 +1169,9 @@ impl JffState {
             None
         };
         let overview_here = overview.as_ref().filter(|plan| plan.output == *output);
+        // The output views on this monitor that can be seen are part of its picture, in front of
+        // the windows like in the frame: a screenshot or a recording of the monitor has them.
+        let hosted = self.shown_views(output, self.covered(output), overview_here.is_some());
         // A picture in a file is sRGB: everything drawn below, layers and menus included, is
         // converted to that, not to the panel. An HDR picture is the working space instead.
         let color = if screen {
@@ -1323,12 +1326,47 @@ impl JffState {
                     &mut elements,
                 );
             }
+            // Output views are windows: each one is in the stack where its topmost window is.
+            let view_frame = crate::feature::output_views::render::ViewFrame {
+                desk: &self.desk,
+                config: &self.config,
+                focused: self.focused_window.as_ref(),
+                host: rect,
+                scale,
+                color,
+                now,
+                animate,
+            };
+            let mut pending = crate::feature::output_views::stacked(
+                &self.desk,
+                self.output_views
+                    .iter()
+                    .filter(|view| hosted.contains(&view.output)),
+            );
             let mut backdrop = crate::feature::containers::Backdrop::of_focused(
                 &self.config,
                 &self.desk,
                 self.focused_window.as_ref(),
             );
             for entry in self.desk.top_down() {
+                // The views above this window in the stack go first.
+                if !pending.is_empty() {
+                    let entry_rank = self
+                        .desk
+                        .all_top_down()
+                        .position(|other| std::ptr::eq(other, entry))
+                        .map_or(i64::MAX, |i| 2 * i as i64);
+                    while pending.first().is_some_and(|(rank, _)| *rank < entry_rank) {
+                        let (_, view) = pending.remove(0);
+                        crate::feature::output_views::render::view_elements(
+                            &mut *renderer,
+                            view,
+                            &view_frame,
+                            false,
+                            &mut elements,
+                        );
+                    }
+                }
                 if self.desk.inactive_tab(entry) {
                     continue;
                 }
@@ -1399,6 +1437,16 @@ impl JffState {
                     );
                 }
             }
+            // The views below every window.
+            for (_, view) in pending {
+                crate::feature::output_views::render::view_elements(
+                    &mut *renderer,
+                    view,
+                    &view_frame,
+                    false,
+                    &mut elements,
+                );
+            }
         }
         // The wallpaper copy the window blurs read sits between the bottom and background layers.
         elements.extend(below_windows_elements(
@@ -1455,7 +1503,8 @@ impl JffState {
         let output = self
             .outputs
             .iter()
-            .find(|output| output_rect(output) == on)?;
+            .find(|output| output_rect(output) == on)
+            .or_else(|| self.view_host_of(window))?;
         crate::protocol::color_management::output_color(
             &self.config,
             &self.color_management,
@@ -1754,7 +1803,8 @@ impl JffState {
     /// it is translucent, rounded corners cut out. Other windows are left out. Pixels are
     /// premultiplied. Without blur it is `capture_window`: there is nothing behind to show.
     pub(crate) fn capture_window_as_shown(&mut self, window: &Window) -> Result<Captured, String> {
-        if self.config.blur().off {
+        // No blur is drawn in a view, so there is no wallpaper behind its windows to show.
+        if self.config.blur().off || self.view_area_of(window).is_some() {
             return self.capture_window(window);
         }
         let frame = self.shown_frame(window, None)?;

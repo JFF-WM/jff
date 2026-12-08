@@ -62,13 +62,27 @@ pub fn take_feedback(
     output: &Output,
     states: &RenderElementStates,
 ) -> OutputPresentationFeedback {
+    take_feedback_with(desk, output, &[], states)
+}
+
+/// [`take_feedback`], with what the output views in `hosted` showed in the same frame: their
+/// windows and layers are presented on `output`, with the monitor's vblank.
+pub fn take_feedback_with(
+    desk: &Desk<Window>,
+    output: &Output,
+    hosted: &[Output],
+    states: &RenderElementStates,
+) -> OutputPresentationFeedback {
     let mut feedback = OutputPresentationFeedback::new(output);
-    let rect = output_rect(output);
+    let rects: Vec<layout::Rect> = std::iter::once(output)
+        .chain(hosted)
+        .map(output_rect)
+        .collect();
 
     for entry in desk.top_down() {
         let size = entry.window.geometry().size;
         let area = (entry.pos.0, entry.pos.1, size.w.max(1), size.h.max(1));
-        if !layout::intersects(area, rect) {
+        if !rects.iter().any(|rect| layout::intersects(area, *rect)) {
             continue;
         }
         entry.window.take_presentation_feedback(
@@ -78,12 +92,14 @@ pub fn take_feedback(
         );
     }
 
-    for layer in layer_map_for_output(output).layers() {
-        layer.take_presentation_feedback(
-            &mut feedback,
-            |_, _| Some(output.clone()),
-            |surface, _| surface_presentation_feedback_flags_from_states(surface, None, states),
-        );
+    for source in std::iter::once(output).chain(hosted) {
+        for layer in layer_map_for_output(source).layers() {
+            layer.take_presentation_feedback(
+                &mut feedback,
+                |_, _| Some(output.clone()),
+                |surface, _| surface_presentation_feedback_flags_from_states(surface, None, states),
+            );
+        }
     }
 
     feedback

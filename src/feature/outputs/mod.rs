@@ -335,7 +335,13 @@ impl JffState {
     }
 
     pub fn edge_drop_mode(&self, at: Point<f64, Logical>) -> Option<WindowMode> {
-        let rects = self.output_rects();
+        // `at` is in the space of the window that is dropped: the shared one, or a view's output.
+        let mut rects = self.output_rects();
+        rects.extend(
+            self.output_views
+                .iter()
+                .map(|view| output_rect(&view.output)),
+        );
         let i = layout::nearest((at.x, at.y), &rects)?;
         match geom::edge_at(rects[i], (at.x, at.y), EDGE_MARGIN) {
             Some(side @ (Side::Left | Side::Right)) => Some(WindowMode::Snapped(side)),
@@ -350,12 +356,16 @@ impl JffState {
         }
     }
 
-    /// Monitor a window of `size` at `pos` belongs to: the one under its center.
+    /// Monitor a window of `size` at `pos` belongs to: the one under its center. The output of
+    /// a view counts as one, so a window on it is maximized, snapped and kept inside it.
     pub fn rect_for_window(&self, pos: (i32, i32), size: (i32, i32)) -> Rect {
         // Called for every window on every event-loop iteration (`window_list`): no `Vec`.
         layout::nearest_rect(
             layout::center(pos, size),
-            self.outputs.iter().map(output_rect),
+            self.outputs
+                .iter()
+                .chain(self.output_views.iter().map(|view| &view.output))
+                .map(output_rect),
         )
         .unwrap_or(NO_OUTPUT)
     }
@@ -553,10 +563,20 @@ impl JffState {
             .filter(|entry| self.is_window_frozen(&entry.window))
             .map(|entry| entry.window.clone())
             .collect();
+        // Windows on an output view are laid out by `relayout_view`, not pulled to a monitor.
+        let views: Vec<Rect> = self
+            .output_views
+            .iter()
+            .map(|view| output_rect(&view.output))
+            .collect();
         if !rects.is_empty() {
             for entry in self.desk.iter_mut() {
                 let size = entry.window.geometry().size;
                 let size = (size.w, size.h);
+                let center = layout::center(entry.pos, size);
+                if views.iter().any(|area| layout::contains(*area, center)) {
+                    continue;
+                }
                 if entry.mode != WindowMode::Floating {
                     let Some(i) = layout::nearest(layout::center(entry.pos, size), &rects) else {
                         continue;
