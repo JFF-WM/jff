@@ -432,7 +432,7 @@ impl JffState {
                 // moved and shrunk by the strip's own ratio.
                 if let Some(container) = self.desk.container(group.id) {
                     if let (Some(tabs), Some(area)) = (container.tabs(), container.area()) {
-                        let members = self.desk.members(group.id);
+                        let members = self.desk.tab_members(group.id);
                         tab_thumbs.extend(side_tab_thumbs(
                             &members,
                             tabs,

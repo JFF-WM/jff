@@ -876,3 +876,38 @@ fn no_minimums_is_the_plain_resize() {
         assert_eq!(a, b);
     }
 }
+
+#[test]
+fn replace_leaf_puts_a_whole_tree_in_its_place() {
+    let mut t = pair();
+    let sub = tree_of(B, &[(B, Axis::Vertical, C)]);
+    assert!(t.replace_leaf(B, sub));
+    assert_eq!(t.leaves(), [A, B, C]);
+    assert_eq!(rect_of(&t, AREA, 0, A), (0, 0, 50, 50));
+    assert_eq!(rect_of(&t, AREA, 0, B), (50, 0, 50, 25));
+    assert_eq!(rect_of(&t, AREA, 0, C), (50, 25, 50, 25));
+}
+
+#[test]
+fn replace_leaf_refuses_what_it_cannot_do() {
+    let mut t = three();
+    let sub = tree_of(A, &[(A, Axis::Vertical, C)]);
+    assert!(!t.replace_leaf(A, sub));
+    assert!(!t.replace_leaf(NEW, TileTree::new(D)));
+    assert_eq!(t, three());
+}
+
+#[test]
+fn insert_beside_puts_a_tree_before_or_after_a_leaf() {
+    let mut t = pair();
+    let sub = tree_of(C, &[(C, Axis::Vertical, D)]);
+    assert!(t.insert_beside(A, Axis::Horizontal, sub, true));
+    assert_eq!(t.leaves(), [C, D, A, B]);
+
+    let mut t = pair();
+    assert!(t.insert_beside(B, Axis::Horizontal, TileTree::new(C), false));
+    assert_eq!(t.leaves(), [A, B, C]);
+    assert!(!t.insert_beside(A, Axis::Horizontal, TileTree::new(B), true));
+    assert!(!t.insert_beside(NEW, Axis::Horizontal, TileTree::new(D), true));
+    assert_eq!(t.leaves(), [A, B, C]);
+}

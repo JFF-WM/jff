@@ -166,6 +166,58 @@ impl<W: Copy + Eq> TileTree<W> {
         }
     }
 
+    /// Replace the leaf `leaf` with the whole of `with`, shape and ratios kept. Returns false,
+    /// and changes nothing, when `leaf` is not in the tree, `with` is empty, or they share a
+    /// window other than `leaf`.
+    pub fn replace_leaf(&mut self, leaf: W, with: TileTree<W>) -> bool {
+        let Some(sub) = with.root else {
+            return false;
+        };
+        if !self.contains(leaf) || with_clash(self, &sub, leaf) {
+            return false;
+        }
+        let Some(root) = self.root.as_mut() else {
+            return false;
+        };
+        let mut build = Some(move |_: W| sub);
+        rebuild_leaf(root, leaf, &mut build)
+    }
+
+    /// Put the whole of `other` beside the leaf `anchor`: a split along `axis` holding both,
+    /// `other` first with `before`. The two share the room equally. Returns false, and changes
+    /// nothing, when `anchor` is not in the tree, `other` is empty, or they share a window.
+    pub fn insert_beside(
+        &mut self,
+        anchor: W,
+        axis: Axis,
+        other: TileTree<W>,
+        before: bool,
+    ) -> bool {
+        let Some(sub) = other.root else {
+            return false;
+        };
+        if !self.contains(anchor) || with_clash(self, &sub, anchor) || node_contains(&sub, anchor) {
+            return false;
+        }
+        let Some(root) = self.root.as_mut() else {
+            return false;
+        };
+        let mut build = Some(move |at: W| {
+            let (first, second) = if before {
+                (sub, Node::Leaf(at))
+            } else {
+                (Node::Leaf(at), sub)
+            };
+            Node::Split {
+                axis,
+                ratio: DEFAULT_RATIO,
+                first: Box::new(first),
+                second: Box::new(second),
+            }
+        });
+        rebuild_leaf(root, anchor, &mut build)
+    }
+
     /// Take `window` out. Its parent split goes away too, the sibling takes the parent's place
     /// with its own splits and ratios untouched.
     pub fn remove(&mut self, window: W) -> Removal<W> {
@@ -377,6 +429,36 @@ fn split_leaf<W: Copy + Eq>(node: &mut Node<W>, target: W, axis: Axis, new: W) -
         Node::Leaf(_) => false,
         Node::Split { first, second, .. } => {
             split_leaf(first, target, axis, new) || split_leaf(second, target, axis, new)
+        }
+    }
+}
+
+/// Whether any leaf of `node` other than `except` is a leaf of `tree` too.
+fn with_clash<W: Copy + Eq>(tree: &TileTree<W>, node: &Node<W>, except: W) -> bool {
+    let mut leaves = Vec::new();
+    collect_leaves(node, &mut leaves);
+    leaves
+        .into_iter()
+        .any(|leaf| leaf != except && tree.contains(leaf))
+}
+
+/// Replace the leaf `target` under `node` with what `build` makes of it. `build` runs once.
+/// Whether the leaf was found.
+fn rebuild_leaf<W: Copy + Eq, F: FnOnce(W) -> Node<W>>(
+    node: &mut Node<W>,
+    target: W,
+    build: &mut Option<F>,
+) -> bool {
+    if matches!(*node, Node::Leaf(w) if w == target) {
+        if let Some(build) = build.take() {
+            *node = build(target);
+        }
+        return true;
+    }
+    match node {
+        Node::Leaf(_) => false,
+        Node::Split { first, second, .. } => {
+            rebuild_leaf(first, target, build) || rebuild_leaf(second, target, build)
         }
     }
 }

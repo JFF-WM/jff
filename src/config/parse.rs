@@ -1694,6 +1694,7 @@ pub(super) fn parse_action(node: &KdlNode) -> anyhow::Result<Action> {
         "container-next" => no_args(Action::ContainerStep { backwards: false }),
         "container-prev" => no_args(Action::ContainerStep { backwards: true }),
         "container-drag" => no_args(Action::ContainerDrag),
+        "container-grab" => no_args(Action::ContainerGrab),
         "container-eject" => no_args(Action::ContainerEject),
         "container-tabs" => no_args(Action::ContainerTabs),
         "save-container-layout" => match <[String; 1]>::try_from(args) {

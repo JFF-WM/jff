@@ -131,7 +131,7 @@ impl JffState {
                 f64::from(strip.0) + (p.x - f64::from(shown.pos.0)) / ratio,
                 f64::from(strip.1) + (p.y - f64::from(shown.pos.1)) / ratio,
             );
-            let members = self.desk.members(group.id);
+            let members = self.desk.tab_members(group.id);
             let rects = tab_strip::tab_rects(strip, tabs, members.len());
             return tab_strip::tab_at(&rects, local)
                 .and_then(|index| members.get(index))

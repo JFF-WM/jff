@@ -8,7 +8,8 @@
 //! a container it goes there, at the edge of the monitor or off every container it leaves its
 //! container. Two ways to end it: letting go of the button that started the drag (a titlebar or
 //! `drag-modifier` drag), or, when a key binding picked the window up (`container-drag`), the
-//! next click: left puts it down, right cancels.
+//! next click: left puts it down, right cancels. A grab that carries a whole container
+//! (`container-grab`) or the whole group of a tab ends in `JffState::finish_whole_move`.
 
 use smithay::backend::input::ButtonState;
 use smithay::desktop::Window;
@@ -19,7 +20,7 @@ use smithay::input::pointer::{
     RelativeMotionEvent,
 };
 use smithay::input::SeatHandler;
-use smithay::utils::{Logical, Point};
+use smithay::utils::{IsAlive, Logical, Point};
 
 use crate::input::BTN_LEFT;
 use crate::state::JffState;
@@ -212,10 +213,20 @@ impl PointerGrab<JffState> for TileMoveGrab {
 
     fn unset(&mut self, data: &mut JffState) {
         // Whatever ends the grab, the picture goes with it.
+        let whole = data.tile_carry.as_ref().is_some_and(|carry| carry.whole);
         data.tile_carry = None;
         let carried = self.moved || self.end == TileMoveEnd::Click;
         if carried && !self.cancelled {
-            data.finish_tile_move(&self.window, self.last, self.tab);
+            if whole {
+                data.finish_whole_move(&self.window, self.last, self.tab);
+            } else {
+                data.finish_tile_move(&self.window, self.last, self.tab);
+            }
+        }
+        // The press of a tab did not show it (so the shown tab can take a tab dropped on it):
+        // a click shows it, and so does a drag that put it nowhere.
+        if self.tab && !self.cancelled && self.window.alive() {
+            data.focus_window(&self.window);
         }
     }
 }

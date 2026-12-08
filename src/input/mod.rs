@@ -1209,6 +1209,7 @@ impl JffState {
             Action::SpawnContainer(name) => self.spawn_container(&name),
             Action::ContainerStep { backwards } => self.focus_container_step(backwards),
             Action::ContainerDrag => self.start_focused_tile_move(),
+            Action::ContainerGrab => self.start_container_grab(),
             Action::ContainerEject => self.eject_focused(),
             Action::ContainerTabs => self.toggle_container_tabs(),
             Action::SaveContainerLayout(name) => self.container_layout_bind(&name, true),

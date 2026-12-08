@@ -1713,13 +1713,13 @@ impl JffState {
             (scale_factor, size)
         };
         let scale = Scale::from(scale_factor);
-        let zoomed = self.desk.container(id).and_then(|c| c.zoomed());
+        let shown = self.desk.container(id);
         // Members topmost first, with where each window's own origin goes in the picture.
         let members: Vec<(Window, Point<i32, Logical>)> = self
             .desk
             .all_top_down()
             .filter(|entry| entry.container == Some(id))
-            .filter(|entry| zoomed.map_or(true, |z| z == entry.id))
+            .filter(|entry| shown.map_or(true, |c| c.shows(entry.id)))
             .filter_map(|entry| {
                 let geo = entry.window.geometry();
                 if geo.size.w <= 0 || geo.size.h <= 0 {

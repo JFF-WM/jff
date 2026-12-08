@@ -110,15 +110,21 @@ impl TabStrips {
             if strip.2 <= 0 || strip.3 <= 0 {
                 continue;
             }
-            let members = desk.members(container.id());
+            let members = desk.tab_members(container.id());
             let labels: Vec<Label> = members
                 .iter()
-                .map(|entry| {
-                    let (app_id, title) = names_of(entry);
+                .zip(container.tab_views())
+                .map(|(entry, tab)| {
+                    let (app_id, mut title) = names_of(entry);
+                    // A group says how many windows it holds, after the title of the focused one.
+                    if tab.count > 1 {
+                        let name = if title.is_empty() { &app_id } else { &title };
+                        title = format!("{name} ({})", tab.count);
+                    }
                     Label {
                         app_id,
                         title,
-                        active: entry.id == container.focused(),
+                        active: tab.active,
                         hidden: carried == Some(&entry.window),
                     }
                 })
@@ -243,43 +249,96 @@ pub fn thumb_elements_of(
     if !tabs.position.vertical() {
         return;
     }
-    let members = desk.members(container);
-    let rects = tab_strip::tab_rects(tab_strip::strip_rect(area, tabs), tabs, members.len());
-    for (member, rect) in members.iter().zip(rects) {
-        if carried == Some(&member.window) {
-            continue;
-        }
+    let tab_windows = desk.tab_windows(container);
+    let rects = tab_strip::tab_rects(tab_strip::strip_rect(area, tabs), tabs, tab_windows.len());
+    // What the windows of a tab fill when it is shown: the picture is that, shrunk.
+    let content = tab_strip::content_rect(area, tabs);
+    if content.2 <= 0 || content.3 <= 0 {
+        return;
+    }
+    for (windows, rect) in tab_windows.iter().zip(rects) {
         let Some(room) = tab_strip::thumb_area(rect, tabs) else {
             continue;
         };
-        let size = member.window.geometry().size;
-        if size.w <= 0 || size.h <= 0 {
+        if windows.len() == 1 {
+            // A tab that is one window: the picture is the window itself.
+            let member = windows[0];
+            if carried == Some(&member.window) {
+                continue;
+            }
+            let size = member.window.geometry().size;
+            if size.w <= 0 || size.h <= 0 {
+                continue;
+            }
+            let scale =
+                (f64::from(room.2) / f64::from(size.w)).min(f64::from(room.3) / f64::from(size.h));
+            let shown = (
+                ((f64::from(size.w) * scale).round() as i32).max(1),
+                ((f64::from(size.h) * scale).round() as i32).max(1),
+            );
+            let thumb = Thumb {
+                pos: (
+                    room.0 + (room.2 - shown.0) / 2,
+                    room.1 + (room.3 - shown.1) / 2,
+                ),
+                size: shown,
+                scale,
+            };
+            thumb_elements(
+                renderer,
+                &member.window,
+                &thumb,
+                origin,
+                None,
+                radius,
+                out,
+                None,
+            );
             continue;
         }
-        let scale =
-            (f64::from(room.2) / f64::from(size.w)).min(f64::from(room.3) / f64::from(size.h));
-        let shown = (
-            ((f64::from(size.w) * scale).round() as i32).max(1),
-            ((f64::from(size.h) * scale).round() as i32).max(1),
+        // A group of tiled windows: the picture is the whole tab, every window where it sits in
+        // the content area, all shrunk by the same factor so the tiling keeps its shape.
+        let fit = (f64::from(room.2) / f64::from(content.2))
+            .min(f64::from(room.3) / f64::from(content.3));
+        let whole = (
+            (f64::from(content.2) * fit).round() as i32,
+            (f64::from(content.3) * fit).round() as i32,
         );
-        let thumb = Thumb {
-            pos: (
-                room.0 + (room.2 - shown.0) / 2,
-                room.1 + (room.3 - shown.1) / 2,
-            ),
-            size: shown,
-            scale,
-        };
-        thumb_elements(
-            renderer,
-            &member.window,
-            &thumb,
-            origin,
-            None,
-            radius,
-            out,
-            None,
+        let origin_of_whole = (
+            room.0 + (room.2 - whole.0) / 2,
+            room.1 + (room.3 - whole.1) / 2,
         );
+        for member in windows {
+            if carried == Some(&member.window) {
+                continue;
+            }
+            let size = member.window.geometry().size;
+            if size.w <= 0 || size.h <= 0 {
+                continue;
+            }
+            let shown = (
+                ((f64::from(size.w) * fit).round() as i32).max(1),
+                ((f64::from(size.h) * fit).round() as i32).max(1),
+            );
+            let thumb = Thumb {
+                pos: (
+                    origin_of_whole.0 + (f64::from(member.pos.0 - content.0) * fit).round() as i32,
+                    origin_of_whole.1 + (f64::from(member.pos.1 - content.1) * fit).round() as i32,
+                ),
+                size: shown,
+                scale: fit,
+            };
+            thumb_elements(
+                renderer,
+                &member.window,
+                &thumb,
+                origin,
+                None,
+                radius,
+                out,
+                None,
+            );
+        }
     }
 }
 
@@ -475,6 +534,9 @@ fn strip_container_at(desk: &Desk<Window>, at: (f64, f64)) -> Option<ContainerId
 /// What a pointer over a strip is on.
 pub enum StripHit {
     Tab(Window),
+    /// The tab of a group of tiled windows: the window is the one it has focused, and the tab
+    /// is carried as a whole.
+    Group(Window),
     /// The strip, but no tab: the click is still the strip's.
     Strip,
 }
@@ -491,10 +553,13 @@ pub fn strip_hit(desk: &Desk<Window>, at: (f64, f64), above: Option<&Window>) ->
                 if let (Some(tabs), Some(area)) = (container.tabs(), container.area()) {
                     let strip = tab_strip::strip_rect(area, tabs);
                     if tab_strip::contains(strip, at) {
-                        let members = desk.members(id);
+                        let members = desk.tab_members(id);
                         let rects = tab_strip::tab_rects(strip, tabs, members.len());
                         return Some(match tab_strip::tab_at(&rects, at) {
                             Some(index) => match members.get(index) {
+                                Some(member) if container.group_of(member.id).is_some() => {
+                                    StripHit::Group(member.window.clone())
+                                }
                                 Some(member) => StripHit::Tab(member.window.clone()),
                                 None => StripHit::Strip,
                             },
@@ -510,6 +575,68 @@ pub fn strip_hit(desk: &Desk<Window>, at: (f64, f64), above: Option<&Window>) ->
     }
     None
 }
+
+/// [`tab_slot`] for a point over the strip itself: the place a window let go there takes as a
+/// tab of its own, and the bar that marks it. `None` over the rest of the container.
+pub fn strip_slot(desk: &Desk<Window>, id: ContainerId, p: (f64, f64)) -> Option<(usize, Rect)> {
+    let container = desk.container(id)?;
+    let (tabs, area) = (container.tabs()?, container.area()?);
+    if !tab_strip::contains(tab_strip::strip_rect(area, tabs), p) {
+        return None;
+    }
+    tab_slot(desk, id, p)
+}
+
+/// Where a container carried to the point `p` of the tabbed container `id` would become a tab:
+/// the place in the strip (before the tab under the pointer for its first half, after it for
+/// its second, last past the tabs) and the bar that marks it. Over the rest of the container
+/// it is the place after the shown tab, and the mark is what the strip leaves of the area.
+/// `None` for a point outside the container, and for a container that is not tabbed or not
+/// laid out.
+pub fn tab_slot(desk: &Desk<Window>, id: ContainerId, p: (f64, f64)) -> Option<(usize, Rect)> {
+    let container = desk.container(id)?;
+    let (tabs, area) = (container.tabs()?, container.area()?);
+    if !tab_strip::contains(area, p) {
+        return None;
+    }
+    let views = container.tab_views();
+    let strip = tab_strip::strip_rect(area, tabs);
+    if !tab_strip::contains(strip, p) {
+        let shown = views
+            .iter()
+            .position(|tab| tab.active)
+            .map_or(views.len(), |i| i + 1);
+        return Some((shown, tab_strip::content_rect(area, tabs)));
+    }
+    let vertical = tabs.position.vertical();
+    // A bar across the strip, `MARK` thick, on the near or far edge of `tab`.
+    let mark = |tab: Rect, near: bool| -> Rect {
+        if vertical {
+            let y = if near { tab.1 } else { tab.1 + tab.3 };
+            (tab.0, y - MARK / 2, tab.2, MARK)
+        } else {
+            let x = if near { tab.0 } else { tab.0 + tab.2 };
+            (x - MARK / 2, tab.1, MARK, tab.3)
+        }
+    };
+    let rects = tab_strip::tab_rects(strip, tabs, views.len());
+    match tab_strip::tab_at(&rects, p) {
+        Some(i) => {
+            let tab = rects[i];
+            let (at, mid) = if vertical {
+                (p.1, f64::from(tab.1) + f64::from(tab.3) / 2.0)
+            } else {
+                (p.0, f64::from(tab.0) + f64::from(tab.2) / 2.0)
+            };
+            let before = at < mid;
+            Some((if before { i } else { i + 1 }, mark(tab, before)))
+        }
+        None => rects.last().map(|tab| (views.len(), mark(*tab, false))),
+    }
+}
+
+/// How thick the bar is that marks the place of a tab dropped on a strip.
+const MARK: i32 = 4;
 
 impl JffState {
     /// `container-tabs`: the focused window's container as tabs, or tiled by its tree again.
@@ -554,34 +681,58 @@ impl JffState {
         }
         match strip_hit(&self.desk, (at.x, at.y), above) {
             Some(StripHit::Tab(window)) => {
-                if button == BTN_MIDDLE {
-                    if let Some(toplevel) = window.toplevel().cloned() {
-                        self.request_close(&toplevel);
-                    }
-                } else {
-                    self.focus_window(&window);
-                    // Taken by the left button it goes with the pointer: the window is carried
-                    // like one dragged by its title bar, its tab hidden while it is, and a
-                    // click that does not move is only a click.
-                    if button == BTN_LEFT {
-                        let start_data = GrabStartData {
-                            focus: None,
-                            button,
-                            location: at,
-                        };
-                        self.start_tile_move(
-                            &window,
-                            start_data,
-                            serial,
-                            TileMoveEnd::Release,
-                            true,
-                        );
-                    }
-                }
+                self.tab_pressed(&window, false, at, button, serial);
+                true
+            }
+            Some(StripHit::Group(window)) => {
+                self.tab_pressed(&window, true, at, button, serial);
                 true
             }
             Some(StripHit::Strip) => true,
             None => false,
+        }
+    }
+
+    /// A button went down on the tab of `window`, which is the focused window of a group of
+    /// tiled windows with `group`.
+    fn tab_pressed(
+        &mut self,
+        window: &Window,
+        group: bool,
+        at: Point<f64, Logical>,
+        button: u32,
+        serial: Serial,
+    ) {
+        if button == BTN_MIDDLE {
+            if let Some(toplevel) = window.toplevel().cloned() {
+                self.request_close(&toplevel);
+            }
+            return;
+        }
+        // Taken by the left button it goes with the pointer: the window is carried like one
+        // dragged by its title bar, its tab hidden while it is, and a click that does not move
+        // is only a click. The tab of a group takes all of its windows with it. The shown tab
+        // stays where it is while the tab goes, so it can be let go on it and tiled with it:
+        // the grab gives the focus to the tab when it ends.
+        if button != BTN_LEFT {
+            self.focus_window(window);
+        }
+        if button == BTN_LEFT {
+            let start_data = GrabStartData {
+                focus: None,
+                button,
+                location: at,
+            };
+            let started =
+                self.start_tile_move(window, start_data, serial, TileMoveEnd::Release, true);
+            if !started {
+                self.focus_window(window);
+            }
+            if started && group {
+                if let Some(carry) = self.tile_carry.as_mut() {
+                    carry.whole = true;
+                }
+            }
         }
     }
 }
@@ -629,22 +780,31 @@ impl JffState {
         true
     }
 
-    /// Give the focus to the window after (`forward`) or before the shown one in container
-    /// `id`, in tree order, wrapping: the tab of that window is shown.
+    /// Give the focus to the window of the tab after (`forward`) or before the shown one in
+    /// container `id`, in the order of the strip, wrapping: that tab is shown, and a group
+    /// has the focus on the window it had.
     fn step_tab(&mut self, id: ContainerId, forward: bool) {
-        let Some(window) = self
+        let Some(tabs) = self
             .desk
             .container(id)
-            .and_then(|container| self.desk.find_by_id(container.focused()))
-            .map(|entry| entry.window.clone())
+            .map(|container| container.tab_views())
         else {
             return;
         };
+        let count = tabs.len();
+        let Some(shown) = tabs.iter().position(|tab| tab.active).filter(|_| count > 1) else {
+            return;
+        };
+        let to = if forward {
+            (shown + 1) % count
+        } else {
+            (shown + count - 1) % count
+        };
         let next = self
             .desk
-            .step_in_container(|w| *w == window, forward)
+            .find_by_id(tabs[to].window)
             .map(|entry| entry.window.clone());
-        if let Some(next) = next.filter(|next| *next != window) {
+        if let Some(next) = next {
             self.focus_window(&next);
         }
     }

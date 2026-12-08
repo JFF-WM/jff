@@ -15,7 +15,9 @@ pub mod session_store;
 
 use std::collections::HashMap;
 
-pub use container::{Container, ContainerError, ContainerId, LayoutApplied, WindowId};
+pub use container::{
+    Container, ContainerError, ContainerId, Group, LayoutApplied, TabView, WindowId,
+};
 
 use crate::primitives::container_drop::{
     axis_for, in_rect, snapped_is_first, split_axis, LeafDrop,
@@ -967,6 +969,42 @@ impl<W> Desk<W> {
             .collect()
     }
 
+    /// One member for every tab of a tabbed container, in the order of the strip: the window
+    /// itself, or the focused window of a group of tiled ones. Empty when there is no such
+    /// container or it is not tabbed.
+    pub fn tab_members(&self, id: ContainerId) -> Vec<&Entry<W>> {
+        let Some(container) = self.container(id) else {
+            return Vec::new();
+        };
+        container
+            .tab_views()
+            .into_iter()
+            .filter_map(|tab| self.find_by_id(tab.window))
+            .collect()
+    }
+
+    /// The windows of every tab of a tabbed container, in the order of the strip: one window for
+    /// a tab that is a window, all the tiled windows of a group (in tree order) for a group.
+    /// Empty when there is no such container or it is not tabbed.
+    pub fn tab_windows(&self, id: ContainerId) -> Vec<Vec<&Entry<W>>> {
+        let Some(container) = self.container(id) else {
+            return Vec::new();
+        };
+        container
+            .tab_views()
+            .into_iter()
+            .map(|tab| match container.group_of(tab.window) {
+                Some(group) => group
+                    .tree
+                    .leaves()
+                    .into_iter()
+                    .filter_map(|window| self.find_by_id(window))
+                    .collect(),
+                None => self.find_by_id(tab.window).into_iter().collect(),
+            })
+            .collect()
+    }
+
     /// Start a container with the first window matching `pred` as its only member. It sits
     /// where the window is: its workspace and its monitor. The window keeps its mode, what a
     /// member may be is for the caller to decide.
@@ -995,6 +1033,7 @@ impl<W> Desk<W> {
             area: None,
             zoomed: None,
             tabs: None,
+            groups: Vec::new(),
         });
         Ok(id)
     }
@@ -1057,6 +1096,7 @@ impl<W> Desk<W> {
             area: None,
             zoomed: None,
             tabs: None,
+            groups: Vec::new(),
         });
         let ci = self.containers.len() - 1;
         self.sync_members(ci);
@@ -1123,6 +1163,14 @@ impl<W> Desk<W> {
             SplitError::NoSuchLeaf => ContainerError::NotInContainer,
             SplitError::Duplicate => ContainerError::AlreadyInContainer,
         })?;
+        // A window split off one of a group is tiled in the group, not a tab of its own.
+        if let Some(group) = self
+            .containers
+            .get_mut(ci)
+            .and_then(|c| c.groups.iter_mut().find(|g| g.tree.contains(at)))
+        {
+            let _ = group.tree.split(at, axis, new);
+        }
         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == new) {
             entry.container = Some(container);
         }
@@ -1180,6 +1228,10 @@ impl<W> Desk<W> {
     /// container.
     pub fn leaf_at(&self, container: ContainerId, p: (f64, f64), gap: i32) -> Option<WindowId> {
         let c = self.container(container)?;
+        if let Some(layout) = c.group_layout(gap) {
+            let under = layout.into_iter().find(|(_, rect)| in_rect(*rect, p));
+            return Some(under.map_or(c.focused, |(window, _)| window));
+        }
         if let Some(zoomed) = c.zoomed() {
             return Some(zoomed);
         }
@@ -1241,8 +1293,13 @@ impl<W> Desk<W> {
             None => self.splits.get(&c.output).copied().unwrap_or_else(|| {
                 c.area
                     .and_then(|area| {
-                        c.tree
-                            .layout(area, gap)
+                        let tiles = match (c.tabs, c.group_of(at)) {
+                            (Some(tabs), Some(group)) => {
+                                group.tree.layout(tab_strip::content_rect(area, tabs), gap)
+                            }
+                            _ => c.tree.layout(area, gap),
+                        };
+                        tiles
                             .into_iter()
                             .find(|(window, _)| *window == at)
                             .map(|(_, rect)| split_axis(rect))
@@ -1255,8 +1312,11 @@ impl<W> Desk<W> {
             // The new window is the second half, a drop on the left or top edge wants it first.
             if beside.is_some_and(snapped_is_first) {
                 c.tree.swap_leaves(at, new);
+                if let Some(group) = c.groups.iter_mut().find(|g| g.tree.contains(at)) {
+                    group.tree.swap_leaves(at, new);
+                }
             }
-            c.focused = new;
+            c.note_focus(new);
             if c.zoomed.is_some() {
                 c.zoomed = Some(new);
             }
@@ -1344,6 +1404,8 @@ impl<W> Desk<W> {
         }
         if let Some(c) = self.containers.get_mut(ci) {
             c.tree = tree;
+            // The new tree has the windows in the order of the template: the groups are undone.
+            c.groups.clear();
         }
         self.gather_members(container, false);
         Ok(LayoutApplied {
@@ -1366,6 +1428,14 @@ impl<W> Desk<W> {
     ) -> Option<(WindowId, Rect)> {
         let c = self.container(container)?;
         let area = c.area?;
+        if let Some(layout) = c.group_layout(gap) {
+            return layout.into_iter().find(|(_, rect)| in_rect(*rect, p));
+        }
+        // A tabbed container shows one window, in what the strip leaves of its area.
+        if let Some(tabs) = c.tabs {
+            let content = tab_strip::content_rect(area, tabs);
+            return in_rect(content, p).then_some((c.focused, content));
+        }
         if let Some(zoomed) = c.zoomed() {
             return in_rect(area, p).then_some((zoomed, area));
         }
@@ -1373,6 +1443,138 @@ impl<W> Desk<W> {
             .layout(area, gap)
             .into_iter()
             .find(|(_, rect)| in_rect(*rect, p))
+    }
+
+    /// Where the tab of the window matching `pred` would be tiled if it were let go at `p` over
+    /// the tabbed container `container` it is in: the window of the shown tab under `p` and its
+    /// rectangle (see [`Desk::drop_target`]). `None` over the strip, in a gap, outside the
+    /// container, for a container that is not tabbed, and when the shown tab is the tab of the
+    /// window itself: it has nothing to be tiled with.
+    pub fn tile_target(
+        &self,
+        pred: impl Fn(&W) -> bool,
+        container: ContainerId,
+        p: (f64, f64),
+        gap: i32,
+    ) -> Option<(WindowId, Rect)> {
+        let moved = self.entries.iter().find(|e| pred(&e.window))?;
+        if moved.container != Some(container) {
+            return None;
+        }
+        let c = self.container(container)?;
+        let (tabs, area) = (c.tabs?, c.area?);
+        if tab_strip::contains(tab_strip::strip_rect(area, tabs), p) {
+            return None;
+        }
+        let (target, rect) = self.drop_target(container, p, gap)?;
+        (!c.same_tab(moved.id, target)).then_some((target, rect))
+    }
+
+    /// Tile the tab of the window matching `pred` with the tab of `target`, in the tabbed
+    /// container they are both in: the window (or all the windows of its group) goes beside
+    /// `target` the way `drop` says (see [`leaf_drop`](crate::primitives::container_drop::leaf_drop):
+    /// an edge puts it on that side, the middle along the longer side of the room of
+    /// `target`, in the second half), and the two tabs become one, a group tiled in the room of
+    /// the tab, the focus on the window that was carried. A tab that is a group of its own
+    /// brings its tree along, and one that is a group already takes the new windows in.
+    /// The caller lays the container out again ([`Desk::tile_container`]).
+    ///
+    /// Fails, and changes nothing, when there is no such window or it is in no container, it
+    /// and `target` are not in the same tabbed container (`NotTabbed` for one that is not tabbed,
+    /// `NotInContainer` for another one), or they are in the same tab (`SameWindow`).
+    pub fn tile_tab_into(
+        &mut self,
+        pred: impl Fn(&W) -> bool,
+        target: WindowId,
+        drop: LeafDrop,
+    ) -> Result<(), ContainerError> {
+        let Some(entry) = self.entries.iter().find(|e| pred(&e.window)) else {
+            return Err(ContainerError::NoSuchWindow);
+        };
+        let Some(container) = entry.container else {
+            return Err(ContainerError::NotInContainer);
+        };
+        let moved = entry.id;
+        match self.find_by_id(target) {
+            None => return Err(ContainerError::NoSuchWindow),
+            Some(e) if e.container != Some(container) => {
+                return Err(ContainerError::NotInContainer)
+            }
+            Some(_) => {}
+        }
+        let Some(ci) = self.container_index(container) else {
+            return Err(ContainerError::NoSuchContainer);
+        };
+        let splits = self.splits.get(&self.containers[ci].output).copied();
+        let Some(c) = self.containers.get_mut(ci) else {
+            return Err(ContainerError::NoSuchContainer);
+        };
+        let (Some(tabs), Some(area)) = (c.tabs, c.area) else {
+            return Err(ContainerError::NotTabbed);
+        };
+        if c.same_tab(moved, target) {
+            return Err(ContainerError::SameWindow);
+        }
+        let (axis, before) = match drop {
+            LeafDrop::Beside(side) => (axis_for(side), snapped_is_first(side)),
+            LeafDrop::Swap => {
+                let room = c.group_of(target).map_or_else(
+                    || tab_strip::content_rect(area, tabs),
+                    |g| {
+                        g.tree
+                            .layout(tab_strip::content_rect(area, tabs), 0)
+                            .into_iter()
+                            .find(|(w, _)| *w == target)
+                            .map_or_else(|| tab_strip::content_rect(area, tabs), |(_, r)| r)
+                    },
+                );
+                (splits.unwrap_or_else(|| split_axis(room)), false)
+            }
+        };
+        // What goes: the group of the carried tab, or the window alone.
+        let (carried, focus) = match c.group_of(moved).cloned() {
+            Some(group) => {
+                c.groups.retain(|g| !g.tree.contains(moved));
+                (group.tree, group.focused)
+            }
+            None => (TileTree::new(moved), moved),
+        };
+        // In the tree of the container its windows leave the place they had and come back
+        // beside `target`, so every group stays together in it.
+        for leaf in carried.leaves() {
+            c.tree.remove(leaf);
+        }
+        if !c.tree.insert_beside(target, axis, carried.clone(), before) {
+            // Not reachable, `target` is in the tree. Put the windows back rather than lose them.
+            let anchor = c.tree.leaves().first().copied();
+            if let Some(anchor) = anchor {
+                c.tree
+                    .insert_beside(anchor, Axis::Horizontal, carried.clone(), false);
+            }
+            if carried.len() > 1 {
+                c.groups.push(Group {
+                    tree: carried,
+                    focused: focus,
+                });
+            }
+            return Err(ContainerError::AlreadyInContainer);
+        }
+        match c.groups.iter_mut().find(|g| g.tree.contains(target)) {
+            Some(group) => {
+                group.tree.insert_beside(target, axis, carried, before);
+            }
+            None => {
+                let mut tree = TileTree::new(target);
+                tree.insert_beside(target, axis, carried, before);
+                c.groups.push(Group {
+                    tree,
+                    focused: focus,
+                });
+            }
+        }
+        c.note_focus(focus);
+        self.gather_members(container, false);
+        Ok(())
     }
 
     /// Move the member matching `window` onto the member `target` of `container`, the way `drop`
@@ -1425,9 +1627,26 @@ impl<W> Desk<W> {
             self.leave_container(|w| window(w));
             return self.join_ids(container, target, moved, beside, gap);
         }
+        // Between a group and another tab, or another group, the window leaves its tab and
+        // joins the other one, tiled in it when that is a group.
+        let across = self
+            .container(container)
+            .is_some_and(|c| !c.same_kind_of_tab(moved, target));
+        if across {
+            self.detach_member(container, moved);
+            return self.join_ids(container, target, moved, beside, gap);
+        }
         let Some(c) = self.containers.iter_mut().find(|c| c.id == container) else {
             return Err(ContainerError::NoSuchContainer);
         };
+        // Inside a group the window changes places in the tree of the group as well.
+        if let Some(group) = c
+            .groups
+            .iter_mut()
+            .find(|g| g.tree.contains(moved) && g.tree.contains(target))
+        {
+            place_in_tree(&mut group.tree, moved, target, beside);
+        }
         match beside {
             None => {
                 c.tree.swap_leaves(moved, target);
@@ -1446,9 +1665,19 @@ impl<W> Desk<W> {
                 }
             }
         }
-        c.focused = moved;
+        c.note_focus(moved);
         self.gather_members(container, false);
         Ok(())
+    }
+
+    /// Take the window `window` out of the tree and the groups of `container` and make it a
+    /// member of no container, so that it can join one again. The container stays: the caller
+    /// has another member in it.
+    fn detach_member(&mut self, container: ContainerId, window: WindowId) {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == window) {
+            entry.container = None;
+        }
+        self.drop_leaf(container, window);
     }
 
     /// Take the first window matching `pred` out of its container: the tree closes up around
@@ -1486,7 +1715,7 @@ impl<W> Desk<W> {
             return false;
         };
         let moved = c.focused != window && c.tabs.is_some();
-        c.focused = window;
+        c.note_focus(window);
         // The shown tab is the topmost member.
         if moved {
             self.gather_members(container, false);
@@ -1504,6 +1733,10 @@ impl<W> Desk<W> {
         };
         let toggled = c.tabs.is_some() != tabs.is_some();
         c.tabs = tabs;
+        // Tiled again, every group is part of the tree again, as a subtree.
+        if tabs.is_none() {
+            c.graft_groups();
+        }
         if toggled {
             self.gather_members(id, false);
         }
@@ -1515,7 +1748,7 @@ impl<W> Desk<W> {
         entry
             .container
             .and_then(|id| self.container(id))
-            .is_some_and(|c| c.tabs.is_some() && c.focused != entry.id)
+            .is_some_and(|c| c.tabs.is_some() && !c.same_tab(c.focused, entry.id))
     }
 
     /// Name a container, or take its name away. Returns false when there is no such container.
@@ -1609,6 +1842,17 @@ impl<W> Desk<W> {
                 .find(|e| e.id == id)
                 .map_or((0, 0), |e| mins(&e.window))
         };
+        // In a tabbed container the windows of a group tab are tiled by the tree of the group,
+        // in what the strip leaves of the area, so that is the tree whose divider moves. The
+        // tree of the container only orders the tabs.
+        if let Some(tabs) = c.tabs {
+            if let Some(group) = c.groups.iter_mut().find(|g| g.tree.contains(window)) {
+                let content = tab_strip::content_rect(area, tabs);
+                return Ok(group
+                    .tree
+                    .resize_with_mins(window, edge, to, content, gap, min, &of));
+            }
+        }
         Ok(c.tree
             .resize_with_mins(window, edge, to, area, gap, min, &of))
     }
@@ -1710,6 +1954,14 @@ impl<W> Desk<W> {
             for tile in &mut rects {
                 tile.1 = content;
             }
+            // The windows of a group share the room of their tab.
+            for group in &container.groups {
+                for (window, rect) in group.tree.layout(content, gap) {
+                    if let Some(tile) = rects.iter_mut().find(|(w, _)| *w == window) {
+                        tile.1 = rect;
+                    }
+                }
+            }
         } else if let Some(zoomed) = container.zoomed {
             // The maximized member fills the area and covers the rest, which stay where the
             // tree put them.
@@ -1777,9 +2029,19 @@ impl<W> Desk<W> {
         }
         // A maximized or fullscreen member is the topmost of them, it covers the others.
         let zoomed = self.containers.get(ci).and_then(Container::zoomed);
+        // So is every window of the shown tab, when that is a group.
+        let shown: Vec<WindowId> = self
+            .containers
+            .get(ci)
+            .filter(|c| c.tabs.is_some())
+            .map(|c| match c.group_of(c.focused) {
+                Some(group) => group.tree.leaves(),
+                None => vec![c.focused],
+            })
+            .unwrap_or_default();
         members.sort_by_key(|e| {
             (
-                zoomed == Some(e.id) || e.mode == WindowMode::Fullscreen,
+                zoomed == Some(e.id) || shown.contains(&e.id) || e.mode == WindowMode::Fullscreen,
                 order.iter().position(|w| *w == e.id).unwrap_or(usize::MAX),
             )
         });
@@ -1804,16 +2066,292 @@ impl<W> Desk<W> {
         if c.zoomed == Some(window) {
             c.zoomed = None;
         }
+        // The focus stays in the group of the window that goes, when it has other windows.
+        let group_focus = c.leave_group(window);
         match c.tree.remove(window) {
             Removal::Emptied => {
                 self.containers.remove(ci);
             }
             Removal::Removed { focus } => {
                 if c.focused == window {
-                    c.focused = focus;
+                    c.note_focus(group_focus.unwrap_or(focus));
                 }
             }
             Removal::NotFound => {}
+        }
+    }
+
+    /// Make the tiling container `source` a tab of the tabbed container `target`, at place
+    /// `index` of its strip (`0` first, the number of tabs or more last). The tree of `source`
+    /// becomes a group: its windows stay tiled among themselves in the room of the tab, and
+    /// become members of `target`, on its workspace and monitor. `source` is gone, and the
+    /// new tab is the shown one, with the focus on the window `source` had focused. The caller
+    /// lays `target` out again ([`Desk::tile_container`]).
+    ///
+    /// Fails, and changes nothing, when either container is missing, they are the same one,
+    /// `source` is tabbed (only tiling goes into tabs) or `target` is not.
+    pub fn absorb_container_as_tab(
+        &mut self,
+        source: ContainerId,
+        target: ContainerId,
+        index: usize,
+    ) -> Result<(), ContainerError> {
+        if source == target {
+            return Err(ContainerError::SameContainer);
+        }
+        let Some(si) = self.container_index(source) else {
+            return Err(ContainerError::NoSuchContainer);
+        };
+        match self.container(target) {
+            None => return Err(ContainerError::NoSuchContainer),
+            Some(c) if c.tabs.is_none() => return Err(ContainerError::NotTabbed),
+            Some(_) => {}
+        }
+        if self.containers[si].tabs.is_some() {
+            return Err(ContainerError::TabbedSource);
+        }
+        let source = self.containers.remove(si);
+        self.adopt_tab(target, source.tree, source.focused, index)
+    }
+
+    /// Move the group tab of the window matching `pred` to the tabbed container `target`, at
+    /// place `index` of its strip, the way [`Desk::absorb_container_as_tab`] does with a
+    /// container. The container it leaves goes with its last window, and the caller lays both
+    /// out again.
+    ///
+    /// Fails, and changes nothing, when there is no such window, it is in no container, its tab
+    /// is one window (`NotAGroup`), `target` is missing, not tabbed or its own container.
+    pub fn move_group_as_tab(
+        &mut self,
+        pred: impl Fn(&W) -> bool,
+        target: ContainerId,
+        index: usize,
+    ) -> Result<(), ContainerError> {
+        let Some(entry) = self.entries.iter().find(|e| pred(&e.window)) else {
+            return Err(ContainerError::NoSuchWindow);
+        };
+        let Some(from) = entry.container else {
+            return Err(ContainerError::NotInContainer);
+        };
+        let window = entry.id;
+        if from == target {
+            return Err(ContainerError::SameContainer);
+        }
+        match self.container(target) {
+            None => return Err(ContainerError::NoSuchContainer),
+            Some(c) if c.tabs.is_none() => return Err(ContainerError::NotTabbed),
+            Some(_) => {}
+        }
+        let Some(group) = self
+            .container(from)
+            .and_then(|c| c.group_of(window))
+            .cloned()
+        else {
+            return Err(ContainerError::NotAGroup);
+        };
+        for leaf in group.tree.leaves() {
+            self.detach_member(from, leaf);
+        }
+        self.adopt_tab(target, group.tree, group.focused, index)
+    }
+
+    /// Make the window matching `pred` a tab of its own in the tabbed container `target`, at
+    /// place `index` of its strip (`0` first, the number of tabs or more last). The window can
+    /// come out of a group of the same container (it leaves the group, which stays a tab if it
+    /// has windows left), be a tab of it already (it moves in the strip), or come from another
+    /// container, which closes up around it and goes with its last window. It becomes the
+    /// focused window of `target`, so its tab is the shown one. The caller lays `target` out
+    /// again ([`Desk::tile_container`]), and the container it left too when that is another one.
+    ///
+    /// Fails, and changes nothing, when there is no such window, it is in no container, or
+    /// `target` is missing or not tabbed.
+    pub fn move_member_as_tab(
+        &mut self,
+        pred: impl Fn(&W) -> bool,
+        target: ContainerId,
+        index: usize,
+    ) -> Result<(), ContainerError> {
+        let Some(entry) = self.entries.iter().find(|e| pred(&e.window)) else {
+            return Err(ContainerError::NoSuchWindow);
+        };
+        let Some(from) = entry.container else {
+            return Err(ContainerError::NotInContainer);
+        };
+        let window = entry.id;
+        let Some(c) = self.container(target) else {
+            return Err(ContainerError::NoSuchContainer);
+        };
+        if c.tabs.is_none() {
+            return Err(ContainerError::NotTabbed);
+        }
+        let mut index = index;
+        if from == target {
+            // Alone in its container, there is nowhere to move to.
+            if c.tree.len() == 1 {
+                return Ok(());
+            }
+            // A tab of its own goes from its place in the strip, the places behind it close up.
+            if c.group_of(window).is_none() {
+                if let Some(own) = c.tab_views().iter().position(|tab| tab.window == window) {
+                    if own < index {
+                        index -= 1;
+                    }
+                }
+            }
+        }
+        self.detach_member(from, window);
+        let Some(ti) = self.container_index(target) else {
+            return Err(ContainerError::NoSuchContainer);
+        };
+        let Some(c) = self.containers.get_mut(ti) else {
+            return Err(ContainerError::NoSuchContainer);
+        };
+        // A group left with one window is a tab of one window.
+        c.groups.retain(|group| group.tree.len() > 1);
+        let Some((anchor, before)) = c.tab_anchor(index) else {
+            return Err(ContainerError::NoSuchContainer);
+        };
+        if !c
+            .tree
+            .insert_beside(anchor, Axis::Horizontal, TileTree::new(window), before)
+        {
+            return Err(ContainerError::AlreadyInContainer);
+        }
+        c.note_focus(window);
+        for entry in &mut self.entries {
+            if entry.id == window {
+                entry.container = Some(target);
+                if from != target {
+                    entry.mode = WindowMode::Floating;
+                    entry.before_fullscreen = WindowMode::Floating;
+                    entry.restore = None;
+                }
+            }
+        }
+        self.sync_members(ti);
+        self.gather_members(target, false);
+        Ok(())
+    }
+
+    /// Take the group tab of the window matching `pred` out of its tabbed container and make it
+    /// a tiling container of its own: the tree of the group is the tree of the new container,
+    /// the focused window of the group is its focused one. It starts on the workspace and the
+    /// monitor of the container it left, on top of the stack, and is not laid out yet: the
+    /// caller puts it where it belongs ([`Desk::set_output_where`]) and lays it out
+    /// ([`Desk::tile_container`]), and lays the container it left out again, which goes with
+    /// its last window.
+    ///
+    /// Fails, and changes nothing, when there is no such window, it is in no container, or its
+    /// tab is one window (`NotAGroup`).
+    pub fn detach_group_as_container(
+        &mut self,
+        pred: impl Fn(&W) -> bool,
+    ) -> Result<ContainerId, ContainerError> {
+        let Some(entry) = self.entries.iter().find(|e| pred(&e.window)) else {
+            return Err(ContainerError::NoSuchWindow);
+        };
+        let Some(from) = entry.container else {
+            return Err(ContainerError::NotInContainer);
+        };
+        let window = entry.id;
+        let Some(source) = self.container(from) else {
+            return Err(ContainerError::NoSuchContainer);
+        };
+        let Some(group) = source.group_of(window).cloned() else {
+            return Err(ContainerError::NotAGroup);
+        };
+        let (workspace, output) = (source.workspace, source.output.clone());
+        let leaves = group.tree.leaves();
+        for leaf in &leaves {
+            self.detach_member(from, *leaf);
+        }
+        let id = ContainerId(self.next_container);
+        self.next_container += 1;
+        for entry in &mut self.entries {
+            if leaves.contains(&entry.id) {
+                entry.container = Some(id);
+            }
+        }
+        self.containers.push(Container {
+            id,
+            name: None,
+            tree: group.tree,
+            focused: group.focused,
+            workspace,
+            output,
+            background: None,
+            area: None,
+            zoomed: None,
+            tabs: None,
+            groups: Vec::new(),
+        });
+        let ci = self.containers.len() - 1;
+        self.sync_members(ci);
+        self.gather_members(id, true);
+        Ok(id)
+    }
+
+    /// Put `tree` in the tabbed container `target` as a group at place `index` of its strip,
+    /// its windows (members of no container, or of one that is already without them) become
+    /// members of `target`, and `focused` is the focused window of the container.
+    fn adopt_tab(
+        &mut self,
+        target: ContainerId,
+        tree: TileTree<WindowId>,
+        focused: WindowId,
+        index: usize,
+    ) -> Result<(), ContainerError> {
+        let Some(ti) = self.container_index(target) else {
+            return Err(ContainerError::NoSuchContainer);
+        };
+        let Some(c) = self.containers.get_mut(ti) else {
+            return Err(ContainerError::NoSuchContainer);
+        };
+        let Some((anchor, before)) = c.tab_anchor(index) else {
+            return Err(ContainerError::NoSuchContainer);
+        };
+        let leaves = tree.leaves();
+        if !c
+            .tree
+            .insert_beside(anchor, Axis::Horizontal, tree.clone(), before)
+        {
+            return Err(ContainerError::AlreadyInContainer);
+        }
+        c.groups.push(Group { tree, focused });
+        c.note_focus(focused);
+        for entry in &mut self.entries {
+            if leaves.contains(&entry.id) {
+                entry.container = Some(target);
+            }
+        }
+        self.sync_members(ti);
+        self.gather_members(target, false);
+        Ok(())
+    }
+}
+
+/// Move `moved` to the place of `target` in `tree`, or beside it with `beside`, the way
+/// [`Desk::move_member`] does in the tree of a container.
+fn place_in_tree(
+    tree: &mut TileTree<WindowId>,
+    moved: WindowId,
+    target: WindowId,
+    beside: Option<Side>,
+) {
+    match beside {
+        None => {
+            tree.swap_leaves(moved, target);
+        }
+        Some(side) => {
+            let before = tree.clone();
+            tree.remove(moved);
+            if tree.split(target, axis_for(side), moved).is_err() {
+                *tree = before;
+                return;
+            }
+            if snapped_is_first(side) {
+                tree.swap_leaves(target, moved);
+            }
         }
     }
 }

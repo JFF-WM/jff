@@ -2,6 +2,7 @@
 
 use jff_wm::desk::{ContainerError, ContainerId, Desk, Side, WindowId, WindowMode};
 use jff_wm::primitives::container_drop::LeafDrop;
+use jff_wm::primitives::tab_strip::Tabs;
 use jff_wm::primitives::tile_tree::{Axis, Edge};
 use std::collections::HashMap;
 
@@ -2121,4 +2122,170 @@ fn a_monitor_without_a_split_keeps_cutting_along_the_longer_side() {
     d.set_output_splits(HashMap::new());
     d.join_container(c, None, |w| *w == "n", 0).expect("joins");
     assert_eq!(rect_of(&mut d, c, wide, "n"), (500, 0, 500, 400));
+}
+
+/// `a | b` tiled in one container and `c`, `d` as the tabs of another, which is tabbed.
+fn tiled_and_tabbed() -> (TestDesk, ContainerId, ContainerId) {
+    let (mut d, tiled) = container_of(&["a", "b", "c", "d"], &["a", "b"], Axis::Horizontal);
+    let tabbed = d.create_container(|w| *w == "c", None).expect("starts");
+    d.split_container(tabbed, |w| *w == "c", Axis::Horizontal, |w| *w == "d")
+        .expect("the window joins");
+    assert!(d.set_container_tabs(tabbed, Some(Tabs::default())));
+    (d, tiled, tabbed)
+}
+
+#[test]
+fn a_tiling_container_becomes_a_group_tab_of_a_tabbed_one() {
+    let (mut d, tiled, tabbed) = tiled_and_tabbed();
+    assert_eq!(d.absorb_container_as_tab(tiled, tabbed, 0), Ok(()));
+    assert!(d.container(tiled).is_none());
+    assert_eq!(d.container_of(|w| *w == "a"), Some(tabbed));
+    assert_eq!(d.container_of(|w| *w == "b"), Some(tabbed));
+
+    let container = d.container(tabbed).expect("the container exists");
+    let tabs = container.tab_views();
+    assert_eq!(tabs.len(), 3);
+    assert_eq!((tabs[0].count, tabs[0].active), (2, true));
+    assert_eq!((tabs[1].count, tabs[1].active), (1, false));
+    assert_eq!(container.focused(), id_of(&d, "a"));
+
+    let hidden = |d: &TestDesk, w: &'static str| d.inactive_tab(d.find_by(|x| *x == w).unwrap());
+    assert!(!hidden(&d, "a"));
+    assert!(!hidden(&d, "b"));
+    assert!(hidden(&d, "c"));
+    assert!(hidden(&d, "d"));
+}
+
+#[test]
+fn a_group_tab_goes_where_the_index_says() {
+    let (mut d, tiled, tabbed) = tiled_and_tabbed();
+    assert_eq!(d.absorb_container_as_tab(tiled, tabbed, 1), Ok(()));
+    let order: Vec<_> = d
+        .container(tabbed)
+        .expect("the container exists")
+        .tab_views()
+        .iter()
+        .map(|tab| tab.count)
+        .collect();
+    assert_eq!(order, [1, 2, 1]);
+}
+
+#[test]
+fn only_tiling_goes_into_tabs() {
+    let (mut d, tiled, tabbed) = tiled_and_tabbed();
+    d.add("e");
+    d.add("f");
+    let other = d.create_container(|w| *w == "e", None).expect("starts");
+    d.split_container(other, |w| *w == "e", Axis::Horizontal, |w| *w == "f")
+        .expect("the window joins");
+    assert_eq!(
+        d.absorb_container_as_tab(other, tiled, 0),
+        Err(ContainerError::NotTabbed)
+    );
+    assert!(d.set_container_tabs(other, Some(Tabs::default())));
+    assert_eq!(
+        d.absorb_container_as_tab(tabbed, other, 0),
+        Err(ContainerError::TabbedSource)
+    );
+    assert_eq!(
+        d.absorb_container_as_tab(tabbed, tabbed, 0),
+        Err(ContainerError::SameContainer)
+    );
+    assert!(d.container(tabbed).is_some() && d.container(other).is_some());
+}
+
+#[test]
+fn a_window_opened_while_a_group_is_shown_is_tiled_in_it() {
+    let (mut d, tiled, tabbed) = tiled_and_tabbed();
+    d.absorb_container_as_tab(tiled, tabbed, 0)
+        .expect("absorbed");
+    d.add("e");
+    d.join_container(tabbed, None, |w| *w == "e", 0)
+        .expect("the window joins");
+    let container = d.container(tabbed).expect("the container exists");
+    assert_eq!(container.tab_views().len(), 3);
+    let group = container
+        .group_of(id_of(&d, "e"))
+        .expect("e is in the group");
+    assert_eq!(group.tree().len(), 3);
+    assert_eq!(container.focused(), id_of(&d, "e"));
+}
+
+#[test]
+fn a_window_opened_while_a_plain_tab_is_shown_is_a_new_tab() {
+    let (mut d, tiled, tabbed) = tiled_and_tabbed();
+    d.absorb_container_as_tab(tiled, tabbed, 0)
+        .expect("absorbed");
+    assert!(d.set_container_focus(|w| *w == "c"));
+    d.add("e");
+    d.join_container(tabbed, None, |w| *w == "e", 0)
+        .expect("the window joins");
+    let container = d.container(tabbed).expect("the container exists");
+    assert_eq!(container.tab_views().len(), 4);
+    assert!(container.group_of(id_of(&d, "e")).is_none());
+}
+
+#[test]
+fn the_tiles_of_a_group_share_the_room_of_its_tab() {
+    let (mut d, tiled, tabbed) = tiled_and_tabbed();
+    d.absorb_container_as_tab(tiled, tabbed, 0)
+        .expect("absorbed");
+    let tiles = d.tile_container(tabbed, (0, 0, 1000, 600), 0);
+    let rect = |d: &TestDesk, w: &'static str| {
+        tiles
+            .iter()
+            .find(|(id, _)| *id == id_of(d, w))
+            .map(|(_, r)| *r)
+            .expect("the window has a tile")
+    };
+    let (a, b, c) = (rect(&d, "a"), rect(&d, "b"), rect(&d, "c"));
+    assert_eq!(a.3, b.3);
+    assert_eq!(a.2 + b.2, c.2);
+    assert_eq!(b.0, a.0 + a.2);
+}
+
+#[test]
+fn tiling_again_puts_every_group_back_in_the_tree() {
+    let (mut d, tiled, tabbed) = tiled_and_tabbed();
+    d.absorb_container_as_tab(tiled, tabbed, 0)
+        .expect("absorbed");
+    assert!(d.set_container_tabs(tabbed, None));
+    let container = d.container(tabbed).expect("the container exists");
+    assert!(container.groups().is_empty());
+    assert_eq!(container.tree().len(), 4);
+    assert!(container.tab_views().is_empty());
+}
+
+#[test]
+fn a_group_loses_windows_and_goes_with_the_last() {
+    let (mut d, tiled, tabbed) = tiled_and_tabbed();
+    d.absorb_container_as_tab(tiled, tabbed, 0)
+        .expect("absorbed");
+    d.remove_where(|w| *w == "a");
+    let container = d.container(tabbed).expect("the container exists");
+    assert_eq!(container.tab_views().len(), 3);
+    assert_eq!(container.tab_views()[0].count, 1);
+    assert_eq!(container.focused(), id_of(&d, "b"));
+    d.remove_where(|w| *w == "b");
+    let container = d.container(tabbed).expect("the container exists");
+    assert!(container.groups().is_empty());
+    assert_eq!(container.tab_views().len(), 2);
+}
+
+#[test]
+fn a_group_tab_moves_to_another_tabbed_container() {
+    let (mut d, tiled, tabbed) = tiled_and_tabbed();
+    d.absorb_container_as_tab(tiled, tabbed, 0)
+        .expect("absorbed");
+    d.add("e");
+    let other = d.create_container(|w| *w == "e", None).expect("starts");
+    assert!(d.set_container_tabs(other, Some(Tabs::default())));
+    assert_eq!(d.move_group_as_tab(|w| *w == "a", other, 1), Ok(()));
+    assert_eq!(d.container_of(|w| *w == "b"), Some(other));
+    assert_eq!(d.container(tabbed).expect("exists").tab_views().len(), 2);
+    assert_eq!(d.container(other).expect("exists").tab_views().len(), 2);
+    assert_eq!(
+        d.move_group_as_tab(|w| *w == "c", other, 0),
+        Err(ContainerError::NotAGroup)
+    );
 }

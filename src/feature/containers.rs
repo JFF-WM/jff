@@ -27,6 +27,7 @@ use crate::desk::{ContainerId, Desk, Entry, Pos, Side, WindowMode};
 use crate::feature::osd::toplevel_names;
 use crate::feature::outputs::output_rect;
 use crate::feature::overview_mode::thumb_elements;
+use crate::feature::tabs::{strip_slot, tab_slot};
 use crate::input::grabs::r#move::shrunk_geometry;
 use crate::input::grabs::tile_move::{TileMoveEnd, TileMoveGrab};
 use crate::input::grabs::tile_resize::TileResizeGrab;
@@ -133,6 +134,10 @@ pub struct TileCarry {
     pub drop: Option<TileDrop>,
     /// Taken by its tab in a tabbed container's strip.
     pub tab: bool,
+    /// Carried with everything that is tiled with it: its whole container (`container-grab`),
+    /// or its whole group when `tab` is set too (the tab of a group). The window is the one
+    /// that has the focus in it, and its picture is what is drawn.
+    pub whole: bool,
     /// Id of the highlight's fill, kept so the damage tracking sees one element move.
     pub fill: Id,
     /// When the carry began: the animation of the borders is measured from it.
@@ -829,6 +834,32 @@ impl JffState {
         let Some(target) = self.desk.container_at(point).filter(|target| *target != id) else {
             return false;
         };
+        // A tiling container dropped on a tabbed one becomes a tab of it, its windows staying
+        // tiled among themselves.
+        if self.container_is_tabbed(target) && !self.container_is_tabbed(id) {
+            let Some((index, _)) = tab_slot(&self.desk, target, point) else {
+                return false;
+            };
+            if let Err(err) = self.desk.absorb_container_as_tab(id, target, index) {
+                tracing::warn!("could not make the container a tab: {err:?}");
+                return false;
+            }
+            self.retile_container(target);
+            let focus = self
+                .desk
+                .container(target)
+                .and_then(|container| self.desk.find_by_id(container.focused()))
+                .map(|entry| entry.window.clone());
+            if let Some(window) = focus {
+                self.focus_window(&window);
+            }
+            tracing::info!(
+                "container {} became a tab of container {}",
+                id.get(),
+                target.get()
+            );
+            return true;
+        }
         let Some(mut leaf) = self.desk.leaf_at(target, point, gap) else {
             return false;
         };
@@ -1050,6 +1081,7 @@ impl JffState {
             shown: false,
             drop: None,
             tab,
+            whole: false,
             fill: Id::new(),
             since: Instant::now(),
         });
@@ -1076,6 +1108,9 @@ impl JffState {
     /// Where `finish_tile_move` would put `window` with the pointer at `at`, the same decisions
     /// in the same order. `None` where it changes nothing: over a gap, or over its own tile.
     fn tile_drop_at(&self, window: &Window, at: Point<f64, Logical>) -> Option<TileDrop> {
+        if self.tile_carry.as_ref().is_some_and(|carry| carry.whole) {
+            return self.whole_drop_at(window, at);
+        }
         let point = (at.x, at.y);
         // Leaving the container: the window ends up maximized on the monitor under the pointer.
         let leaves = || {
@@ -1105,8 +1140,25 @@ impl JffState {
         let Some(id) = self.desk.container_at(point) else {
             return leaves();
         };
+        // Over the strip of a tabbed container it would become a tab of its own there.
+        if !tab {
+            if let Some((_, mark)) = strip_slot(&self.desk, id, point) {
+                return Some(TileDrop {
+                    rect: mark,
+                    leaves: false,
+                });
+            }
+        }
         if tab && self.desk.container_of(|w| w == window) == Some(id) {
-            return None;
+            // A tab let go over the shown tab of its own container is tiled with it.
+            let (_, rect, drop) = self.tab_tile_at(window, id, point)?;
+            return Some(TileDrop {
+                rect: match drop {
+                    LeafDrop::Swap => rect,
+                    LeafDrop::Beside(side) => half_of(rect, side),
+                },
+                leaves: false,
+            });
         }
         let (target, rect) = self.desk.drop_target(id, point, self.config.snap_gap())?;
         if self
@@ -1124,6 +1176,163 @@ impl JffState {
             rect,
             leaves: false,
         })
+    }
+
+    /// Where `finish_whole_move` would put what `window` is carried with at `at`: the mark of
+    /// the place in the strip of a tabbed container, the whole tab area over the rest of it, or
+    /// the tile under the pointer of a tiling container (a container only, a group goes into
+    /// strips). `None` where letting go changes nothing.
+    fn whole_drop_at(&self, window: &Window, at: Point<f64, Logical>) -> Option<TileDrop> {
+        let point = (at.x, at.y);
+        let from = self.desk.container_of(|w| w == window)?;
+        // A group let go over the shown tab of its own container is tiled with it.
+        if self.tile_carry.as_ref().is_some_and(|carry| carry.tab)
+            && self.desk.container_at(point) == Some(from)
+        {
+            let (_, rect, drop) = self.tab_tile_at(window, from, point)?;
+            return Some(TileDrop {
+                rect: match drop {
+                    LeafDrop::Swap => rect,
+                    LeafDrop::Beside(side) => half_of(rect, side),
+                },
+                leaves: false,
+            });
+        }
+        let target = self
+            .desk
+            .container_at(point)
+            .filter(|target| *target != from)?;
+        let rect = if self.container_is_tabbed(target) {
+            tab_slot(&self.desk, target, point)?.1
+        } else if self.tile_carry.as_ref().is_some_and(|carry| carry.tab) {
+            return None;
+        } else {
+            self.desk
+                .drop_target(target, point, self.config.snap_gap())?
+                .1
+        };
+        Some(TileDrop {
+            rect,
+            leaves: false,
+        })
+    }
+
+    /// `container-grab`: pick up the whole container of the focused window, to be put down by
+    /// the next click. Over a tabbed container it becomes a tab there (see
+    /// [`crate::desk::Desk::absorb_container_as_tab`]), over a tiling one its windows join it.
+    /// Does nothing for a window that is in no container, and for a tabbed container: only
+    /// tiling goes into tabs.
+    pub fn start_container_grab(&mut self) {
+        let Some(window) = self.focused_window() else {
+            return;
+        };
+        let Some(id) = self.desk.container_of(|w| *w == window) else {
+            return;
+        };
+        if self.container_is_tabbed(id) {
+            return;
+        }
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let location = pointer.current_location();
+        let start_data = GrabStartData {
+            focus: None,
+            button: BTN_LEFT,
+            location,
+        };
+        let started = self.start_tile_move(
+            &window,
+            start_data,
+            SERIAL_COUNTER.next_serial(),
+            TileMoveEnd::Click,
+            false,
+        );
+        if !started {
+            return;
+        }
+        if let Some(carry) = self.tile_carry.as_mut() {
+            carry.whole = true;
+        }
+        self.update_tile_drop(location);
+    }
+
+    /// A whole container, or with `tab` a whole group, was put down with the pointer at `at`
+    /// (see [`TileMoveGrab`]). Over another container the container goes in, see
+    /// [`JffState::drop_container_into`]. A group goes over the strip of a tabbed container and
+    /// becomes a tab there, in the place the pointer marks. Anywhere else nothing changes.
+    pub fn finish_whole_move(&mut self, window: &Window, at: Point<f64, Logical>, tab: bool) {
+        let Some(from) = self.desk.container_of(|w| w == window) else {
+            return;
+        };
+        let point = (at.x, at.y);
+        let over = self.desk.container_at(point);
+        if tab && over == Some(from) {
+            self.tile_tab_at_drop(window, from, at);
+            return;
+        }
+        // A group let go over no container at all (another monitor with nothing on its
+        // workspace, say) leaves its tabs and is a tiling container of its own on the monitor
+        // under the pointer.
+        if tab && over.is_none() {
+            self.group_to_monitor(window, at);
+            return;
+        }
+        let Some(target) = over.filter(|target| *target != from) else {
+            return;
+        };
+        if !tab {
+            self.drop_container_into(from, at);
+            return;
+        }
+        if !self.container_is_tabbed(target) {
+            return;
+        }
+        let Some((index, _)) = tab_slot(&self.desk, target, point) else {
+            return;
+        };
+        if let Err(err) = self.desk.move_group_as_tab(|w| w == window, target, index) {
+            tracing::warn!("could not move the group to the container: {err:?}");
+            return;
+        }
+        self.retile_container(target);
+        if self.desk.container(from).is_some() {
+            self.retile_container(from);
+        }
+        self.focus_window(window);
+    }
+
+    /// The group tab of `window` was put down at `at`, over no container: it leaves the tabbed
+    /// container it was in and becomes a container of its own, its windows tiled the same
+    /// way, filling the usable area of the monitor under `at` (on the workspace that monitor
+    /// shows). The tabbed container is laid out again, if it still has windows. Does nothing
+    /// when the tab is not a group or there is no monitor.
+    fn group_to_monitor(&mut self, window: &Window, at: Point<f64, Logical>) {
+        let Some(from) = self.desk.container_of(|w| w == window) else {
+            return;
+        };
+        let rects = self.output_rects();
+        let Some(monitor) = layout::nearest((at.x, at.y), &rects).map(|i| rects[i]) else {
+            return;
+        };
+        let id = match self.desk.detach_group_as_container(|w| w == window) {
+            Ok(id) => id,
+            Err(err) => {
+                tracing::warn!("could not take the group out of its container: {err:?}");
+                return;
+            }
+        };
+        self.drop_container(id, monitor);
+        if self.desk.container(from).is_some() {
+            self.retile_container(from);
+        }
+        self.autosave_container_layout(id);
+        self.focus_window(window);
+        tracing::info!(
+            "group of container {} became container {}",
+            from.get(),
+            id.get()
+        );
     }
 
     /// `container-drag`: pick up the focused window if it is in a container, to be put down by
@@ -1213,8 +1422,27 @@ impl JffState {
             }
             return;
         };
-        // Let go over its own tabbed container, the tab stays where it is.
+        // Let go over the strip of a tabbed container (its own, or another), the window becomes
+        // a tab of its own there, in the place the pointer marks: out of a group, too.
+        if !tab {
+            if let Some((index, _)) = strip_slot(&self.desk, id, point) {
+                if let Err(err) = self.desk.move_member_as_tab(|w| w == window, id, index) {
+                    tracing::warn!("could not make the window a tab: {err:?}");
+                    return;
+                }
+                self.retile_container(id);
+                self.autosave_container_layout(id);
+                if from != id && self.desk.container(from).is_some() {
+                    self.retile_container(from);
+                }
+                self.focus_window(window);
+                return;
+            }
+        }
+        // Let go over the shown tab of its own tabbed container, the tab is tiled with it. Over
+        // the strip, or over its own window, it stays where it is.
         if tab && id == from {
+            self.tile_tab_at_drop(window, id, at);
             return;
         }
         let Some((target, rect)) = self.desk.drop_target(id, point, gap) else {
@@ -1232,6 +1460,36 @@ impl JffState {
         self.autosave_container_layout(id);
         if from != id {
             self.retile_container(from);
+        }
+        self.focus_window(window);
+    }
+
+    /// Where the tab of `window` would be tiled if it were let go at `point` over the shown tab
+    /// of its own container `id`: the window it is tiled with, the room of that window and how
+    /// it is put beside it (see [`leaf_drop`]). `None` where it stays as it is.
+    fn tab_tile_at(
+        &self,
+        window: &Window,
+        id: ContainerId,
+        point: (f64, f64),
+    ) -> Option<(crate::desk::WindowId, Rect, LeafDrop)> {
+        let (target, rect) =
+            self.desk
+                .tile_target(|w| w == window, id, point, self.config.snap_gap())?;
+        Some((target, rect, leaf_drop(rect, point)))
+    }
+
+    /// The tab of `window` was let go at `at` over its own container `id`: it is tiled with the
+    /// shown tab under the pointer, where there is one. A group takes all its windows along.
+    fn tile_tab_at_drop(&mut self, window: &Window, id: ContainerId, at: Point<f64, Logical>) {
+        if let Some((target, _, drop)) = self.tab_tile_at(window, id, (at.x, at.y)) {
+            match self.desk.tile_tab_into(|w| w == window, target, drop) {
+                Ok(()) => {
+                    self.retile_container(id);
+                    self.autosave_container_layout(id);
+                }
+                Err(err) => tracing::warn!("could not tile the tab with the shown one: {err:?}"),
+            }
         }
         self.focus_window(window);
     }
