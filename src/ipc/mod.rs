@@ -42,6 +42,7 @@
 //! move-cursor X Y            put the pointer at X, Y (pixels in the shared space, like events)
 //! move-cursor-rel DX DY      move the pointer by DX, DY pixels from where it is now (negative is left/up), clamped to the monitors, reply `{"ok":true,"x":960,"y":540}` with where it ended up
 //! cursor-position            where the pointer is now, reply `{"ok":true,"x":960,"y":540}`, nothing is moved
+//! ping                      answer at once and touch nothing, reply `{"ok":true,"pong":true}`: for testing that the connection works and how long a round trip takes. On a `pointer-stream` it is answered after every move sent before it, like `cursor-position`, and it does not queue a redraw
 //! pointer-stream             keep the connection open and send many requests on it, one per line, for a remote mouse. The reply is one line, `{"ok":true,"stream":"pointer"}`, then `move-cursor` and `move-cursor-rel` get no reply when they work (an error still does), every other request is answered as usual, in order, so `cursor-position` on the stream is also a barrier: its answer comes after every move sent before it. `move-cursor-rel` lines that arrive together are added up and applied as one move, any other request (`click`, `scroll`, `move-cursor`...) is run in order after the moves before it. `watch` and `pointer-stream` are errors inside the stream. Closing the connection ends it
 //! dpms [on|off|toggle|get] [MONITOR]  switch monitors off and on (their power, as `wlopm` does): one monitor (an output name as `outputs` lists it), every monitor without MONITOR. `toggle` switches everything off when any monitor of the choice is on, else on. `get` (also without arguments) only reads. Reply `{"ok":true,"outputs":[{"name":"DP-1","powered":false}],"failed":[]}`, `failed` names the monitors that could not be switched (it is an error when none could: jff does not drive the monitor directly, another VT is in front or it has no DPMS property). A monitor `dpms off` switched off comes back on with the next key press, button, scroll, pointer motion or touch (not within half a second of the command, so the release of the key bound to it does not wake it), or with `dpms on`. A monitor a client switched off over wlr-output-power-management is left to that client
 //! cursor-size [get|set N|up [N]|down [N]|reset]  the mouse cursor's size: read it, set it to N px (1 to 512), move it by N px (4 without N, kept within 1 to 512) or put the config file's back, reply `{"ok":true,"size":32,"theme":"default","overridden":true}`. A size set this way lasts until `reload-config` or `cursor-size reset`. It applies at once to the cursor jff draws (every client that uses the themed cursor or `wp_cursor_shape`), a program that loads its own cursor theme keeps its size until it is started again, as with a changed `cursor { size }`
@@ -765,6 +766,8 @@ pub enum Request {
     MoveCursorRel(i32, i32),
     /// `cursor-position`: where the pointer is now.
     CursorPosition,
+    /// `ping`: answer `pong`, change nothing (and draw nothing).
+    Ping,
     /// `pointer-stream`: keep the connection and take one request per line from it, without a
     /// reply for a move that works (a remote mouse).
     PointerStream,
@@ -934,7 +937,7 @@ fn parse_cursor_size_number(word: &str) -> Result<i32, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, move-cursor, move-cursor-rel, cursor-position, pointer-stream, cursor-size, click, scroll, zoom, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1348,6 +1351,8 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         }
         ("cursor-position", []) => return Ok(Request::CursorPosition),
         ("cursor-position", _) => return Err("cursor-position takes no arguments".to_string()),
+        ("ping", []) => return Ok(Request::Ping),
+        ("ping", _) => return Err("ping takes no arguments".to_string()),
         ("pointer-stream", []) => return Ok(Request::PointerStream),
         ("pointer-stream", _) => return Err("pointer-stream takes no arguments".to_string()),
         ("click", ["left"]) => return Ok(Request::Click(ClickButton::Left)),
@@ -2195,6 +2200,7 @@ impl JffState {
                 let (x, y) = self.move_cursor_rel(f64::from(dx), f64::from(dy));
                 Ok(format!("{{\"ok\":true,\"x\":{x},\"y\":{y}}}\n"))
             }
+            Request::Ping => Ok("{\"ok\":true,\"pong\":true}\n".to_string()),
             Request::CursorPosition => {
                 let (x, y) = self.move_cursor_rel(0.0, 0.0);
                 Ok(format!("{{\"ok\":true,\"x\":{x},\"y\":{y}}}\n"))
@@ -3335,9 +3341,13 @@ fn serve(handle: &LoopHandle<'static, JffState>, stream: UnixStream) {
                             return Ok(PostAction::Remove);
                         }
                         Ok(parsed) => {
+                            let is_ping = matches!(parsed, Request::Ping);
                             let reply = state.ipc_reply(parsed);
-                            // a command may have moved, focused or changed anything
-                            state.queue_redraw_all();
+                            // a command may have moved, focused or changed anything (a ping
+                            // changes nothing: it must not cost a frame)
+                            if !is_ping {
+                                state.queue_redraw_all();
+                            }
                             reply
                         }
                         Err(message) => error_reply(&message),
@@ -3468,8 +3478,11 @@ fn start_pointer_stream(handle: &LoopHandle<'static, JffState>, conn: &UnixStrea
                         // A move that works is not answered, anything else is: the client
                         // reads those in order, so `cursor-position` is also a barrier.
                         let silent = matches!(other, Request::MoveCursor(..));
+                        let is_ping = matches!(other, Request::Ping);
                         let reply = state.ipc_reply(other);
-                        ran = true;
+                        if !is_ping {
+                            ran = true;
+                        }
                         if !silent || !reply.starts_with("{\"ok\":true") {
                             let _ = conn.write_all(reply.as_bytes());
                         }
@@ -3713,6 +3726,7 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
                 "move the pointer relative to where it is",
             ),
             ("cursor-position", "where the pointer is"),
+            ("ping", "answer at once, to test the connection"),
             (
                 "pointer-stream",
                 "keep the connection open for many pointer requests (remote mouse)",

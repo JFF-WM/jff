@@ -526,6 +526,13 @@ fn cursor_position_takes_no_arguments() {
 }
 
 #[test]
+fn ping_takes_no_arguments() {
+    assert_eq!(parse_request("ping"), Ok(Request::Ping));
+    assert!(parse_request("ping 1").is_err());
+    assert!(COMMANDS.contains("ping,"));
+}
+
+#[test]
 fn pointer_stream_takes_no_arguments() {
     assert_eq!(parse_request("pointer-stream"), Ok(Request::PointerStream));
     assert!(parse_request("pointer-stream 1").is_err());
