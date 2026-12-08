@@ -323,6 +323,24 @@ impl Config {
             .find_map(|rule| rule.name.as_deref())
     }
 
+    /// The name of the container a new `window` opens into: that of the first `container-rule`
+    /// that fits it and has a `mode`.
+    pub fn container_auto_for(&self, window: &WindowFacts<'_>) -> Option<&str> {
+        self.container_rules
+            .iter()
+            .filter(|rule| rule.mode.is_some() && rule.matches(window))
+            .find_map(|rule| rule.name.as_deref())
+    }
+
+    /// How a container called `name` is shown when a rule or template starts it: the `mode` of
+    /// the first `container-rule` with that name and a mode.
+    pub fn container_mode_named(&self, name: &str) -> Option<ContainerMode> {
+        self.container_rules
+            .iter()
+            .filter(|rule| rule.name.as_deref() == Some(name))
+            .find_map(|rule| rule.mode)
+    }
+
     /// The saved layout to apply when `window` joins a container: that of the first rule that fits and has a `layout`.
     pub fn container_layout_for(&self, window: &WindowFacts<'_>) -> Option<&str> {
         self.container_rules

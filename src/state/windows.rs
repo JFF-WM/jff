@@ -133,6 +133,12 @@ impl JffState {
                             return;
                         }
                     }
+                    // A `container-rule` with a `mode` sends it to its container.
+                    if let Some(name) = self.container_rule_join(&window) {
+                        if self.open_in_named_container(&window, &WindowRule::default(), &name) {
+                            return;
+                        }
+                    }
                     if !self.open_in_layout_container(&window, None) {
                         self.join_container_on_map(&window);
                     }
@@ -219,6 +225,13 @@ impl JffState {
             self.template_claim(root).or(named)
         } else {
             named
+        };
+        // A `container-rule` with a `mode` sends the windows that fit it to its container.
+        let named = match (named, window.as_ref()) {
+            (None, Some(window)) if restored.is_none() && !dialog && !zoned => self
+                .container_rule_join(window)
+                .map(|name| (rule.clone().unwrap_or_default(), name)),
+            (named, _) => named,
         };
         if let Some(name) = rule.as_ref().and_then(|rule| rule.container.as_deref()) {
             if named.is_none() {

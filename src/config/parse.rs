@@ -766,8 +766,18 @@ pub(super) fn parse_container_rule(node: &KdlNode) -> anyhow::Result<ContainerRu
                 }
                 rule.layout = Some(layout);
             }
+            "mode" => {
+                rule.mode = Some(match string_arg(child)?.as_str() {
+                    "tabs" => ContainerMode::Tabs,
+                    "tiling" => ContainerMode::Tiling,
+                    other => bail!("mode {other:?} is not known: use \"tabs\" or \"tiling\""),
+                });
+            }
             other => bail!("unknown container-rule setting {other:?}"),
         }
+    }
+    if rule.mode.is_some() && rule.name.is_none() {
+        bail!("mode needs a name: the container the windows open into");
     }
     Ok(rule)
 }

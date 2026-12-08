@@ -364,6 +364,14 @@ impl JffState {
         true
     }
 
+    /// The container a `container-rule` with a `mode` sends the new `window` to, by name.
+    pub(crate) fn container_rule_join(&self, window: &Window) -> Option<String> {
+        self.with_facts(window, |facts| {
+            self.config.container_auto_for(facts).map(str::to_owned)
+        })
+        .flatten()
+    }
+
     /// What a `layout-rule` says new windows are on the output and workspace `window` is on now.
     fn layout_mode_of(&self, window: &Window) -> ContainerMode {
         self.desk
@@ -552,6 +560,11 @@ impl JffState {
             .create_container(|w| w == window, name.map(str::to_owned))
             .ok()?;
         self.desk.float_in_place_where(|w| w == window);
+        if name.and_then(|name| self.config.container_mode_named(name)) == Some(ContainerMode::Tabs)
+        {
+            self.desk
+                .set_container_tabs(id, Some(self.config.tabs().layout));
+        }
         let monitor = self.rect_for_window(pos, (size.w, size.h));
         let area = self.snapped_area(monitor);
         self.tile_and_configure(id, area);

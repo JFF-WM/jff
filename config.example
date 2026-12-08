@@ -845,6 +845,16 @@ window-rule { match app-id="kitty"; opacity 0.9; }
 //     match app-id="foot"
 //     name "Terminals"
 // }
+// With `mode "tabs"` or `mode "tiling"` (needs `name`) the rule also opens its windows into the
+// container: a new window that fits goes to the container called NAME on its workspace and
+// monitor whatever has the keyboard, and starts it, as tabs or tiled, when there is none.
+// Dialogs, restored windows and windows in a zone stay out; `open-in-container` and a
+// `container-template` win over it. Snapping is not affected.
+// container-rule {
+//     match app-id="firefox"
+//     name "Browsers"
+//     mode "tabs"
+// }
 // container-rule {
 //     match tag="dev"
 //     name "Dev"
