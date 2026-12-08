@@ -1437,3 +1437,34 @@ fn quit_takes_no_arguments() {
     assert!(parse_request("quit 1").is_err());
     assert!(COMMANDS.contains("quit"));
 }
+
+#[test]
+fn window_stream_commands_are_parsed() {
+    assert!(matches!(
+        parse_request("window-stream 42"),
+        Ok(Request::WindowStream(_))
+    ));
+    assert!(matches!(
+        parse_request("window-stream focused fps=120 ws=9001"),
+        Ok(Request::WindowStream(_))
+    ));
+    assert!(parse_request("window-stream").is_err());
+    assert_eq!(parse_request("window-streams"), Ok(Request::WindowStreams));
+    assert!(parse_request("window-streams extra").is_err());
+    assert_eq!(
+        parse_request("window-stream-stop"),
+        Ok(Request::WindowStreamStop(None))
+    );
+    assert_eq!(
+        parse_request("window-stream-stop all"),
+        Ok(Request::WindowStreamStop(None))
+    );
+    assert_eq!(
+        parse_request("window-stream-stop 42"),
+        Ok(Request::WindowStreamStop(Some(42)))
+    );
+    assert!(parse_request("window-stream-stop nope").is_err());
+    for command in ["window-stream", "window-streams", "window-stream-stop"] {
+        assert!(COMMANDS.contains(command));
+    }
+}

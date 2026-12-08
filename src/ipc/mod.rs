@@ -97,6 +97,17 @@
 //!                            the word `own` follows the size: then it is the window alone
 //!                            at $XDG_RUNTIME_DIR/jff-wm/thumbs/thumb-ID.png, for panel previews,
 //!                            reply {"ok":true,"path":...,"width":...,"height":...}
+//! window-stream ID|focused [fps=N] [bitrate=KBPS] [qp=N] [max=WxH] [codec=auto|vaapi|x264] [format=framed|raw] [ws=[HOST:]PORT] [detach]
+//!                            stream a window as H.264 Annex-B Access Units (SPS/PPS + IDR on keyframes,
+//!                            zero B-frames) using GPU VAAPI dmabuf encoding when available (with CPU
+//!                            libx264 fallback). Without `ws=`, replies with one JSON line and then
+//!                            switches the IPC connection to a binary stream (`format=framed` prefixes
+//!                            each AU with 20 bytes: `[u32 BE len][u32 BE flags][u16 BE w][u16 BE h][u64 BE pts_us]`,
+//!                            `format=raw` writes raw Annex-B bytes). With `ws=`, starts an RFC 6455
+//!                            Binary WebSocket server sending one H.264 AU per binary frame and keeps
+//!                            the connection open until closed (or exits immediately with `detach`)
+//! window-streams             list active `window-stream` sessions as JSON
+//! window-stream-stop [ID|all]  stop one active `window-stream` (by stream id or window id), or all
 //! clipboard-history          the copies jff keeps of the clipboard, newest first (see `clipboard { history N }`)
 //! clipboard-select ID        make one of them the clipboard again, it moves to the front
 //! clipboard-clear            forget every copy (and empty the clipboard when jff is the one holding it)
@@ -741,6 +752,12 @@ pub enum Request {
     /// then it is the window alone, so every member of a container (every tab of a tabbed one) has
     /// a picture of its own.
     WindowThumbnail(u64, Option<(u32, u32)>, bool),
+    /// `window-stream ID|focused ...`: stream a window as H.264 Access Units over IPC or WebSocket.
+    WindowStream(crate::feature::window_stream::StreamOptions),
+    /// `window-streams`: list active window streams.
+    WindowStreams,
+    /// `window-stream-stop [ID|all]`: stop one or all active window streams.
+    WindowStreamStop(Option<u64>),
     /// `move-cursor X Y`: put the pointer there (clamped to the monitors).
     MoveCursor(i32, i32),
     /// `move-cursor-rel DX DY`: move the pointer by that many pixels from where it is now
@@ -917,7 +934,7 @@ fn parse_cursor_size_number(word: &str) -> Result<i32, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, move-cursor, move-cursor-rel, cursor-position, pointer-stream, cursor-size, click, scroll, zoom, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, move-cursor, move-cursor-rel, cursor-position, pointer-stream, cursor-size, click, scroll, zoom, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1285,6 +1302,25 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         }
         ("window-thumbnail", _) => {
             return Err("window-thumbnail needs ID and optionally MAXW MAXH [own]".to_string());
+        }
+        ("window-stream", rest) => {
+            return Ok(Request::WindowStream(
+                crate::feature::window_stream::parse_stream_options(rest)?,
+            ));
+        }
+        ("window-streams", []) => return Ok(Request::WindowStreams),
+        ("window-streams", _) => return Err("window-streams takes no arguments".to_string()),
+        ("window-stream-stop", []) | ("window-stream-stop", ["all"]) => {
+            return Ok(Request::WindowStreamStop(None));
+        }
+        ("window-stream-stop", [id]) => {
+            let id = id
+                .parse::<u64>()
+                .map_err(|_| format!("{id:?} is not a stream or window id"))?;
+            return Ok(Request::WindowStreamStop(Some(id)));
+        }
+        ("window-stream-stop", _) => {
+            return Err("window-stream-stop takes a stream/window ID or `all`".to_string());
         }
         ("screenshot-area", []) => return Ok(Request::ScreenshotArea),
         ("screenshot-fullscreen", []) => return Ok(Request::ScreenshotFullscreen),
@@ -1971,6 +2007,11 @@ impl JffState {
                     json_str(&path.to_string_lossy())
                 ))
             }
+            Request::WindowStreams => Ok(self.window_streams.list_json()),
+            Request::WindowStreamStop(id) => {
+                let stopped = self.stop_window_streams_matching(id);
+                Ok(format!("{{\"ok\":true,\"stopped\":{stopped}}}\n"))
+            }
             Request::ToggleOverview => {
                 // Same as the key binding. It can decline (a move or resize is going on), so the
                 // reply says what state it ended in.
@@ -2258,6 +2299,9 @@ impl JffState {
             Request::PointerStream => {
                 Err("pointer-stream keeps the connection open, it has no single reply".to_string())
             }
+            Request::WindowStream(_) => {
+                Err("window-stream keeps the connection open, it has no single reply".to_string())
+            }
         }
     }
 
@@ -2376,7 +2420,7 @@ impl JffState {
     }
 
     /// The window a request is about: the one with `id`, else the focused one.
-    fn target_window(&self, id: Option<u64>) -> Result<Window, String> {
+    pub(crate) fn target_window(&self, id: Option<u64>) -> Result<Window, String> {
         match id {
             Some(id) => self
                 .desk
@@ -3286,6 +3330,10 @@ fn serve(handle: &LoopHandle<'static, JffState>, stream: UnixStream) {
                             start_pointer_stream(&loop_handle, conn, rest);
                             return Ok(PostAction::Remove);
                         }
+                        Ok(Request::WindowStream(opts)) => {
+                            start_window_stream_ipc(&loop_handle, state, conn, opts);
+                            return Ok(PostAction::Remove);
+                        }
                         Ok(parsed) => {
                             let reply = state.ipc_reply(parsed);
                             // a command may have moved, focused or changed anything
@@ -3449,6 +3497,58 @@ fn start_pointer_stream(handle: &LoopHandle<'static, JffState>, conn: &UnixStrea
     }
 }
 
+/// `window-stream`: start the H.264 stream, send the initial JSON header, and keep watching the
+/// IPC connection for client hangup (unless `detach` was requested for `ws=`).
+fn start_window_stream_ipc(
+    handle: &LoopHandle<'static, JffState>,
+    state: &mut JffState,
+    mut conn: &UnixStream,
+    opts: crate::feature::window_stream::StreamOptions,
+) {
+    let (stream_id, detach) = match state.start_window_stream(conn, opts) {
+        Ok(started) => started,
+        Err(message) => {
+            let _ = conn.write_all(error_reply(&message).as_bytes());
+            return;
+        }
+    };
+    if detach {
+        return;
+    }
+    let Ok(polled) = conn.try_clone() else {
+        state.stop_window_stream(stream_id);
+        return;
+    };
+    let result = handle.insert_source(
+        Generic::new(polled, Interest::READ, Mode::Level),
+        move |_, stream, state| {
+            let mut conn: &UnixStream = &**stream;
+            let mut buf = [0u8; 256];
+            loop {
+                match conn.read(&mut buf) {
+                    Ok(0) => {
+                        state.stop_window_stream(stream_id);
+                        return Ok(PostAction::Remove);
+                    }
+                    Ok(_) => continue,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        return Ok(PostAction::Continue);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        state.stop_window_stream(stream_id);
+                        return Ok(PostAction::Remove);
+                    }
+                }
+            }
+        },
+    );
+    if let Err(err) = result {
+        tracing::warn!("ipc window stream not served: {}", err.error);
+        state.stop_window_stream(stream_id);
+    }
+}
+
 // ---- the command line client (`jff msg ...`) --------------------------------------------------
 
 /// The socket of a running jff: `$JFF_SOCKET`, else the first live `jff.*.sock` in the runtime
@@ -3592,6 +3692,12 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
                 "window-thumbnail ID [MAXW MAXH [own]]",
                 "small PNG of a window, for previews",
             ),
+            (
+                "window-stream ID|focused [OPTIONS]",
+                "stream a window as H.264 Access Units (GPU VAAPI / x264) over IPC or ws=[HOST:]PORT",
+            ),
+            ("window-streams", "list active window streams"),
+            ("window-stream-stop [ID|all]", "stop active window stream(s)"),
         ],
     ),
     (
@@ -3725,6 +3831,9 @@ pub fn client(args: &[String]) -> anyhow::Result<i32> {
     if args[0] == "watch" {
         return watch_client(args, pretty_print);
     }
+    if args[0] == "window-stream" {
+        return window_stream_client(args, pretty_print);
+    }
     let mut stream = find_socket()?;
     stream.write_all(args.join(" ").as_bytes())?;
     stream.write_all(b"\n")?;
@@ -3787,5 +3896,81 @@ fn watch_client(args: &[String], pretty_print: bool) -> anyhow::Result<i32> {
             return Ok(1);
         }
         first = false;
+    }
+}
+
+/// `jff msg window-stream ...`: prints the initial JSON status (to stdout for `ws=`, or stderr
+/// before piping binary H.264 frames to stdout for IPC mode).
+fn window_stream_client(args: &[String], pretty_print: bool) -> anyhow::Result<i32> {
+    let mut stream = find_socket()?;
+    stream.write_all(args.join(" ").as_bytes())?;
+    stream.write_all(b"\n")?;
+
+    let mut reader = BufReader::new(stream);
+    let mut first_line = Vec::new();
+    match reader.read_until(b'\n', &mut first_line) {
+        Ok(0) => {
+            eprintln!("jff closed the connection without an answer");
+            return Ok(1);
+        }
+        Ok(_) => {}
+        Err(err) => return Err(err.into()),
+    }
+    let header_text = String::from_utf8_lossy(&first_line);
+    if first_line.starts_with(b"{\"ok\":false") {
+        print!("{}", render(&header_text, pretty_print));
+        return Ok(1);
+    }
+
+    if header_text.contains("\"stream\":\"websocket\"") {
+        print!("{}", render(&header_text, pretty_print));
+        let _ = io::stdout().flush();
+        let mut rest = [0u8; 256];
+        loop {
+            match reader.read(&mut rest) {
+                Ok(0) => return Ok(0),
+                Ok(_) => {}
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return Ok(0),
+            }
+        }
+    }
+
+    eprint!("{header_text}");
+    if io::stdout().is_terminal() {
+        eprintln!(
+            "refusing to write binary H.264 stream to a terminal; pipe stdout or use ws=PORT"
+        );
+        return Ok(1);
+    }
+
+    let mut stdout = io::stdout().lock();
+    let buffered = reader.buffer();
+    if !buffered.is_empty() {
+        if let Err(err) = stdout.write_all(buffered) {
+            if err.kind() == io::ErrorKind::BrokenPipe {
+                return Ok(0);
+            }
+            return Err(err.into());
+        }
+        let n = buffered.len();
+        reader.consume(n);
+    }
+    let mut inner = reader.into_inner();
+    let mut buf = [0u8; 65536];
+    loop {
+        match inner.read(&mut buf) {
+            Ok(0) => return Ok(0),
+            Ok(n) => {
+                if let Err(err) = stdout.write_all(&buf[..n]).and_then(|()| stdout.flush()) {
+                    if err.kind() == io::ErrorKind::BrokenPipe {
+                        return Ok(0);
+                    }
+                    return Err(err.into());
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err.into()),
+        }
     }
 }

@@ -206,7 +206,7 @@ fn damage_between<T: PartialEq>(now: &[T], last: &[T], width: usize) -> Damage {
 }
 
 /// The commit counters of `window`'s surfaces and those of its menus.
-fn window_signature(window: &Window) -> Vec<CommitCounter> {
+pub(crate) fn window_signature(window: &Window) -> Vec<CommitCounter> {
     let Some(toplevel) = window.toplevel() else {
         return Vec::new();
     };

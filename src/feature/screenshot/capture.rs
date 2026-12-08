@@ -273,7 +273,7 @@ impl DamageTrack {
 
     /// The boxes (pixels of the picture, at most `MAX_DAMAGE_RECTS`) where `elements` differ
     /// from the last ask. Empty when nothing does.
-    fn advance<E: Element>(
+    pub(crate) fn advance<E: Element>(
         &mut self,
         size: (i32, i32),
         scale: f64,
@@ -369,14 +369,15 @@ fn round_corners(rgba: &mut [u8], width: i32, height: i32, radius: i32) {
 }
 
 /// Render `elements` (front to back, in picture pixels) into an offscreen texture of `size` and
-/// read it back.
-fn render_to_rgba<E: RenderElement<GlesRenderer>>(
+/// read it back into `rgba` (reusing its allocation).
+pub(crate) fn render_to_rgba_into<E: RenderElement<GlesRenderer>>(
     renderer: &mut GlesRenderer,
     size: (i32, i32),
     scale: f64,
     elements: &[E],
     clear: [f32; 4],
-) -> Result<Captured, String> {
+    rgba: &mut Vec<u8>,
+) -> Result<(), String> {
     if size.0 <= 0 || size.1 <= 0 {
         return Err("nothing to capture: the picture would be empty".to_string());
     }
@@ -412,12 +413,27 @@ fn render_to_rgba<E: RenderElement<GlesRenderer>>(
             data.len()
         ));
     }
-    let mut rgba = data.to_vec();
+    rgba.clear();
+    rgba.extend_from_slice(data);
     // Seen on a real run: rows come out upside down exactly when flipped() says false, so the
     // check is inverted. If a picture ever comes out upside down again, this is the line.
     if !flipped {
-        flip_rows(&mut rgba, width * 4);
+        flip_rows(rgba, width * 4);
     }
+    Ok(())
+}
+
+/// Render `elements` (front to back, in picture pixels) into an offscreen texture of `size` and
+/// read it back.
+pub(crate) fn render_to_rgba<E: RenderElement<GlesRenderer>>(
+    renderer: &mut GlesRenderer,
+    size: (i32, i32),
+    scale: f64,
+    elements: &[E],
+    clear: [f32; 4],
+) -> Result<Captured, String> {
+    let mut rgba = Vec::new();
+    render_to_rgba_into(renderer, size, scale, elements, clear, &mut rgba)?;
     Ok(Captured {
         rgba,
         width: size.0 as u32,
@@ -427,7 +443,7 @@ fn render_to_rgba<E: RenderElement<GlesRenderer>>(
 
 /// Render `elements` (front to back, in picture pixels) straight into `dmabuf`, a buffer a
 /// client made for a capture. Nothing is read back to the CPU.
-fn render_to_dmabuf<E: RenderElement<GlesRenderer>>(
+pub(crate) fn render_to_dmabuf<E: RenderElement<GlesRenderer>>(
     renderer: &mut GlesRenderer,
     dmabuf: &mut Dmabuf,
     size: (i32, i32),
@@ -1627,7 +1643,7 @@ impl JffState {
     ///
     /// `shrink` (1.0 for full size) draws the window smaller: the scale and the picture size are
     /// both multiplied by it, so the picture is made at its final size, not scaled afterwards.
-    fn window_surface_elements(
+    pub(crate) fn window_surface_elements(
         &mut self,
         window: &Window,
         color: Option<OutputColor>,

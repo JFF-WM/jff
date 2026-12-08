@@ -452,6 +452,8 @@ pub struct JffState {
     pub closing: Vec<crate::feature::window_anim::Ghost>,
     /// The area screenshot selection, while open (see `screenshot.rs`).
     pub screenshot: Option<crate::feature::screenshot::ScreenshotUi>,
+    /// Active H.264 window streams (`window-stream`).
+    pub window_streams: crate::feature::window_stream::WindowStreamManager,
     /// Mouse buttons whose press ran a compositor binding: their release isn't forwarded.
     pub swallowed_buttons: std::collections::HashSet<u32>,
     /// Buttons `jff msg click-hold` holds down right now, so one is not pressed twice, each with
@@ -722,6 +724,8 @@ impl JffState {
             None => OutputDamageTracker::new((0, 0), 1.0, Transform::Normal),
         };
 
+        let window_streams = crate::feature::window_stream::WindowStreamManager::new(&loop_handle);
+
         let key_engine_config = config.keyboard().engine.clone();
         let mut state = Self {
             display_handle,
@@ -855,6 +859,7 @@ impl JffState {
             hot_corner_timer: None,
             closing: Vec::new(),
             screenshot: None,
+            window_streams,
             swallowed_buttons: Default::default(),
             held_buttons: Default::default(),
             held_keys: Vec::new(),

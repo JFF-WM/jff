@@ -13,6 +13,10 @@ impl Tty {
         self.primary.drm.device_fd()
     }
 
+    pub fn primary_gbm(&self) -> &GbmDevice<DeviceFd> {
+        &self.primary.gbm
+    }
+
     /// The device behind `id`, `None` if it is gone.
     pub(super) fn device(&self, id: DeviceId) -> Option<&GpuDevice> {
         pick_device(&self.primary, &self.secondary, id)

@@ -1,0 +1,1435 @@
+//! Fast GPU-backed H.264 window streaming (`window-stream`).
+//!
+//! Renders a single window directly into a 3-slot GBM dmabuf ring on the GPU (TTY backend) with
+//! zero CPU readback, converts BGRA/BGRX -> NV12 (BT.709) on the GPU via `scale_vaapi`, and
+//! encodes low-latency H.264 Annex-B Access Units (zero B-frames, inline SPS/PPS on every IDR)
+//! with `h264_vaapi` on a background thread. Automatically falls back to linear modifiers or
+//! `libx264` (`ultrafast` + `zerolatency`) on software/winit backends or when VAAPI is missing.
+
+pub mod ffi;
+pub mod h264;
+pub mod ws;
+
+use std::collections::VecDeque;
+use std::io::{self, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use rustix::event::{poll, PollFd, PollFlags};
+use smithay::backend::allocator::dmabuf::{AsDmabuf, Dmabuf};
+use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
+use smithay::backend::allocator::{Allocator, Buffer as _, Fourcc, Modifier};
+use smithay::desktop::Window;
+use smithay::reexports::calloop::channel::{channel, Event as ChannelEvent, Sender as LoopSender};
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::reexports::calloop::LoopHandle;
+use smithay::utils::{DeviceFd, IsAlive};
+
+use crate::app::Backend;
+use crate::feature::screenshot::{render_to_dmabuf, render_to_rgba_into, DamageTrack};
+use crate::primitives::json::json_str;
+use crate::protocol::color_management::capture_color;
+use crate::protocol::image_copy::window_signature;
+use crate::state::JffState;
+
+use self::ffi::Encoder;
+use self::h264::{encode_ipc_header, EncodedAu, HeaderCache, FLAG_EOS, FLAG_KEYFRAME};
+use self::ws::WsHub;
+
+const RING_SLOTS: usize = 3;
+const DEFAULT_FPS: u32 = 60;
+const DEFAULT_BITRATE_KBPS: u32 = 8000;
+const DEFAULT_QP: u32 = 22;
+const MAX_IPC_QUEUE: usize = 4;
+
+/// Encoder preference for `window-stream`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamCodec {
+    Auto,
+    Vaapi,
+    X264,
+}
+
+impl StreamCodec {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Vaapi => "vaapi",
+            Self::X264 => "x264",
+        }
+    }
+}
+
+/// Wire format for IPC stream mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamFormat {
+    /// Each frame is `[u32 BE len][u32 BE flags][u16 BE w][u16 BE h][u64 BE pts_us]` + payload.
+    Framed,
+    /// Raw H.264 Annex-B byte stream.
+    Raw,
+}
+
+/// Output transport for `window-stream`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamMode {
+    Ipc(StreamFormat),
+    WebSocket { bind: SocketAddr, detach: bool },
+}
+
+/// Options parsed from `window-stream ID [OPTIONS...]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamOptions {
+    /// Window id, or `None` for the focused window.
+    pub target: Option<u64>,
+    /// Capture rate limit in frames per second (`0` = uncapped, capture on every commit).
+    pub fps: u32,
+    /// Target bitrate in kbps (`None` when `qp` is used).
+    pub bitrate_kbps: Option<u32>,
+    /// Constant quantizer / CRF (`None` when bitrate control is used).
+    pub qp: Option<u32>,
+    /// Optional maximum output dimensions `(max_w, max_h)`, preserving aspect ratio.
+    pub max_size: Option<(u32, u32)>,
+    /// Encoder backend preference.
+    pub codec: StreamCodec,
+    /// IPC binary stream or standalone RFC 6455 WebSocket server.
+    pub mode: StreamMode,
+}
+
+impl Default for StreamOptions {
+    fn default() -> Self {
+        Self {
+            target: None,
+            fps: DEFAULT_FPS,
+            bitrate_kbps: Some(DEFAULT_BITRATE_KBPS),
+            qp: None,
+            max_size: None,
+            codec: StreamCodec::Auto,
+            mode: StreamMode::Ipc(StreamFormat::Framed),
+        }
+    }
+}
+
+/// Parse `HOST:PORT` or `PORT` for `ws=...`.
+pub fn parse_ws_addr(spec: &str) -> Result<SocketAddr, String> {
+    if let Ok(port) = spec.parse::<u16>() {
+        return Ok(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port));
+    }
+    spec.parse::<SocketAddr>()
+        .map_err(|_| format!("{spec:?} is not a port or HOST:PORT address"))
+}
+
+/// Parse `WxH` for `max=WxH`.
+pub fn parse_max_size(spec: &str) -> Result<(u32, u32), String> {
+    let (w, h) = spec
+        .split_once(['x', 'X'])
+        .ok_or_else(|| format!("{spec:?} is not WxH"))?;
+    let parse_side = |s: &str| match s.parse::<u32>() {
+        Ok(n) if (2..=8192).contains(&n) => Ok(n),
+        _ => Err(format!("{s:?} is not a size from 2 to 8192")),
+    };
+    Ok((parse_side(w)?, parse_side(h)?))
+}
+
+/// Compute even output dimensions `>= 2` fitting inside `max_size` without enlarging.
+pub fn compute_output_size(src: (i32, i32), max_size: Option<(u32, u32)>) -> (i32, i32) {
+    let sw = src.0.max(2) as f64;
+    let sh = src.1.max(2) as f64;
+    let (w, h) = match max_size {
+        Some((mw, mh)) if src.0 as u32 > mw || src.1 as u32 > mh => {
+            let scale = (f64::from(mw) / sw).min(f64::from(mh) / sh).min(1.0);
+            ((sw * scale).round() as i32, (sh * scale).round() as i32)
+        }
+        _ => (src.0, src.1),
+    };
+    ((w & !1).max(2), (h & !1).max(2))
+}
+
+/// Parse arguments after `window-stream`.
+pub fn parse_stream_options(words: &[&str]) -> Result<StreamOptions, String> {
+    let Some((first, rest)) = words.split_first() else {
+        return Err(
+            "window-stream needs a window ID (or `focused`) and optional parameters".to_string(),
+        );
+    };
+    let target = if *first == "focused" {
+        None
+    } else {
+        let id = first
+            .parse::<u64>()
+            .map_err(|_| format!("{first:?} is not a window id or `focused`"))?;
+        Some(id)
+    };
+
+    let mut opts = StreamOptions {
+        target,
+        ..StreamOptions::default()
+    };
+    let mut saw_bitrate = false;
+    let mut saw_qp = false;
+    let mut ws_bind: Option<SocketAddr> = None;
+    let mut ipc_format: Option<StreamFormat> = None;
+    let mut detach = false;
+
+    for &word in rest {
+        if word == "detach" {
+            detach = true;
+            continue;
+        }
+        let Some((key, value)) = word.split_once('=') else {
+            return Err(format!("unknown window-stream option {word:?}"));
+        };
+        match key {
+            "fps" => {
+                let fps = value
+                    .parse::<u32>()
+                    .map_err(|_| format!("{value:?} is not a frame rate"))?;
+                if fps > 240 {
+                    return Err("fps must be 0 (uncapped) or 1..=240".to_string());
+                }
+                opts.fps = fps;
+            }
+            "bitrate" => {
+                let kbps = value
+                    .parse::<u32>()
+                    .map_err(|_| format!("{value:?} is not a bitrate in kbps"))?;
+                if !(100..=200_000).contains(&kbps) {
+                    return Err("bitrate must be 100..=200000 kbps".to_string());
+                }
+                opts.bitrate_kbps = Some(kbps);
+                saw_bitrate = true;
+            }
+            "qp" => {
+                let qp = value
+                    .parse::<u32>()
+                    .map_err(|_| format!("{value:?} is not a quantizer"))?;
+                if !(1..=51).contains(&qp) {
+                    return Err("qp must be 1..=51".to_string());
+                }
+                opts.qp = Some(qp);
+                saw_qp = true;
+            }
+            "max" => {
+                opts.max_size = Some(parse_max_size(value)?);
+            }
+            "codec" => {
+                opts.codec = match value {
+                    "auto" => StreamCodec::Auto,
+                    "vaapi" => StreamCodec::Vaapi,
+                    "x264" => StreamCodec::X264,
+                    _ => return Err(format!("{value:?} is not auto, vaapi or x264")),
+                };
+            }
+            "format" => {
+                ipc_format = Some(match value {
+                    "framed" => StreamFormat::Framed,
+                    "raw" => StreamFormat::Raw,
+                    _ => return Err(format!("{value:?} is not framed or raw")),
+                });
+            }
+            "ws" => {
+                ws_bind = Some(parse_ws_addr(value)?);
+            }
+            _ => return Err(format!("unknown window-stream option {key:?}")),
+        }
+    }
+
+    if saw_qp && !saw_bitrate {
+        opts.bitrate_kbps = None;
+    }
+    if ws_bind.is_some() && ipc_format.is_some() {
+        return Err("format= cannot be combined with ws=".to_string());
+    }
+    if detach && ws_bind.is_none() {
+        return Err("detach only applies to ws= streams".to_string());
+    }
+    opts.mode = match ws_bind {
+        Some(bind) => StreamMode::WebSocket { bind, detach },
+        None => StreamMode::Ipc(ipc_format.unwrap_or(StreamFormat::Framed)),
+    };
+    Ok(opts)
+}
+
+enum StreamWake {
+    Wake,
+    EncoderFailed(u64, String),
+}
+
+enum EncoderJob {
+    DmabufFrame {
+        slot: usize,
+        fd: Arc<OwnedFd>,
+        size: u64,
+        nplanes: u32,
+        offsets: [u32; 4],
+        pitches: [u32; 4],
+        fourcc: u32,
+        modifier: u64,
+        pts_us: i64,
+        force_idr: bool,
+    },
+    CpuFrame {
+        slot: usize,
+        stride: i32,
+        pts_us: i64,
+        force_idr: bool,
+    },
+    Reconfigure {
+        encoder: Box<Encoder>,
+        out_w: u16,
+        out_h: u16,
+    },
+    Stop,
+}
+
+struct GbmSlot {
+    _bo: GbmBuffer,
+    dmabuf: Dmabuf,
+    fd: Arc<OwnedFd>,
+    size: u64,
+    nplanes: u32,
+    offsets: [u32; 4],
+    pitches: [u32; 4],
+    fourcc: u32,
+    modifier: u64,
+}
+
+enum CaptureRing {
+    Gbm {
+        slots: Vec<GbmSlot>,
+        fourcc: Fourcc,
+        linear_only: bool,
+    },
+    Cpu {
+        buffers: Vec<Arc<Mutex<Vec<u8>>>>,
+    },
+}
+
+struct IpcSinkInner {
+    state: Mutex<(VecDeque<Arc<EncodedAu>>, bool)>,
+    wake: Condvar,
+}
+
+struct IpcDelivery {
+    inner: Arc<IpcSinkInner>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl IpcDelivery {
+    fn start(
+        mut conn: UnixStream,
+        format: StreamFormat,
+        initial: Option<Arc<EncodedAu>>,
+        on_need_keyframe: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let mut queue = VecDeque::with_capacity(MAX_IPC_QUEUE);
+        if let Some(au) = initial {
+            queue.push_back(au);
+        }
+        let inner = Arc::new(IpcSinkInner {
+            state: Mutex::new((queue, false)),
+            wake: Condvar::new(),
+        });
+        let bg = Arc::clone(&inner);
+        let thread = thread::Builder::new()
+            .name("jff-stream-ipc".to_string())
+            .spawn(move || {
+                let mut peer_closed = false;
+                loop {
+                    let item = {
+                        let mut guard = bg.state.lock().unwrap_or_else(|e| e.into_inner());
+                        while guard.0.is_empty() && !guard.1 {
+                            guard = bg.wake.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if let Some(au) = guard.0.pop_front() {
+                            Some(au)
+                        } else if guard.1 {
+                            None
+                        } else {
+                            continue;
+                        }
+                    };
+                    match item {
+                        Some(au) => {
+                            let ok = match format {
+                                StreamFormat::Framed => {
+                                    let flags = if au.is_key { FLAG_KEYFRAME } else { 0 };
+                                    let hdr = encode_ipc_header(
+                                        au.data.len() as u32,
+                                        flags,
+                                        au.width,
+                                        au.height,
+                                        au.pts_us,
+                                    );
+                                    write_unix_all(&mut conn, &hdr)
+                                        && write_unix_all(&mut conn, &au.data)
+                                }
+                                StreamFormat::Raw => write_unix_all(&mut conn, &au.data),
+                            };
+                            if !ok {
+                                peer_closed = true;
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                if !peer_closed && format == StreamFormat::Framed {
+                    let eos = encode_ipc_header(0, FLAG_EOS, 0, 0, 0);
+                    let _ = write_unix_all(&mut conn, &eos);
+                }
+                let _ = conn.shutdown(std::net::Shutdown::Both);
+            })
+            .ok();
+        let _ = on_need_keyframe;
+        Self { inner, thread }
+    }
+
+    fn push(&self, au: &Arc<EncodedAu>, on_need_keyframe: &dyn Fn()) {
+        let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.1 {
+            return;
+        }
+        if guard.0.len() >= MAX_IPC_QUEUE {
+            guard.0.clear();
+            if au.is_key {
+                guard.0.push_back(Arc::clone(au));
+            } else {
+                on_need_keyframe();
+                return;
+            }
+        } else {
+            guard.0.push_back(Arc::clone(au));
+        }
+        self.inner.wake.notify_one();
+    }
+
+    fn stop(&mut self) {
+        {
+            let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.1 = true;
+            self.inner.wake.notify_all();
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for IpcDelivery {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn write_unix_all(stream: &mut UnixStream, mut data: &[u8]) -> bool {
+    while !data.is_empty() {
+        match stream.write(data) {
+            Ok(0) => return false,
+            Ok(n) => data = &data[n..],
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                let mut pfd = [PollFd::new(stream, PollFlags::OUT)];
+                if poll(
+                    &mut pfd,
+                    Some(&rustix::event::Timespec {
+                        tv_sec: 0,
+                        tv_nsec: 250_000_000,
+                    }),
+                )
+                .is_err()
+                {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+struct ActiveStream {
+    stream_id: u64,
+    window_id: u64,
+    window: Window,
+    opts: StreamOptions,
+    src_size: (i32, i32),
+    out_size: (u16, u16),
+    gpu: bool,
+    encoder_name: String,
+    ring: CaptureRing,
+    slot_busy: Arc<[AtomicBool; RING_SLOTS]>,
+    missed_while_busy: Arc<AtomicBool>,
+    force_idr: Arc<AtomicBool>,
+    frames_sent: Arc<AtomicU64>,
+    damage: DamageTrack,
+    last_sig: Option<Vec<smithay::backend::renderer::utils::CommitCounter>>,
+    started: Instant,
+    last_capture: Instant,
+    throttled: bool,
+    timer_armed: bool,
+    tx: SyncSender<EncoderJob>,
+    encoder_thread: Option<JoinHandle<()>>,
+    ws_hub: Option<Arc<WsHub>>,
+    ipc_delivery: Option<Arc<IpcDelivery>>,
+}
+
+impl ActiveStream {
+    fn shutdown(&mut self) {
+        let _ = self.tx.send(EncoderJob::Stop);
+        if let Some(handle) = self.encoder_thread.take() {
+            let _ = handle.join();
+        }
+        if let Some(delivery) = self.ipc_delivery.take() {
+            if let Ok(mut d) = Arc::try_unwrap(delivery) {
+                d.stop();
+            }
+        }
+        if let Some(ws) = self.ws_hub.take() {
+            if let Ok(mut hub) = Arc::try_unwrap(ws) {
+                hub.stop();
+            }
+        }
+    }
+
+    fn stop(mut self) {
+        self.shutdown();
+    }
+
+    fn mode_label(&self) -> &'static str {
+        match self.opts.mode {
+            StreamMode::Ipc(StreamFormat::Framed) => "ipc-framed",
+            StreamMode::Ipc(StreamFormat::Raw) => "ipc-raw",
+            StreamMode::WebSocket { .. } => "websocket",
+        }
+    }
+
+    fn info_json(&self) -> String {
+        let (ws_listen, ws_port, ws_clients) = match &self.ws_hub {
+            Some(ws) => {
+                let addr = ws.local_addr();
+                (
+                    json_str(&addr.to_string()),
+                    addr.port().to_string(),
+                    ws.client_count().to_string(),
+                )
+            }
+            None => ("null".to_string(), "null".to_string(), "0".to_string()),
+        };
+        format!(
+            "{{\"stream_id\":{},\"window_id\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{},\"encoder\":{},\"mode\":{},\"listen\":{ws_listen},\"port\":{ws_port},\"clients\":{ws_clients},\"frames\":{}}}",
+            self.stream_id,
+            self.window_id,
+            self.out_size.0,
+            self.out_size.1,
+            self.opts.fps,
+            self.gpu,
+            json_str(&self.encoder_name),
+            json_str(self.mode_label()),
+            self.frames_sent.load(Ordering::Relaxed),
+        )
+    }
+}
+
+impl Drop for ActiveStream {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+pub struct WindowStreamManager {
+    streams: Vec<ActiveStream>,
+    next_id: u64,
+    wake_tx: Option<LoopSender<StreamWake>>,
+}
+
+impl WindowStreamManager {
+    pub fn new(loop_handle: &LoopHandle<'static, JffState>) -> Self {
+        let (sender, receiver) = channel::<StreamWake>();
+        let wake_tx = match loop_handle.insert_source(receiver, |event, _, state| {
+            if let ChannelEvent::Msg(msg) = event {
+                match msg {
+                    StreamWake::Wake => {
+                        state.service_window_streams();
+                    }
+                    StreamWake::EncoderFailed(id, why) => {
+                        tracing::warn!("window-stream {id} encoder stopped: {why}");
+                        state.stop_window_stream(id);
+                    }
+                }
+            }
+        }) {
+            Ok(_) => Some(sender),
+            Err(err) => {
+                tracing::warn!("window-stream wakeup source failed: {err}");
+                None
+            }
+        };
+        Self {
+            streams: Vec::new(),
+            next_id: 1,
+            wake_tx,
+        }
+    }
+
+    pub fn list_json(&self) -> String {
+        let items: Vec<String> = self.streams.iter().map(ActiveStream::info_json).collect();
+        format!("{{\"ok\":true,\"streams\":[{}]}}\n", items.join(","))
+    }
+}
+
+fn drm_render_node_path(node: smithay::backend::drm::DrmNode) -> Result<String, String> {
+    if let Some(path) = node.dev_path() {
+        return Ok(path.to_string_lossy().into_owned());
+    }
+    let target = node.dev_id();
+    let entries =
+        std::fs::read_dir("/dev/dri").map_err(|err| format!("cannot list /dev/dri: {err}"))?;
+    for entry in entries.flatten() {
+        let path: PathBuf = entry.path();
+        if let Ok(meta) = std::fs::metadata(&path) {
+            use std::os::unix::fs::MetadataExt;
+            if meta.rdev() == target {
+                return Ok(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    Err("cannot locate DRM render node in /dev/dri".to_string())
+}
+
+fn allocate_gbm_ring(
+    gbm: &GbmDevice<DeviceFd>,
+    src_size: (i32, i32),
+    fourcc: Fourcc,
+    modifiers: &[Modifier],
+    linear_only: bool,
+) -> Result<CaptureRing, String> {
+    let mut flags = GbmBufferFlags::RENDERING;
+    if linear_only {
+        flags |= GbmBufferFlags::LINEAR;
+    }
+    let mods = if linear_only {
+        vec![Modifier::Linear]
+    } else {
+        modifiers.to_vec()
+    };
+    let mut allocator = GbmAllocator::new(gbm.clone(), flags);
+    let mut slots = Vec::with_capacity(RING_SLOTS);
+    for _ in 0..RING_SLOTS {
+        let bo = allocator
+            .create_buffer(src_size.0 as u32, src_size.1 as u32, fourcc, &mods)
+            .map_err(|err| format!("could not allocate GBM buffer: {err}"))?;
+        let dmabuf = bo
+            .export()
+            .map_err(|err| format!("could not export GBM buffer as dmabuf: {err}"))?;
+        let handle = dmabuf
+            .handles()
+            .next()
+            .ok_or_else(|| "exported dmabuf has no file descriptor".to_string())?;
+        let fd =
+            rustix::io::dup(handle).map_err(|err| format!("could not dup dmabuf fd: {err}"))?;
+        let mut offsets = [0u32; 4];
+        let mut pitches = [0u32; 4];
+        let mut nplanes = 0usize;
+        for (i, (off, stride)) in dmabuf.offsets().zip(dmabuf.strides()).take(4).enumerate() {
+            offsets[i] = off;
+            pitches[i] = stride;
+            nplanes = i + 1;
+        }
+        let modifier: u64 = dmabuf.format().modifier.into();
+        let size = rustix::fs::seek(&fd, rustix::fs::SeekFrom::End(0))
+            .unwrap_or(0)
+            .max(u64::from(pitches[0]) * src_size.1 as u64);
+        slots.push(GbmSlot {
+            _bo: bo,
+            dmabuf,
+            fd: Arc::new(fd),
+            size,
+            nplanes: nplanes as u32,
+            offsets,
+            pitches,
+            fourcc: fourcc as u32,
+            modifier,
+        });
+    }
+    Ok(CaptureRing::Gbm {
+        slots,
+        fourcc,
+        linear_only,
+    })
+}
+
+fn allocate_cpu_ring() -> CaptureRing {
+    CaptureRing::Cpu {
+        buffers: (0..RING_SLOTS)
+            .map(|_| Arc::new(Mutex::new(Vec::new())))
+            .collect(),
+    }
+}
+
+fn pick_vaapi_format(
+    renderer: &smithay::backend::renderer::gles::GlesRenderer,
+) -> Option<(Fourcc, Vec<Modifier>)> {
+    let render_formats = renderer.egl_context().dmabuf_render_formats();
+    for code in [Fourcc::Xrgb8888, Fourcc::Argb8888] {
+        let modifiers: Vec<Modifier> = render_formats
+            .iter()
+            .filter(|fmt| fmt.code == code)
+            .map(|fmt| fmt.modifier)
+            .collect();
+        if !modifiers.is_empty() {
+            return Some((code, modifiers));
+        }
+    }
+    None
+}
+
+fn open_and_probe_encoder(
+    state: &mut JffState,
+    window: &Window,
+    opts: &StreamOptions,
+) -> Result<
+    (
+        CaptureRing,
+        Encoder,
+        (i32, i32),
+        (u16, u16),
+        Option<Arc<EncodedAu>>,
+    ),
+    String,
+> {
+    let color = capture_color(&state.config);
+    let (elements, scale, size) = state.window_surface_elements(window, color, 1.0)?;
+    let src_size = (size.w, size.h);
+    let (out_w, out_h) = compute_output_size(src_size, opts.max_size);
+    let fps_hint = if opts.fps == 0 { 60 } else { opts.fps as i32 };
+    let bitrate = opts.bitrate_kbps.unwrap_or(0) as i32;
+    let qp = opts.qp.unwrap_or(DEFAULT_QP) as i32;
+
+    let mut vaapi_err: Option<String> = None;
+
+    if opts.codec != StreamCodec::X264 {
+        if let Backend::Tty(tty) = &mut state.backend {
+            if let Some(node) = tty.render_node() {
+                if let Ok(dev_path) = drm_render_node_path(node) {
+                    if let Some((fourcc, modifiers)) = pick_vaapi_format(&tty.renderer) {
+                        let gbm = tty.primary_gbm().clone();
+                        for linear in [false, true] {
+                            let Ok(mut ring) =
+                                allocate_gbm_ring(&gbm, src_size, fourcc, &modifiers, linear)
+                            else {
+                                continue;
+                            };
+                            let CaptureRing::Gbm { slots, .. } = &mut ring else {
+                                unreachable!();
+                            };
+                            if let Err(err) = render_to_dmabuf(
+                                state.backend.renderer(),
+                                &mut slots[0].dmabuf,
+                                src_size,
+                                scale,
+                                &elements,
+                                [0.0, 0.0, 0.0, 1.0],
+                            ) {
+                                vaapi_err = Some(err);
+                                continue;
+                            }
+                            let enc = Encoder::open_vaapi(
+                                &dev_path,
+                                src_size.0,
+                                src_size.1,
+                                out_w,
+                                out_h,
+                                fourcc as u32,
+                                fps_hint,
+                                bitrate,
+                                qp,
+                            );
+                            match enc {
+                                Ok(mut enc) => {
+                                    let mut cache = HeaderCache::default();
+                                    cache.seed_extradata(enc.extradata());
+                                    let mut first_au = None;
+                                    let s0 = &slots[0];
+                                    let probe = enc.push_dmabuf(
+                                        s0.fd.as_raw_fd(),
+                                        s0.size,
+                                        s0.nplanes,
+                                        &s0.offsets,
+                                        &s0.pitches,
+                                        s0.fourcc,
+                                        s0.modifier,
+                                        0,
+                                        true,
+                                        &mut |data, is_key, pts| {
+                                            let (norm, key) = cache.normalize(data, is_key);
+                                            first_au = Some(Arc::new(EncodedAu {
+                                                data: norm.into_owned(),
+                                                is_key: key,
+                                                width: out_w as u16,
+                                                height: out_h as u16,
+                                                pts_us: pts.max(0) as u64,
+                                            }));
+                                        },
+                                    );
+                                    match probe {
+                                        Ok(()) => {
+                                            return Ok((
+                                                ring,
+                                                enc,
+                                                src_size,
+                                                (out_w as u16, out_h as u16),
+                                                first_au,
+                                            ));
+                                        }
+                                        Err(err) => vaapi_err = Some(err),
+                                    }
+                                }
+                                Err(err) => vaapi_err = Some(err),
+                            }
+                        }
+                    } else {
+                        vaapi_err = Some("renderer offers no Argb8888/Xrgb8888 dmabuf".to_string());
+                    }
+                }
+            } else {
+                vaapi_err = Some("no DRM render node available".to_string());
+            }
+        } else {
+            vaapi_err = Some("VAAPI requires the TTY backend".to_string());
+        }
+    }
+
+    if opts.codec == StreamCodec::Vaapi {
+        return Err(vaapi_err.unwrap_or_else(|| "VAAPI encoder unavailable".to_string()));
+    }
+
+    // CPU fallback (libx264 ultrafast zerolatency)
+    let mut ring = allocate_cpu_ring();
+    let CaptureRing::Cpu { buffers } = &mut ring else {
+        unreachable!();
+    };
+    {
+        let mut buf = buffers[0].lock().unwrap_or_else(|e| e.into_inner());
+        render_to_rgba_into(
+            state.backend.renderer(),
+            src_size,
+            scale,
+            &elements,
+            [0.0, 0.0, 0.0, 1.0],
+            &mut buf,
+        )?;
+    }
+    let mut enc = Encoder::open_x264(src_size.0, src_size.1, out_w, out_h, fps_hint, bitrate, qp)
+        .map_err(|err| match vaapi_err {
+        Some(v) => format!("{err} (VAAPI also failed: {v})"),
+        None => err,
+    })?;
+    let mut cache = HeaderCache::default();
+    cache.seed_extradata(enc.extradata());
+    let mut first_au = None;
+    {
+        let buf = buffers[0].lock().unwrap_or_else(|e| e.into_inner());
+        enc.push_rgba(&buf, src_size.0 * 4, 0, true, &mut |data, is_key, pts| {
+            let (norm, key) = cache.normalize(data, is_key);
+            first_au = Some(Arc::new(EncodedAu {
+                data: norm.into_owned(),
+                is_key: key,
+                width: out_w as u16,
+                height: out_h as u16,
+                pts_us: pts.max(0) as u64,
+            }));
+        })?;
+    }
+    Ok((ring, enc, src_size, (out_w as u16, out_h as u16), first_au))
+}
+
+impl JffState {
+    /// Start a `window-stream` session and return `(stream_id, detach)`. Writes the initial JSON
+    /// line directly to `conn` before any binary data is sent.
+    pub(crate) fn start_window_stream(
+        &mut self,
+        conn: &UnixStream,
+        opts: StreamOptions,
+    ) -> Result<(u64, bool), String> {
+        let window = self.target_window(opts.target)?;
+        let window_id = window
+            .user_data()
+            .get::<crate::ipc::WindowId>()
+            .map(|id| id.0)
+            .ok_or_else(|| "window has no id".to_string())?;
+
+        let (ring, enc, src_size, out_size, initial_au) =
+            open_and_probe_encoder(self, &window, &opts)?;
+
+        let gpu = enc.is_vaapi();
+        let encoder_name = enc.codec_name().to_string();
+        let stream_id = self.window_streams.next_id;
+        self.window_streams.next_id += 1;
+
+        let slot_busy = Arc::new([
+            AtomicBool::new(false),
+            AtomicBool::new(false),
+            AtomicBool::new(false),
+        ]);
+        let missed_while_busy = Arc::new(AtomicBool::new(false));
+        let force_idr = Arc::new(AtomicBool::new(false));
+        let frames_sent = Arc::new(AtomicU64::new(u64::from(initial_au.is_some())));
+
+        let wake_tx = self.window_streams.wake_tx.clone();
+        let force_idr_cb = Arc::clone(&force_idr);
+        let wake_cb = wake_tx.clone();
+        let on_need_keyframe: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            force_idr_cb.store(true, Ordering::Release);
+            if let Some(tx) = &wake_cb {
+                let _ = tx.send(StreamWake::Wake);
+            }
+        });
+
+        let (ws_hub, ipc_delivery, json_reply, detach) = match opts.mode {
+            StreamMode::WebSocket { bind, detach } => {
+                let hub = Arc::new(
+                    WsHub::bind(bind, Arc::clone(&on_need_keyframe))
+                        .map_err(|err| format!("could not bind WebSocket {bind}: {err}"))?,
+                );
+                let local = hub.local_addr();
+                let reply = format!(
+                    "{{\"ok\":true,\"stream\":\"websocket\",\"stream_id\":{stream_id},\"id\":{window_id},\"listen\":{},\"port\":{},\"url\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{gpu},\"encoder\":{}}}\n",
+                    json_str(&local.to_string()),
+                    local.port(),
+                    json_str(&format!("ws://{local}")),
+                    out_size.0,
+                    out_size.1,
+                    opts.fps,
+                    json_str(&encoder_name),
+                );
+                let mut w = conn
+                    .try_clone()
+                    .map_err(|err| format!("cannot clone IPC socket: {err}"))?;
+                if !write_unix_all(&mut w, reply.as_bytes()) {
+                    return Err("client closed IPC socket before reply".to_string());
+                }
+                (Some(hub), None, reply, detach)
+            }
+            StreamMode::Ipc(fmt) => {
+                let fmt_str = match fmt {
+                    StreamFormat::Framed => "framed",
+                    StreamFormat::Raw => "raw",
+                };
+                let reply = format!(
+                    "{{\"ok\":true,\"stream\":\"window\",\"stream_id\":{stream_id},\"id\":{window_id},\"format\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{gpu},\"encoder\":{}}}\n",
+                    json_str(fmt_str),
+                    out_size.0,
+                    out_size.1,
+                    opts.fps,
+                    json_str(&encoder_name),
+                );
+                // Write the initial JSON line synchronously BEFORE spawning the binary delivery
+                // thread so the JSON header strictly precedes any H.264 bytes.
+                let mut w = conn
+                    .try_clone()
+                    .map_err(|err| format!("cannot clone IPC socket: {err}"))?;
+                if !write_unix_all(&mut w, reply.as_bytes()) {
+                    return Err("client closed IPC socket before reply".to_string());
+                }
+                let delivery = Arc::new(IpcDelivery::start(
+                    w,
+                    fmt,
+                    initial_au,
+                    Arc::clone(&on_need_keyframe),
+                ));
+                (None, Some(delivery), reply, false)
+            }
+        };
+
+        let cpu_buffers: Option<Vec<Arc<Mutex<Vec<u8>>>>> = match &ring {
+            CaptureRing::Cpu { buffers } => Some(buffers.clone()),
+            CaptureRing::Gbm { .. } => None,
+        };
+
+        let (tx, rx) = mpsc::sync_channel::<EncoderJob>(8);
+        let busy_bg = Arc::clone(&slot_busy);
+        let missed_bg = Arc::clone(&missed_while_busy);
+        let frames_bg = Arc::clone(&frames_sent);
+        let ws_bg = ws_hub.clone();
+        let ipc_bg = ipc_delivery.clone();
+        let wake_bg = wake_tx;
+        let need_idr_bg = Arc::clone(&on_need_keyframe);
+
+        struct Emitter {
+            cur_w: u16,
+            cur_h: u16,
+            cache: HeaderCache,
+            frames_bg: Arc<AtomicU64>,
+            ws_bg: Option<Arc<WsHub>>,
+            ipc_bg: Option<Arc<IpcDelivery>>,
+            need_idr_bg: Arc<dyn Fn() + Send + Sync>,
+        }
+
+        impl Emitter {
+            fn emit(&mut self, data: &[u8], is_key: bool, pts: i64) {
+                let (norm, key) = self.cache.normalize(data, is_key);
+                let au = Arc::new(EncodedAu {
+                    data: norm.into_owned(),
+                    is_key: key,
+                    width: self.cur_w,
+                    height: self.cur_h,
+                    pts_us: pts.max(0) as u64,
+                });
+                self.frames_bg.fetch_add(1, Ordering::Relaxed);
+                if let Some(ws) = &self.ws_bg {
+                    ws.broadcast(&au);
+                }
+                if let Some(ipc) = &self.ipc_bg {
+                    ipc.push(&au, &*self.need_idr_bg);
+                }
+            }
+        }
+
+        let encoder_thread = thread::Builder::new()
+            .name(format!("jff-enc-{stream_id}"))
+            .spawn(move || {
+                let mut enc = enc;
+                let mut cache = HeaderCache::default();
+                cache.seed_extradata(enc.extradata());
+                let mut emitter = Emitter {
+                    cur_w: out_size.0,
+                    cur_h: out_size.1,
+                    cache,
+                    frames_bg,
+                    ws_bg,
+                    ipc_bg,
+                    need_idr_bg,
+                };
+
+                while let Ok(job) = rx.recv() {
+                    match job {
+                        EncoderJob::Stop => break,
+                        EncoderJob::Reconfigure {
+                            encoder,
+                            out_w,
+                            out_h,
+                        } => {
+                            enc = *encoder;
+                            emitter.cur_w = out_w;
+                            emitter.cur_h = out_h;
+                            emitter.cache = HeaderCache::default();
+                            emitter.cache.seed_extradata(enc.extradata());
+                        }
+                        EncoderJob::DmabufFrame {
+                            slot,
+                            fd,
+                            size,
+                            nplanes,
+                            offsets,
+                            pitches,
+                            fourcc,
+                            modifier,
+                            pts_us,
+                            force_idr,
+                        } => {
+                            let res = enc.push_dmabuf(
+                                fd.as_raw_fd(),
+                                size,
+                                nplanes,
+                                &offsets,
+                                &pitches,
+                                fourcc,
+                                modifier,
+                                pts_us,
+                                force_idr,
+                                &mut |d, k, p| emitter.emit(d, k, p),
+                            );
+                            busy_bg[slot].store(false, Ordering::Release);
+                            if missed_bg.swap(false, Ordering::AcqRel) {
+                                if let Some(tx) = &wake_bg {
+                                    let _ = tx.send(StreamWake::Wake);
+                                }
+                            }
+                            if let Err(err) = res {
+                                if let Some(tx) = &wake_bg {
+                                    let _ = tx.send(StreamWake::EncoderFailed(stream_id, err));
+                                }
+                                break;
+                            }
+                        }
+                        EncoderJob::CpuFrame {
+                            slot,
+                            stride,
+                            pts_us,
+                            force_idr,
+                        } => {
+                            let res = if let Some(bufs) = &cpu_buffers {
+                                let guard = bufs[slot].lock().unwrap_or_else(|e| e.into_inner());
+                                enc.push_rgba(&guard, stride, pts_us, force_idr, &mut |d, k, p| {
+                                    emitter.emit(d, k, p)
+                                })
+                            } else {
+                                Err("CPU frame sent to GPU encoder".to_string())
+                            };
+                            busy_bg[slot].store(false, Ordering::Release);
+                            if missed_bg.swap(false, Ordering::AcqRel) {
+                                if let Some(tx) = &wake_bg {
+                                    let _ = tx.send(StreamWake::Wake);
+                                }
+                            }
+                            if let Err(err) = res {
+                                if let Some(tx) = &wake_bg {
+                                    let _ = tx.send(StreamWake::EncoderFailed(stream_id, err));
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+            .map_err(|err| format!("could not spawn encoder thread: {err}"))?;
+
+        let now = Instant::now();
+        // Kick the window with a frame callback in case it was off-workspace or occluded.
+        if let Some(output) = self.outputs.first() {
+            let time = self.start_time.elapsed();
+            window.send_frame(output, time, Some(Duration::ZERO), |_, _| {
+                Some(output.clone())
+            });
+        }
+        let _ = json_reply;
+        self.window_streams.streams.push(ActiveStream {
+            stream_id,
+            window_id,
+            window,
+            opts,
+            src_size,
+            out_size,
+            gpu,
+            encoder_name,
+            ring,
+            slot_busy,
+            missed_while_busy,
+            force_idr,
+            frames_sent,
+            damage: DamageTrack::default(),
+            last_sig: None,
+            started: now,
+            last_capture: now,
+            throttled: false,
+            timer_armed: false,
+            tx,
+            encoder_thread: Some(encoder_thread),
+            ws_hub,
+            ipc_delivery,
+        });
+
+        Ok((stream_id, detach))
+    }
+
+    /// Stop a single active window stream by `stream_id`. Returns `true` if found.
+    pub fn stop_window_stream(&mut self, stream_id: u64) -> bool {
+        if let Some(pos) = self
+            .window_streams
+            .streams
+            .iter()
+            .position(|s| s.stream_id == stream_id)
+        {
+            let stream = self.window_streams.streams.remove(pos);
+            stream.stop();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Stop active window streams matching `stream_id` or `window_id` (or all when `None`).
+    /// Returns how many were stopped.
+    pub fn stop_window_streams_matching(&mut self, id: Option<u64>) -> usize {
+        let mut stopped = 0;
+        let mut i = 0;
+        while i < self.window_streams.streams.len() {
+            let matches = match id {
+                None => true,
+                Some(target) => {
+                    self.window_streams.streams[i].stream_id == target
+                        || self.window_streams.streams[i].window_id == target
+                }
+            };
+            if matches {
+                let stream = self.window_streams.streams.remove(i);
+                stream.stop();
+                stopped += 1;
+            } else {
+                i += 1;
+            }
+        }
+        stopped
+    }
+
+    /// Capture and encode new frames for all active window streams. Called once per event-loop
+    /// tick and on wakeup.
+    pub fn service_window_streams(&mut self) {
+        if self.window_streams.streams.is_empty() {
+            return;
+        }
+        let mut streams = std::mem::take(&mut self.window_streams.streams);
+        let mut i = 0;
+        while i < streams.len() {
+            let keep = self.service_one_window_stream(&mut streams[i]);
+            if keep {
+                i += 1;
+            } else {
+                let dead = streams.remove(i);
+                dead.stop();
+            }
+        }
+        self.window_streams.streams = streams;
+    }
+
+    fn service_one_window_stream(&mut self, s: &mut ActiveStream) -> bool {
+        if !s.window.alive() || self.desk.find_by(|w| *w == s.window).is_none() {
+            return false;
+        }
+
+        // In WebSocket mode, skip rendering/encoding while no remote client is connected.
+        if let Some(ws) = &s.ws_hub {
+            if ws.client_count() == 0 {
+                return true;
+            }
+        }
+
+        let color = capture_color(&self.config);
+        let Ok((elements, scale, size)) = self.window_surface_elements(&s.window, color, 1.0)
+        else {
+            // Session locked or window temporarily has no size: keep alive without capturing.
+            return true;
+        };
+        let new_src = (size.w, size.h);
+        if new_src != s.src_size {
+            if !self.reconfigure_window_stream(s, new_src) {
+                return false;
+            }
+        }
+
+        let force_idr = s.force_idr.load(Ordering::Acquire);
+        let sig = window_signature(&s.window);
+        let changed = s.last_sig.as_ref() != Some(&sig);
+        if !changed && !force_idr && !s.throttled {
+            return true;
+        }
+
+        let now = Instant::now();
+        if s.opts.fps > 0 && !force_idr {
+            let min_interval = Duration::from_nanos(1_000_000_000 / u64::from(s.opts.fps));
+            let next_at = s.last_capture + min_interval;
+            if now < next_at {
+                s.throttled = true;
+                if !s.timer_armed {
+                    s.timer_armed = true;
+                    let sid = s.stream_id;
+                    let delay = next_at - now;
+                    let _ = self.loop_handle.insert_source(
+                        Timer::from_duration(delay),
+                        move |_, _, state| {
+                            if let Some(st) = state
+                                .window_streams
+                                .streams
+                                .iter_mut()
+                                .find(|st| st.stream_id == sid)
+                            {
+                                st.timer_armed = false;
+                            }
+                            TimeoutAction::Drop
+                        },
+                    );
+                }
+                return true;
+            }
+        }
+
+        let Some(slot_idx) = (0..RING_SLOTS).find(|&idx| !s.slot_busy[idx].load(Ordering::Acquire))
+        else {
+            s.missed_while_busy.store(true, Ordering::Release);
+            return true;
+        };
+
+        let damage = s.damage.advance(new_src, scale, &elements);
+        if damage.is_empty() && !force_idr {
+            s.last_sig = Some(sig);
+            s.throttled = false;
+            return true;
+        }
+
+        let pts_us = s.started.elapsed().as_micros() as i64;
+        let used_idr = s.force_idr.swap(false, Ordering::AcqRel);
+
+        let job = match &mut s.ring {
+            CaptureRing::Gbm { slots, .. } => {
+                let slot = &mut slots[slot_idx];
+                if let Err(err) = render_to_dmabuf(
+                    self.backend.renderer(),
+                    &mut slot.dmabuf,
+                    new_src,
+                    scale,
+                    &elements,
+                    [0.0, 0.0, 0.0, 1.0],
+                ) {
+                    tracing::warn!("window-stream {} GPU render failed: {err}", s.stream_id);
+                    s.damage.reset();
+                    return true;
+                }
+                EncoderJob::DmabufFrame {
+                    slot: slot_idx,
+                    fd: Arc::clone(&slot.fd),
+                    size: slot.size,
+                    nplanes: slot.nplanes,
+                    offsets: slot.offsets,
+                    pitches: slot.pitches,
+                    fourcc: slot.fourcc,
+                    modifier: slot.modifier,
+                    pts_us,
+                    force_idr: used_idr,
+                }
+            }
+            CaptureRing::Cpu { buffers } => {
+                {
+                    let mut buf = buffers[slot_idx].lock().unwrap_or_else(|e| e.into_inner());
+                    if let Err(err) = render_to_rgba_into(
+                        self.backend.renderer(),
+                        new_src,
+                        scale,
+                        &elements,
+                        [0.0, 0.0, 0.0, 1.0],
+                        &mut buf,
+                    ) {
+                        tracing::warn!("window-stream {} render failed: {err}", s.stream_id);
+                        s.damage.reset();
+                        return true;
+                    }
+                }
+                EncoderJob::CpuFrame {
+                    slot: slot_idx,
+                    stride: new_src.0 * 4,
+                    pts_us,
+                    force_idr: used_idr,
+                }
+            }
+        };
+
+        s.slot_busy[slot_idx].store(true, Ordering::Release);
+        if s.tx.try_send(job).is_err() {
+            s.slot_busy[slot_idx].store(false, Ordering::Release);
+            if used_idr {
+                s.force_idr.store(true, Ordering::Release);
+            }
+            return false;
+        }
+
+        s.last_sig = Some(sig);
+        s.last_capture = now;
+        s.throttled = false;
+
+        // Keep frame callbacks flowing to the streamed window even when hidden, on another
+        // workspace, covered by another window, or with monitors off.
+        if changed {
+            if let Some(output) = self.outputs.first() {
+                let time = self.start_time.elapsed();
+                s.window
+                    .send_frame(output, time, Some(Duration::ZERO), |_, _| {
+                        Some(output.clone())
+                    });
+            }
+        }
+        true
+    }
+
+    fn reconfigure_window_stream(&mut self, s: &mut ActiveStream, new_src: (i32, i32)) -> bool {
+        let (out_w, out_h) = compute_output_size(new_src, s.opts.max_size);
+        let fps_hint = if s.opts.fps == 0 {
+            60
+        } else {
+            s.opts.fps as i32
+        };
+        let bitrate = s.opts.bitrate_kbps.unwrap_or(0) as i32;
+        let qp = s.opts.qp.unwrap_or(DEFAULT_QP) as i32;
+
+        match &s.ring {
+            CaptureRing::Gbm {
+                fourcc,
+                linear_only,
+                ..
+            } => {
+                let (fourcc, linear_only) = (*fourcc, *linear_only);
+                if let Backend::Tty(tty) = &self.backend {
+                    if let Some(node) = tty.render_node() {
+                        if let Ok(dev_path) = drm_render_node_path(node) {
+                            let modifiers: Vec<Modifier> = tty
+                                .renderer
+                                .egl_context()
+                                .dmabuf_render_formats()
+                                .iter()
+                                .filter(|fmt| fmt.code == fourcc)
+                                .map(|fmt| fmt.modifier)
+                                .collect();
+                            if let (Ok(new_ring), Ok(new_enc)) = (
+                                allocate_gbm_ring(
+                                    tty.primary_gbm(),
+                                    new_src,
+                                    fourcc,
+                                    &modifiers,
+                                    linear_only,
+                                ),
+                                Encoder::open_vaapi(
+                                    &dev_path,
+                                    new_src.0,
+                                    new_src.1,
+                                    out_w,
+                                    out_h,
+                                    fourcc as u32,
+                                    fps_hint,
+                                    bitrate,
+                                    qp,
+                                ),
+                            ) {
+                                s.ring = new_ring;
+                                s.src_size = new_src;
+                                s.out_size = (out_w as u16, out_h as u16);
+                                s.damage.reset();
+                                s.force_idr.store(true, Ordering::Release);
+                                return s
+                                    .tx
+                                    .send(EncoderJob::Reconfigure {
+                                        encoder: Box::new(new_enc),
+                                        out_w: out_w as u16,
+                                        out_h: out_h as u16,
+                                    })
+                                    .is_ok();
+                            }
+                        }
+                    }
+                }
+                false
+            }
+            CaptureRing::Cpu { .. } => {
+                let Ok(new_enc) =
+                    Encoder::open_x264(new_src.0, new_src.1, out_w, out_h, fps_hint, bitrate, qp)
+                else {
+                    return false;
+                };
+                s.src_size = new_src;
+                s.out_size = (out_w as u16, out_h as u16);
+                s.damage.reset();
+                s.force_idr.store(true, Ordering::Release);
+                s.tx.send(EncoderJob::Reconfigure {
+                    encoder: Box::new(new_enc),
+                    out_w: out_w as u16,
+                    out_h: out_h as u16,
+                })
+                .is_ok()
+            }
+        }
+    }
+}

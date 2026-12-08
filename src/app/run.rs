@@ -379,6 +379,7 @@ pub fn run() -> anyhow::Result<()> {
         state.refresh_capture_colors();
         state.service_image_copy();
         state.service_wlr_screencopy();
+        state.service_window_streams();
         // Last, so the frame is made from the state the steps above settled. A monitor draws
         // here only if something asked for it (commit, input, animation, vblank).
         state.redraw_queued_outputs();

@@ -31,6 +31,7 @@ pub mod stash;
 pub mod stats;
 pub mod tabs;
 pub mod window_anim;
+pub mod window_stream;
 pub mod workspaces;
 pub mod x11_pid;
 pub mod xwayland;
