@@ -1321,13 +1321,25 @@ impl JffState {
         let open_style = self.config.window_open_style();
         let now = std::time::Instant::now();
         if let Some(plan) = overview_here {
-            // the monitor showing the overview draws thumbnails instead of windows
+            // the monitor showing the overview draws thumbnails instead of windows, and its
+            // output views as thumbnails of their outputs
+            let view_frame = crate::feature::output_views::render::ViewFrame {
+                desk: &self.desk,
+                config: &self.config,
+                focused: self.focused_window.as_ref(),
+                host: rect,
+                scale,
+                color,
+                now,
+                animate: false,
+            };
             elements.extend(overview_elements(
                 &mut *renderer,
                 plan,
                 origin,
                 blur_config,
                 snapshot.as_ref(),
+                Some((&self.output_views, &view_frame)),
             ));
         } else {
             if screen {

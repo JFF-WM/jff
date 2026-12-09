@@ -249,6 +249,8 @@ impl JffState {
         }
         // Clients of zones hear about moved members and a resized zone.
         self.zones_sync();
+        // Views attached to a window go where the window is.
+        self.sync_anchored_views();
         self.refresh_window_outputs();
         // Needs &mut self, so it has to happen before the backend is borrowed. May end the overview.
         let overview = self.overview_plan();
@@ -423,6 +425,7 @@ impl JffState {
                         origin,
                         blur,
                         snapshot.as_ref(),
+                        None,
                     ));
                 } else {
                     let radius = self.config.radius();

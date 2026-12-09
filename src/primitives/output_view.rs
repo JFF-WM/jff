@@ -245,3 +245,55 @@ impl Pending {
         Some((since + DEBOUNCE_MS).saturating_sub(now).max(1))
     }
 }
+
+/// Where a view goes when it is attached to a window whose rectangle on the monitor is `room`.
+///
+/// A followed view (`fixed` false) fills the window, and its output follows (`follow_size`).
+/// A view with a fixed output keeps its size 1:1 in the middle of the window when it fits, and
+/// otherwise is scaled down, keeping the proportions, to the biggest that fits, in the middle.
+pub fn attach_rect(room: Rect, output: (i32, i32), fixed: bool) -> Rect {
+    if !fixed {
+        return room;
+    }
+    let (ow, oh) = (output.0.max(1), output.1.max(1));
+    if ow <= room.2 && oh <= room.3 {
+        return place((ow, oh), room);
+    }
+    if room.2 <= 0 || room.3 <= 0 {
+        return (room.0, room.1, 1, 1);
+    }
+    let factor = (f64::from(room.2) / f64::from(ow)).min(f64::from(room.3) / f64::from(oh));
+    let w = ((f64::from(ow) * factor).round() as i32).clamp(1, room.2);
+    let h = ((f64::from(oh) * factor).round() as i32).clamp(1, room.3);
+    place((w, h), room)
+}
+
+#[cfg(test)]
+mod attach_tests {
+    use super::attach_rect;
+
+    #[test]
+    fn followed_view_fills_the_window() {
+        assert_eq!(
+            attach_rect((10, 20, 800, 600), (640, 480), false),
+            (10, 20, 800, 600)
+        );
+    }
+
+    #[test]
+    fn fixed_output_that_fits_is_centred_one_to_one() {
+        assert_eq!(
+            attach_rect((0, 0, 1000, 800), (640, 360), true),
+            (180, 220, 640, 360)
+        );
+    }
+
+    #[test]
+    fn fixed_output_that_does_not_fit_is_scaled_and_centred() {
+        // 1280x720 into 640x640: 640x360, centred vertically.
+        assert_eq!(
+            attach_rect((100, 100, 640, 640), (1280, 720), true),
+            (100, 240, 640, 360)
+        );
+    }
+}

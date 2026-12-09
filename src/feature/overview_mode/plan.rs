@@ -8,6 +8,7 @@ impl JffState {
     pub fn overview_plan(&mut self) -> Option<OverviewPlan> {
         crate::zone!("overview_plan");
         self.overview_tick();
+        self.sync_overview_views();
         self.switcher_retarget(false);
         // The wall only exists while a thumbnail is dragged.
         let wall_cells = if self.overview_dragging() {
@@ -331,10 +332,31 @@ impl JffState {
                 .collect(),
             None => Vec::new(),
         };
+        // The output views' thumbnails, from where the view really is on the monitor to its
+        // slot in the grid, like a window's.
+        let view_thumbs: Vec<(u32, Thumb)> = self
+            .overview_view_slots()
+            .into_iter()
+            .map(|(id, grid)| {
+                let real = self.output_views.get(id).map_or(grid, |view| Thumb {
+                    pos: (view.rect.0, view.rect.1),
+                    size: (view.rect.2, view.rect.3),
+                    scale: 1.0,
+                });
+                let mut thumb = overview::lerp_thumb(real, grid, t);
+                thumb.pos.0 += pan;
+                (id, thumb)
+            })
+            .collect();
+        let selected_view = ov
+            .selected_view
+            .filter(|_| ov.search.app_selected.is_none())
+            .and_then(|id| view_thumbs.iter().position(|(v, _)| *v == id));
+        // A view under the pointer is the selection: no window shows its title or close button.
         let selected = ov
             .selected
             .as_ref()
-            .filter(|_| ov.search.app_selected.is_none())
+            .filter(|_| ov.search.app_selected.is_none() && selected_view.is_none())
             .and_then(|s| thumbs.iter().position(|(w, _)| w == s));
 
         let close = selected
@@ -395,6 +417,39 @@ impl JffState {
             })
             .map(|(i, _)| i)
             .collect();
+        // A view attached to a window is drawn on that window's thumbnail, where it sits on the
+        // desk shrunk by the thumbnail's ratio, in front of it (it has no cell of its own).
+        let mut anchored_views: Vec<(u32, Thumb, usize)> = Vec::new();
+        for (id, anchor, rect) in self.anchored_views() {
+            let Some(i) = thumbs.iter().position(|(window, _)| *window == anchor) else {
+                continue;
+            };
+            let Some(entry) = self.desk.find_by(|w| *w == anchor) else {
+                continue;
+            };
+            if hidden_tabs.contains(&i) {
+                continue;
+            }
+            let thumb = thumbs[i].1;
+            let size = entry.window.geometry().size;
+            let (sx, sy) = (
+                f64::from(thumb.size.0) / f64::from(size.w.max(1)),
+                f64::from(thumb.size.1) / f64::from(size.h.max(1)),
+            );
+            let scaled = |value: i32, ratio: f64| (f64::from(value) * ratio).round() as i32;
+            anchored_views.push((
+                id,
+                Thumb {
+                    pos: (
+                        thumb.pos.0 + scaled(rect.0 - entry.pos.0, sx),
+                        thumb.pos.1 + scaled(rect.1 - entry.pos.1, sy),
+                    ),
+                    size: (scaled(rect.2, sx).max(1), scaled(rect.3, sy).max(1)),
+                    scale: thumb.scale,
+                },
+                i,
+            ));
+        }
         // The strip of a tabbed container goes where it is in the container, in its cell.
         let carried_id = group_drag.map(|(id, ..)| id);
         let mut tab_strips = Vec::new();
@@ -452,6 +507,9 @@ impl JffState {
             tab_strips,
             tab_thumbs,
             selected,
+            view_thumbs,
+            anchored_views,
+            selected_view,
             dragged,
             dragged_with,
             cells: cell_plans,

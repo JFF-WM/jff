@@ -167,7 +167,7 @@ impl JffState {
     }
 
     /// Whether the window of `entry` has a size and sits on the monitor at `rect`.
-    fn window_is_on(&self, entry: &crate::desk::Entry<Window>, rect: Rect) -> bool {
+    pub(crate) fn window_is_on(&self, entry: &crate::desk::Entry<Window>, rect: Rect) -> bool {
         let size = entry.window.geometry().size;
         size.w > 0 && size.h > 0 && self.rect_for_window(entry.pos, (size.w, size.h)) == rect
     }
@@ -255,11 +255,14 @@ impl JffState {
         pointer.frame(self);
 
         let grab_serial = SERIAL_COUNTER.next_serial();
+        let views = self.overview_view_items(&output);
         self.overview = Some(Overview {
             output,
             visible: windows.clone(),
             windows,
             selected,
+            views,
+            selected_view: None,
             previous_focus: focused,
             pressed: None,
             press_on_close: false,
@@ -417,6 +420,38 @@ impl JffState {
                 .collect();
         }
         ov.visible.iter().cloned().zip(thumbs).collect()
+    }
+
+    /// Place of every output view in the overview, without the open and close animation: the
+    /// id of the view and its thumbnail. Empty where the views are not shown (the switcher,
+    /// while something is typed).
+    pub(super) fn overview_view_slots(&self) -> Vec<(u32, Thumb)> {
+        let Some(ov) = self.overview.as_ref().filter(|ov| ov.shows_views()) else {
+            return Vec::new();
+        };
+        let groups = self.overview_groups();
+        let (_, _, thumbs) =
+            overview_arrangement(ov, self.config.switcher().thumbnail_height, &groups);
+        ov.views.iter().map(|view| view.id).zip(thumbs).collect()
+    }
+
+    /// Follow the views that come and go while the overview is open: a view made or removed,
+    /// or moved to another workspace, changes what the grid holds.
+    pub(super) fn sync_overview_views(&mut self) {
+        let Some(output) = self.overview.as_ref().map(|ov| ov.output.clone()) else {
+            return;
+        };
+        let items = self.overview_view_items(&output);
+        if let Some(ov) = self.overview.as_mut() {
+            if ov.views != items {
+                ov.views = items;
+            }
+            if let Some(id) = ov.selected_view {
+                if !ov.views.iter().any(|view| view.id == id) {
+                    ov.selected_view = None;
+                }
+            }
+        }
     }
 
     /// Aim the switcher's row at the selected window. Does nothing while it is already headed

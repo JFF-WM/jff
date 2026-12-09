@@ -760,6 +760,7 @@ dependencies = [
  "tracy-client",
  "wayland-backend",
  "wayland-client",
+ "wayland-protocols",
  "wayland-protocols-experimental",
  "wayland-scanner",
  "xcursor",

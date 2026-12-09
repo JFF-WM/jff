@@ -1148,6 +1148,8 @@ impl JffState {
     /// pass, once everything the pass did (commits, input, vblanks) has been applied.
     pub fn redraw_queued_outputs(&mut self) {
         crate::zone!("redraw_queued_outputs");
+        // Views attached to a window go where the window is before anything reads their place.
+        self.sync_anchored_views();
         let queued: Vec<(OutputKey, bool)> = match &self.backend {
             Backend::Tty(tty) => tty
                 .outputs

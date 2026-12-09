@@ -77,6 +77,9 @@
 //! output remove NAME         remove a virtual monitor `output create` made, its windows move to the other monitors
 //! output-container create [WxH]  make a view on the monitor under the pointer with a virtual output of its own that no monitor is laid out beside (4 views at most): without a size the output follows the view (60% of the monitor), with one it keeps that size, reply `{"ok":true,"container":1,"output":"TRANSIENT-0","width":1152,"height":648}`
 //! output-container resize ID WxH  resize a view (its top left stays, it is kept on its monitor), a followed output takes the new size once the size stood still for 80 ms, a fixed one is scaled, reply `{"ok":true,"container":1,"width":900,"height":500}`
+//! output-container window [WxH]  a view that is a window: it makes the view and a toplevel for it (jff opens it itself, app id `jff-view-ID`) that opens like any window, in a tile or a tab, with the view drawn in its middle, closing either ends both, reply as `create` plus `"app_id"`
+//! output-container attach ID|NAME [WINDOW]  draw a view in the middle of a window (the focused one without an id), in front of it: the window is an ordinary one, a tile or a tab, and the view goes where it goes, parked while the window is not on screen, a followed output takes the window's size, a fixed one stays 1:1 in the middle or is scaled down to fit, reply `{"ok":true,"container":1,"window":42}`
+//! output-container detach ID|NAME  let a view go of its window, it stays where it is
 //! output-container remove ID|NAME  end a view and its output, the windows on it go to the monitor it was on
 //! output-container list      the views, reply `{"ok":true,"views":[{"id":1,"output":"TRANSIENT-0","host":"DP-1","x":384,"y":216,"width":1152,"height":648,"output_width":1152,"output_height":648,"fixed":false,"shown":true}]}`, `shown` is whether the view is drawn now (not under a fullscreen window, not in the overview)`
 //! output-scale MONITOR [SCALE]  the scale of a monitor (0.25 to 10): read it, or set it, reply `{"ok":true,"output":"DP-1","scale":1.5}`. Only the picture is drawn again at the new scale: the monitor is not lit again (no blink, nothing leaves it) and windows and panels are fitted to the new size. It is the `scale` of `output "NAME" { }` at runtime, so it lasts until the config is reloaded (put it in the config to keep it)
@@ -802,6 +805,14 @@ pub enum Request {
     OutputContainerResize(String, (i32, i32)),
     /// `output-container remove ID|NAME`: end a view and its output.
     OutputContainerRemove(String),
+    /// `output-container window [WxH]`: a view that is a window (a toplevel jff opens for it,
+    /// the view is attached to).
+    OutputContainerWindow(Option<(i32, i32)>),
+    /// `output-container attach ID|NAME [WINDOW]`: draw a view in the middle of a window (the
+    /// focused one without an id), and keep it there.
+    OutputContainerAttach(String, Option<u64>),
+    /// `output-container detach ID|NAME`: let a view go of its window.
+    OutputContainerDetach(String),
     /// `output-container list`: the output views, as JSON.
     OutputContainerList,
     /// `output-scale MONITOR [SCALE]`: read or set the scale of a lit monitor, without lighting it again.
@@ -1215,10 +1226,26 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 parse_output_size(size)?,
             ));
         }
+        ("output-container", ["window"]) => return Ok(Request::OutputContainerWindow(None)),
+        ("output-container", ["window", size @ ..]) if size.len() <= 2 => {
+            return Ok(Request::OutputContainerWindow(Some(parse_output_size(size)?)));
+        }
+        ("output-container", ["attach", key]) => {
+            return Ok(Request::OutputContainerAttach(key.to_string(), None));
+        }
+        ("output-container", ["attach", key, window]) => {
+            let window = window
+                .parse::<u64>()
+                .map_err(|_| format!("{window:?} is not a window id"))?;
+            return Ok(Request::OutputContainerAttach(key.to_string(), Some(window)));
+        }
+        ("output-container", ["detach", key]) => {
+            return Ok(Request::OutputContainerDetach(key.to_string()));
+        }
         ("output-container", ["list"]) => return Ok(Request::OutputContainerList),
         ("output-container", _) => {
             return Err(
-                "output-container needs create [WxH], resize ID WxH, remove ID|NAME or list"
+                "output-container needs create [WxH], window [WxH], resize ID WxH, attach ID|NAME [WINDOW], detach ID|NAME, remove ID|NAME or list"
                     .to_string(),
             );
         }
@@ -2087,6 +2114,29 @@ impl JffState {
                     "{{\"ok\":true,\"container\":{id},\"output\":{}}}\n",
                     json_str(&output)
                 ))
+            }
+            Request::OutputContainerWindow(size) => {
+                let (made, app_id) = self.create_output_view_window(size)?;
+                Ok(format!(
+                    "{{\"ok\":true,\"container\":{},\"output\":{},\"width\":{},\"height\":{},\"app_id\":{}}}\n",
+                    made.id,
+                    json_str(&made.output),
+                    made.size.0,
+                    made.size.1,
+                    json_str(&app_id),
+                ))
+            }
+            Request::OutputContainerAttach(key, window) => {
+                let window = self.target_window(window)?;
+                let (id, window_id) = self.attach_output_view(&key, &window)?;
+                Ok(format!(
+                    "{{\"ok\":true,\"container\":{id},\"window\":{}}}\n",
+                    window_id.map_or_else(|| "null".to_string(), |id| id.to_string()),
+                ))
+            }
+            Request::OutputContainerDetach(key) => {
+                let id = self.detach_output_view(&key)?;
+                Ok(format!("{{\"ok\":true,\"container\":{id}}}\n"))
             }
             Request::OutputContainerList => Ok(self.output_views_json()),
             Request::OutputRemove(name) => {

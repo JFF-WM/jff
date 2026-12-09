@@ -322,12 +322,24 @@ pub(super) fn collect_scene_elements(
         // Set when a window in front hides everything behind it, see `hides_everything`.
         let mut hidden_below = false;
         if let Some(plan) = overview_here {
+            // The output views of the monitor are thumbnails of their outputs in the grid.
+            let view_frame = crate::feature::output_views::render::ViewFrame {
+                desk,
+                config,
+                focused,
+                host: rect,
+                scale,
+                color,
+                now: anim_now,
+                animate: false,
+            };
             elements.extend(overview_elements(
                 &mut *renderer,
                 plan,
                 origin,
                 blur,
                 snapshot.as_ref(),
+                Some((views, &view_frame)),
             ));
         } else {
             let radius = config.radius();

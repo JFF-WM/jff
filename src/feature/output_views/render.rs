@@ -62,6 +62,20 @@ pub(crate) fn view_elements(
     cover: bool,
     out: &mut Vec<JffElement>,
 ) {
+    view_elements_at(renderer, view, view.rect, frame, cover, out);
+}
+
+/// [`view_elements`] with the view drawn in `rect` of the monitor instead of at its own place:
+/// the overview shows a view as a thumbnail this way. The picture is the same live one, cut
+/// and scaled to `rect` (`rules::fit`).
+pub(crate) fn view_elements_at(
+    renderer: &mut GlesRenderer,
+    view: &OutputView,
+    rect: Rect,
+    frame: &ViewFrame<'_>,
+    cover: bool,
+    out: &mut Vec<JffElement>,
+) {
     let ViewFrame {
         desk,
         config,
@@ -73,7 +87,7 @@ pub(crate) fn view_elements(
         animate: frame_animates,
     } = *frame;
     let area = output_rect(&view.output);
-    let fit = rules::fit(view.rect, (area.2, area.3));
+    let fit = rules::fit(rect, (area.2, area.3));
     let origin: Point<i32, Logical> = (area.0, area.1).into();
     let popup_radius = config.popup_radius();
     let mut local: Vec<JffElement> = Vec::new();
@@ -171,7 +185,7 @@ pub(crate) fn view_elements(
     }
 
     let offset: Point<i32, Physical> =
-        Point::<i32, Logical>::from((view.rect.0 - host.0, view.rect.1 - host.1))
+        Point::<i32, Logical>::from((rect.0 - host.0, rect.1 - host.1))
             .to_physical_precise_round(scale);
     let factor = Scale {
         x: fit.factor.0,

@@ -101,6 +101,22 @@ impl JffState {
             .map(|(g, _)| groups[g].focused.clone())
     }
 
+    /// The output view whose thumbnail is under `p`.
+    pub(super) fn overview_view_hit(&self, p: Point<f64, Logical>) -> Option<u32> {
+        let slots = self.overview_view_slots();
+        let thumbs: Vec<Thumb> = slots.iter().map(|(_, t)| *t).collect();
+        overview::hit_test(&thumbs, (p.x, p.y)).map(|i| slots[i].0)
+    }
+
+    /// Leave the overview for the output view `id`: its topmost window gets the keyboard and
+    /// is raised, which raises the view, a view with no window is raised by itself, and the
+    /// keyboard goes to whatever is on top.
+    pub(super) fn overview_pick_view(&mut self, id: u32) {
+        let window = self.topmost_in_view(id);
+        self.end_overview(window);
+        self.raise_output_view(id);
+    }
+
     /// The window whose tab is under `p`, in the strip of a tabbed container's cell.
     pub(super) fn overview_tab_hit(&self, p: Point<f64, Logical>) -> Option<Window> {
         use crate::primitives::tab_strip;
@@ -157,9 +173,17 @@ impl JffState {
             }
             return;
         }
+        if let Some(id) = self.overview_view_hit(p) {
+            if let Some(ov) = self.overview.as_mut() {
+                ov.selected_view = Some(id);
+                ov.search.app_selected = None;
+            }
+            return;
+        }
         if let Some(window) = self.overview_hit(p) {
             if let Some(ov) = self.overview.as_mut() {
                 ov.selected = Some(window);
+                ov.selected_view = None;
                 ov.search.app_selected = None;
             }
         }
@@ -379,6 +403,11 @@ impl JffState {
                 } else {
                     None
                 };
+                let view_hit = if button == BTN_LEFT && !on_close {
+                    self.overview_view_hit(at)
+                } else {
+                    None
+                };
                 if let Some(ov) = self.overview.as_mut() {
                     ov.pressed = Some(button);
                     ov.press_on_close = on_close;
@@ -386,6 +415,11 @@ impl JffState {
                     // this thumbnail.
                     if let Some(window) = &hit {
                         ov.selected = Some(window.clone());
+                        ov.selected_view = None;
+                        ov.search.app_selected = None;
+                    }
+                    if let Some(id) = view_hit {
+                        ov.selected_view = Some(id);
                         ov.search.app_selected = None;
                     }
                     ov.press_origin = hit.map(|window| (window, at));
@@ -438,6 +472,13 @@ impl JffState {
                     }
                 }
                 let at = pointer.current_location();
+                // A click on an output view's thumbnail goes to that view.
+                if button == BTN_LEFT {
+                    if let Some(id) = self.overview_view_hit(at) {
+                        self.overview_pick_view(id);
+                        return;
+                    }
+                }
                 // A tab of a strip is its own window, not the one its container shows.
                 let hit = if button == BTN_MIDDLE {
                     self.overview_tab_hit(at).or_else(|| self.overview_hit(at))
@@ -467,6 +508,11 @@ impl JffState {
 
     /// Carry out a key pressed while the overview is open.
     pub fn handle_overview_key(&mut self, key: OverviewKey) {
+        // The keys act on the selected window: a view the pointer was over stops being the
+        // selection.
+        if let Some(ov) = self.overview.as_mut() {
+            ov.selected_view = None;
+        }
         match key {
             // Escape first empties the search, then closes.
             OverviewKey::Cancel => {

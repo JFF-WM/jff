@@ -30,6 +30,7 @@ use crate::primitives::output_view as rules;
 use crate::state::JffState;
 
 pub(crate) mod render;
+mod window;
 
 /// One view.
 pub struct OutputView {
@@ -53,6 +54,36 @@ pub struct OutputView {
     pub backdrop: Id,
     /// The size a followed output is about to take (`resize_output_view`).
     pending: rules::Pending,
+    /// The window the view is attached to (`output-container attach`). The view is drawn in the
+    /// middle of that window's rectangle, right in front of it, and goes where the window goes:
+    /// a tile of a container, a tab, another workspace. `None`: the view is placed by itself.
+    pub anchor: Option<Window>,
+    /// The anchor is not on screen now (another tab, workspace, minimized): the view is neither
+    /// drawn nor hit, as the window it sits on.
+    parked: bool,
+    /// The view was made with its own window (`output-container window`): the app id of the
+    /// window it waits for, and since when (ms). It is parked until that window opens, and
+    /// given up on if none does.
+    wants_window: Option<(String, u64)>,
+    /// The window of the view is the view's own: closing one ends the other.
+    owns_window: bool,
+}
+
+/// How long a view made with its own window waits for the window to open.
+const VIEW_WINDOW_WAIT_MS: u64 = 5000;
+
+/// Where the window a view is attached to is.
+enum Placement {
+    /// The window is gone.
+    Gone,
+    /// The window is there but not on screen.
+    Parked,
+    /// The window is on screen, in `room` of the monitor `host`, on `workspace`.
+    At {
+        host: String,
+        workspace: usize,
+        room: Rect,
+    },
 }
 
 /// The views that exist.
@@ -62,6 +93,8 @@ pub struct OutputViews {
     next_id: u32,
     /// The timer that applies pending sizes is running.
     timer_armed: bool,
+    /// The windows jff opened itself for views made with `output-container window`, by view.
+    windows: std::collections::HashMap<u32, window::ViewWindow>,
 }
 
 impl OutputViews {
@@ -96,6 +129,11 @@ impl OutputViews {
             view.output.current_scale().fractional_scale(),
         )
         .then_some(view)
+    }
+
+    /// The view with this id.
+    pub fn get(&self, id: u32) -> Option<&OutputView> {
+        self.views.iter().find(|view| view.id == id)
     }
 
     /// The lowest slot no view uses.
@@ -178,6 +216,9 @@ impl JffState {
 
     /// The view is drawn in the frame of its monitor now.
     fn is_view_shown(&self, view: &OutputView) -> bool {
+        if view.parked {
+            return false;
+        }
         let Some(monitor) = self.outputs.iter().find(|o| o.name() == view.host) else {
             return false;
         };
@@ -280,6 +321,9 @@ impl JffState {
 
     /// The outputs of the views drawn in the frame of `host`: those on it that can be seen.
     /// `covered`: a fullscreen window covers the monitor. Nothing is collected without views.
+    /// With the overview open on `host` the views are drawn as thumbnails of their outputs
+    /// (see `overview_view_items`), wherever they are on the monitor and whatever covers it, so
+    /// all of the shown workspace's views count: their windows keep getting frame callbacks.
     pub fn shown_views(&self, host: &Output, covered: bool, overview: bool) -> Vec<Output> {
         if self.output_views.is_empty() {
             return Vec::new();
@@ -291,11 +335,84 @@ impl JffState {
             .iter()
             .filter(|view| {
                 view.host == name
+                    && !view.parked
                     && view.workspace == workspace
-                    && rules::is_shown(view.rect, rect, covered, overview)
+                    && (overview || rules::is_shown(view.rect, rect, covered, false))
             })
             .map(|view| view.output.clone())
             .collect()
+    }
+
+    /// The views the overview on `monitor` shows as thumbnails: those on that monitor's shown
+    /// workspace, in the order of the views. None without views. A view attached to a window the
+    /// overview shows has no thumbnail of its own: it is drawn on the window's (`anchored_views`),
+    /// or the one thing would show twice.
+    pub(crate) fn overview_view_items(
+        &self,
+        monitor: &Output,
+    ) -> Vec<crate::feature::overview_mode::ViewItem> {
+        let name = monitor.name();
+        let rect = output_rect(monitor);
+        let workspace = self.desk.current_on(&name);
+        self.output_views
+            .iter()
+            .filter(|view| view.host == name && view.workspace == workspace)
+            .filter(|view| {
+                !view.anchor.as_ref().is_some_and(|anchor| {
+                    self.desk
+                        .find_by(|w| w == anchor)
+                        .is_some_and(|entry| self.window_is_on(entry, rect))
+                })
+            })
+            .map(|view| {
+                let area = output_rect(&view.output);
+                crate::feature::overview_mode::ViewItem {
+                    id: view.id,
+                    size: (area.2.max(1), area.3.max(1)),
+                }
+            })
+            .collect()
+    }
+
+    /// The views attached to a window that are on screen: the view, its window and where the
+    /// view is on the desk. The overview draws each on its window's thumbnail.
+    pub(crate) fn anchored_views(&self) -> Vec<(u32, Window, Rect)> {
+        self.output_views
+            .iter()
+            .filter(|view| !view.parked)
+            .filter_map(|view| Some((view.id, view.anchor.clone()?, view.rect)))
+            .collect()
+    }
+
+    /// The topmost window of the output of view `id`, the one the view is in front by.
+    pub(crate) fn topmost_in_view(&self, id: u32) -> Option<Window> {
+        let area = output_rect(&self.output_views.get(id)?.output);
+        self.desk
+            .top_down()
+            .find(|entry| {
+                let size = entry.window.geometry().size;
+                layout::contains(area, layout::center(entry.pos, (size.w, size.h)))
+            })
+            .map(|entry| entry.window.clone())
+    }
+
+    /// Bring view `id` in front of every window, as a window that was just raised: a window
+    /// raised after it goes in front of it again. For a view with no window of its own to raise.
+    pub(crate) fn raise_output_view(&mut self, id: u32) {
+        let top = self
+            .desk
+            .top_down()
+            .next()
+            .map(|entry| entry.window.clone());
+        if let Some(view) = self
+            .output_views
+            .views
+            .iter_mut()
+            .find(|view| view.id == id)
+        {
+            view.above = top;
+        }
+        self.queue_redraw_all();
     }
 
     /// The monitors that a view covers 1:1 with a fullscreen window in its output: what the
@@ -398,6 +515,10 @@ impl JffState {
             fixed: plan.fixed,
             backdrop: Id::new(),
             pending: rules::Pending::default(),
+            anchor: None,
+            parked: false,
+            wants_window: None,
+            owns_window: false,
         });
         Ok(made)
     }
@@ -714,6 +835,17 @@ impl JffState {
         // A move or resize of a window on the output ends: its space is going away.
         self.let_go_of_windows();
         let view = self.output_views.views.remove(index);
+        // Its own window's client goes with it (jff drops the connection).
+        self.output_views.windows.remove(&view.id);
+        if view.owns_window {
+            if let Some(window) = view.anchor.as_ref() {
+                if smithay::utils::IsAlive::alive(window) {
+                    if let Some(toplevel) = window.toplevel() {
+                        toplevel.send_close();
+                    }
+                }
+            }
+        }
         let area = output_rect(&view.output);
 
         // Where the windows go: the monitor the view was on, else the first one.
@@ -744,6 +876,224 @@ impl JffState {
         Ok((view.id, view.output.name()))
     }
 
+    /// Where the window `window` is, for a view attached to it.
+    fn anchor_placement(&self, window: &Window) -> Placement {
+        let Some(entry) = self.desk.find_by(|w| w == window) else {
+            return Placement::Gone;
+        };
+        if !self.desk.is_visible(entry) {
+            return Placement::Parked;
+        }
+        // A tabbed container shows its focused member only, and a zoomed member covers the rest.
+        if let Some(container) = entry.container.and_then(|id| self.desk.container(id)) {
+            if container.zoomed().is_some_and(|zoomed| zoomed != entry.id) {
+                return Placement::Parked;
+            }
+        }
+        let size = entry.window.geometry().size;
+        let pos = crate::feature::containers::drawn_pos(&self.desk, entry);
+        let room = (pos.0, pos.1, size.w, size.h);
+        let rects = self.output_rects();
+        let center = layout::center((room.0, room.1), (room.2, room.3));
+        let Some(host) = layout::nearest(center, &rects).and_then(|i| self.outputs.get(i)) else {
+            return Placement::Parked;
+        };
+        Placement::At {
+            host: host.name(),
+            workspace: entry.workspace,
+            room,
+        }
+    }
+
+    /// Put the views attached to a window where their windows are (`output-container attach`):
+    /// in the middle of the window, on its monitor and workspace, parked while it is not on
+    /// screen, and let go of when it is gone. Cheap (at most `MAX_VIEWS` views, and none
+    /// attached ends at once), so every frame calls it first, before anything reads a view's
+    /// place. Asks for a frame when something changed.
+    pub(crate) fn sync_anchored_views(&mut self) {
+        if self
+            .output_views
+            .views
+            .iter()
+            .all(|view| view.anchor.is_none() && view.wants_window.is_none())
+        {
+            return;
+        }
+        let now = self.start_time.elapsed().as_millis() as u64;
+        let (mut changed, mut resized) = (false, false);
+        let mut remove: Vec<u32> = Vec::new();
+        // A view made with its own window is attached to it as soon as it has opened.
+        for i in 0..self.output_views.views.len() {
+            let Some((app_id, since)) = self.output_views.views[i].wants_window.clone() else {
+                continue;
+            };
+            let found = self
+                .desk
+                .all_top_down()
+                .map(|entry| entry.window.clone())
+                .find(|window| crate::feature::overview_mode::app_id_of(window) == app_id);
+            let view = &mut self.output_views.views[i];
+            match found {
+                Some(window) => {
+                    view.anchor = Some(window);
+                    view.wants_window = None;
+                    changed = true;
+                }
+                None if now.saturating_sub(since) > VIEW_WINDOW_WAIT_MS => remove.push(view.id),
+                None => {}
+            }
+        }
+        for i in 0..self.output_views.views.len() {
+            let Some(anchor) = self.output_views.views[i].anchor.clone() else {
+                continue;
+            };
+            let placement = self.anchor_placement(&anchor);
+            let view = &mut self.output_views.views[i];
+            match placement {
+                Placement::Gone if view.owns_window => remove.push(view.id),
+                Placement::Gone => {
+                    view.anchor = None;
+                    view.parked = false;
+                    changed = true;
+                }
+                Placement::Parked => {
+                    changed |= !view.parked;
+                    view.parked = true;
+                }
+                Placement::At {
+                    host,
+                    workspace,
+                    room,
+                } => {
+                    let area = output_rect(&view.output);
+                    let rect = rules::attach_rect(room, (area.2, area.3), view.fixed);
+                    changed |= view.parked
+                        || view.rect != rect
+                        || view.host != host
+                        || view.workspace != workspace;
+                    view.parked = false;
+                    view.rect = rect;
+                    view.host = host;
+                    view.workspace = workspace;
+                    view.above = Some(anchor);
+                    if !view.fixed {
+                        let wanted = rules::follow_size(rect);
+                        let before = view.pending;
+                        view.pending.note(wanted, (area.2, area.3), now);
+                        resized |= view.pending != before;
+                    }
+                }
+            }
+        }
+        if resized {
+            self.arm_view_timer();
+        }
+        // The window of a view is gone (or never came): so is the view.
+        for id in remove {
+            let _ = self.remove_output_view(&id.to_string());
+            changed = true;
+        }
+        if changed {
+            self.queue_redraw_all();
+        }
+    }
+
+    /// `output-container window [WxH]`: a view that is a window. It makes the view and opens
+    /// a toplevel for it, with the app id `jff-view-ID`, from inside jff (`window.rs`): it
+    /// opens as any window does, joins the tiling container or tab strip that has the
+    /// keyboard, and the view is attached to it (`sync_anchored_views`) the moment it has
+    /// opened. Closing the window ends the view, and removing the view closes the window.
+    /// Returns what was made and the app id.
+    pub fn create_output_view_window(
+        &mut self,
+        size: Option<(i32, i32)>,
+    ) -> Result<(ViewMade, String), String> {
+        let made = self.create_output_view(size)?;
+        let app_id = format!("jff-view-{}", made.id);
+        let title = format!("Output {}", made.output);
+        if let Err(err) = self.start_view_window(made.id, app_id.clone(), title) {
+            let _ = self.remove_output_view(&made.id.to_string());
+            return Err(format!("cannot open the window of the view: {err:#}"));
+        }
+        let now = self.start_time.elapsed().as_millis() as u64;
+        if let Some(view) = self
+            .output_views
+            .views
+            .iter_mut()
+            .find(|view| view.id == made.id)
+        {
+            view.wants_window = Some((app_id.clone(), now));
+            view.owns_window = true;
+            // Nowhere to be seen until the window has a place to put it in.
+            view.parked = true;
+        }
+        Ok((made, app_id))
+    }
+
+    /// `output-container attach ID|NAME WINDOW`: draw the view in the middle of `window`, in
+    /// front of it, from now on. The window is an ordinary one (a tile, a tab, floating), so
+    /// it is placed, tabbed, dragged and closed as any, and the view follows it.
+    pub fn attach_output_view(
+        &mut self,
+        key: &str,
+        window: &Window,
+    ) -> Result<(u32, Option<u64>), String> {
+        let id = key.parse::<u32>().ok();
+        let Some(index) = self
+            .output_views
+            .views
+            .iter()
+            .position(|view| Some(view.id) == id || view.output.name() == key)
+        else {
+            return Err(format!("{key:?} is not an output view"));
+        };
+        if self.desk.find_by(|w| w == window).is_none() {
+            return Err("that window is gone".to_string());
+        }
+        // No views inside views, and a view can't sit on a window of its own output.
+        if self.view_map_of(window).is_some() {
+            return Err("an output view can't be attached to a window inside a view".to_string());
+        }
+        let own = self.output_views.views[index].id;
+        if self
+            .output_views
+            .views
+            .iter()
+            .any(|view| view.anchor.as_ref() == Some(window) && view.id != own)
+        {
+            return Err("another view is attached to that window".to_string());
+        }
+        let view = &mut self.output_views.views[index];
+        view.anchor = Some(window.clone());
+        view.parked = false;
+        let id = view.id;
+        self.sync_anchored_views();
+        self.queue_redraw_all();
+        let window_id = window
+            .user_data()
+            .get::<crate::ipc::WindowId>()
+            .map(|id| id.0);
+        Ok((id, window_id))
+    }
+
+    /// `output-container detach ID|NAME`: the view stays where it is, placed by itself again.
+    pub fn detach_output_view(&mut self, key: &str) -> Result<u32, String> {
+        let id = key.parse::<u32>().ok();
+        let Some(view) = self
+            .output_views
+            .views
+            .iter_mut()
+            .find(|view| Some(view.id) == id || view.output.name() == key)
+        else {
+            return Err(format!("{key:?} is not an output view"));
+        };
+        view.anchor = None;
+        view.parked = false;
+        let id = view.id;
+        self.queue_redraw_all();
+        Ok(id)
+    }
+
     /// `output-container list`: the views as JSON.
     pub fn output_views_json(&self) -> String {
         let views: Vec<String> = self
@@ -752,7 +1102,7 @@ impl JffState {
             .map(|view| {
                 let output = output_rect(&view.output);
                 format!(
-                    "{{\"id\":{},\"output\":{},\"host\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{},\"output_width\":{},\"output_height\":{},\"fixed\":{},\"shown\":{}}}",
+                    "{{\"id\":{},\"output\":{},\"host\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{},\"output_width\":{},\"output_height\":{},\"fixed\":{},\"shown\":{},\"anchor\":{}}}",
                     view.id,
                     json_str(&view.output.name()),
                     json_str(&view.host),
@@ -764,6 +1114,10 @@ impl JffState {
                     output.3,
                     view.fixed,
                     self.is_view_shown(view),
+                    view.anchor
+                        .as_ref()
+                        .and_then(|w| w.user_data().get::<crate::ipc::WindowId>().map(|id| id.0))
+                        .map_or_else(|| "null".to_string(), |id| id.to_string()),
                 )
             })
             .collect();
