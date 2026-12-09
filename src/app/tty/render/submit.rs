@@ -17,14 +17,12 @@ pub(super) struct Submitted {
 }
 
 /// How the frame is shown, as `frame_policy` decided.
-pub(super) struct Show<'a> {
+pub(super) struct Show {
     pub flags: FrameFlags,
     pub presentation: PresentationMode,
     /// A window is on the primary plane (direct scanout, or tried on an HDR monitor).
     pub scanout: bool,
     pub locked: bool,
-    /// The outputs of the views drawn in the frame: their surfaces are told about it too.
-    pub views: &'a [Output],
 }
 
 /// Render `elements` through the monitor's compositor and queue the frame. A window tried on
@@ -38,7 +36,7 @@ pub(super) fn submit_plain(
     elements: &[JffElement],
     hdr_states: Option<&RenderElementStates>,
     hdr_scanout_try: Option<Tried>,
-    show: Show<'_>,
+    show: Show,
 ) -> Submitted {
     crate::zone!("submit_plain");
     let Show {
@@ -46,7 +44,6 @@ pub(super) fn submit_plain(
         presentation,
         scanout,
         locked,
-        views,
     } = show;
     let async_flip = matches!(presentation, PresentationMode::Async);
     let mut out = Submitted::default();
@@ -116,13 +113,11 @@ pub(super) fn submit_plain(
                         hdr_states.unwrap_or(&res.states),
                         Some(dmabuf_feedback),
                         scanout,
-                        views,
                     );
                 }
-                let feedback = crate::protocol::presentation::take_feedback_with(
+                let feedback = crate::protocol::presentation::take_feedback(
                     desk,
                     &lit.output,
-                    views,
                     hdr_states.unwrap_or(&res.states),
                 );
                 match lit.compositor.queue_frame(feedback) {

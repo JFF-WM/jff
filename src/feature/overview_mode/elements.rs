@@ -1,8 +1,6 @@
 //! Render elements of the overview: thumbnails, badges, the workspace wall, the backdrop.
 
 use super::*;
-use crate::feature::output_views::render::{view_elements_at, ViewFrame};
-use crate::feature::output_views::OutputViews;
 
 /// Push the app icon badge of thumbnail `index`: at the bottom centre of it, scaled with it. Call
 /// before the thumbnail's own elements, which come after what is in front of them.
@@ -260,17 +258,12 @@ pub fn overview_ripple_elements(
 ///
 /// `snapshot`: blur the wallpaper copy in it rather than the live frame (`None`: the live
 /// frame, so windows behind a thumbnail are blurred too).
-///
-/// `views`: the output views and what they are drawn from. The plan's view thumbnails are
-/// drawn from them as live pictures of the views' outputs, like the windows. `None` draws no
-/// view (a backend without output views).
-pub(crate) fn overview_elements(
+pub fn overview_elements(
     renderer: &mut GlesRenderer,
     plan: &OverviewPlan,
     origin: Point<i32, Logical>,
     blur: Option<config::Blur>,
     snapshot: Option<&WallpaperSnapshot>,
-    views: Option<(&OutputViews, &ViewFrame<'_>)>,
 ) -> Vec<JffElement> {
     let mut out: Vec<JffElement> = Vec::new();
 
@@ -337,15 +330,6 @@ pub(crate) fn overview_elements(
         close_elements(renderer, plan, i, origin, &mut out);
         urgent_elements(renderer, plan, i, origin, &mut out);
         badge_elements(renderer, plan, i, origin, &mut out);
-        // The views attached to this window: in front of its picture (the list is front to
-        // back), behind its badges.
-        if let Some((views, frame)) = views.filter(|_| !carrying) {
-            for (id, view_thumb, _) in plan.anchored_views.iter().filter(|(_, _, at)| *at == i) {
-                if let Some(view) = views.get(*id) {
-                    view_elements_at(renderer, view, view_thumb.rect(), frame, false, &mut out);
-                }
-            }
-        }
         thumb_elements(
             renderer,
             window,
@@ -356,15 +340,6 @@ pub(crate) fn overview_elements(
             &mut out,
             snapshot,
         );
-    }
-    // The output views, each a live picture of its output in its place of the grid. They are
-    // hidden while a thumbnail is carried, like the other thumbnails.
-    if let (false, Some((views, frame))) = (carrying, views) {
-        for (id, thumb) in &plan.view_thumbs {
-            if let Some(view) = views.get(*id) {
-                view_elements_at(renderer, view, thumb.rect(), frame, false, &mut out);
-            }
-        }
     }
     // Nothing came after the dragged thumbnail (or there are no thumbnails): the wall goes last.
     if !behind && (carrying || plan.thumbs.len() <= wall_at) {
@@ -424,19 +399,6 @@ pub(crate) fn overview_elements(
             plan.cell_radius,
             outline_color,
         ) {
-            out.push(JffElement::Ring(ring));
-        }
-    } else if let Some((_, thumb)) = plan
-        .selected_view
-        .filter(|_| !carrying && views.is_some() && outline_width > 0)
-        .and_then(|i| plan.view_thumbs.get(i))
-    {
-        // The view the pointer is over: a square outline around its thumbnail.
-        let thumb_rect = Rectangle::<i32, Logical>::new(
-            (thumb.pos.0 - origin.x, thumb.pos.1 - origin.y).into(),
-            (thumb.size.0, thumb.size.1).into(),
-        );
-        if let Some(ring) = ring_element(renderer, thumb_rect, outline_width, 0, outline_color) {
             out.push(JffElement::Ring(ring));
         }
     } else if let Some((window, thumb)) = plan

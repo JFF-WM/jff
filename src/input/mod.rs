@@ -32,14 +32,12 @@ use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerCons
 use crate::config::{Action, Config, HotCorner, PowerKey};
 use crate::desk::{Goto, WindowMode};
 use crate::feature::brightness::Change;
-use crate::feature::output_views::OnMonitor;
 use crate::feature::outputs::output_rect;
 use crate::feature::overview_mode::{overview_key, typed_char, OverviewKey};
 use crate::feature::screenshot::{report_failure, screenshot_key, ScreenshotKey};
 use crate::input::grabs::r#move::{shrunk_geometry, MoveGrab};
 use crate::input::grabs::resize::ResizeGrab;
 use crate::input::grabs::tile_move::TileMoveEnd;
-use crate::input::grabs::GrabSpace;
 use crate::ipc::WindowId;
 use crate::primitives::brightness::Direction;
 use crate::primitives::geom;
@@ -1023,11 +1021,7 @@ impl JffState {
         // Click-to-focus and click-to-raise, before the click reaches the client.
         if state == ButtonState::Pressed && !self.session_locked() {
             let at = pointer.current_location();
-            let hit = self.hit_at(at);
-            let under = hit.under;
-            // What is in a view is looked for in its output's space (tabs, container borders).
-            let at_desk: Point<f64, Logical> =
-                hit.view.map_or(at, |map| map.to_view((at.x, at.y)).into());
+            let under = self.under(at);
             self.record_click(button, (at.x, at.y), under.as_ref());
             if let Some(Under::Layer(layer, _, _)) = &under {
                 // A panel or launcher was clicked: it may take the keyboard, and the
@@ -1041,7 +1035,7 @@ impl JffState {
                 Some(Under::Window(window, ..)) => Some(window.clone()),
                 _ => None,
             };
-            if self.tab_click(at_desk, button, behind.as_ref(), serial) {
+            if self.tab_click(at, button, behind.as_ref(), serial) {
                 // A tab taken to be dragged owns the pointer: its release has to reach the grab.
                 if self.tile_carry.is_none() {
                     self.swallowed_buttons.insert(button);
@@ -1049,7 +1043,7 @@ impl JffState {
                 return;
             }
             if behind.is_none() {
-                self.border_click(at_desk);
+                self.border_click(at);
             }
             if let Some(Under::Window(window, surface, _)) = under {
                 tracing::debug!("button {} pressed on surface {:?}", button, surface.id());
@@ -1267,9 +1261,7 @@ impl JffState {
         let Some(toplevel) = window.toplevel().cloned() else {
             return false;
         };
-        let space = GrabSpace::of(self, window);
-        let at = space.point(location);
-        let local = (at.x - initial_pos.0 as f64, at.y - initial_pos.1 as f64);
+        let local = (location.x - initial_pos.0 as f64, location.y - initial_pos.1 as f64);
         let edges = geom::nearest_corner(local, (size.w, size.h));
         // A member of a container moves the divider of its tree: the windows beside it follow.
         if self.start_member_resize(window, start_data.clone(), edges, serial) {
@@ -1284,8 +1276,7 @@ impl JffState {
                 Some((size.w, size.h)),
             );
         }
-        let grab = ResizeGrab::new(start_data, toplevel, edges, initial_pos, (size.w, size.h))
-            .with_space(space);
+        let grab = ResizeGrab::new(start_data, toplevel, edges, initial_pos, (size.w, size.h));
         pointer.set_grab(self, grab, serial, Focus::Clear);
         true
     }
@@ -1322,9 +1313,7 @@ impl JffState {
         let Some(pointer) = self.seat.get_pointer() else {
             return false;
         };
-        // The pointer where the drag starts, in the space of the window (a view's output).
-        let space = GrabSpace::of(self, window);
-        let start = space.point(start_data.location);
+        let start = start_data.location;
         let at = (start.x, start.y);
         let mode = self.desk.mode_of(|w| w == window);
         let mut initial_pos = pos;
@@ -1362,8 +1351,7 @@ impl JffState {
                 MoveGrab::new_unfilled(start_data, window.clone(), initial_pos, mode, restore)
             }
             None => MoveGrab::new(start_data, window.clone(), initial_pos),
-        }
-        .with_space(space);
+        };
         if let (Some(zone), true) = (zone, floated) {
             self.zone_drag_begin(&zone);
             grab = grab.with_zone(zone);
@@ -1376,20 +1364,6 @@ impl JffState {
     /// Put the pointer at `pos` in the shared space, clamped to the monitors, as if the mouse
     /// had moved there: the surface under it gets the enter/motion. Returns where it ended up.
     pub fn move_cursor(&mut self, pos: (f64, f64)) -> (i32, i32) {
-        // A point in the output of a view (the middle of a window on it) is where the view shows
-        // it. A view that is not shown shows nothing: the pointer stays.
-        let pos = match self.on_monitor(pos) {
-            OnMonitor::Here => pos,
-            OnMonitor::At(host) => host,
-            OnMonitor::Nowhere => {
-                let at = self
-                    .seat
-                    .get_pointer()
-                    .map(|pointer| pointer.current_location())
-                    .unwrap_or_default();
-                return (at.x.round() as i32, at.y.round() as i32);
-            }
-        };
         let (x, y) = layout::clamp_to_rects(pos, &self.pointer_bounds());
         let pos: Point<f64, Logical> = (x, y).into();
         let under = self.pointer_focus_under(pos);

@@ -19,7 +19,6 @@ pub mod key_popup;
 pub mod layout_memory;
 pub mod monitors;
 pub mod osd;
-pub mod output_views;
 pub mod outputs;
 pub mod overview_mode;
 pub mod overview_search;

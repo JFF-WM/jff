@@ -111,14 +111,6 @@ impl JffState {
 
     /// `focus-monitor`: go to the monitor `target` means from the one in use. Returns its name.
     pub fn focus_monitor(&mut self, target: &MonitorTarget) -> Result<String, String> {
-        // The output of a view is a monitor to go to by name.
-        if let MonitorTarget::Named(name) = target {
-            if self.is_view_output(name) {
-                self.focus_view_output(name)?;
-                tracing::info!("focus-monitor: {name}");
-                return Ok(name.clone());
-            }
-        }
         let from = self.active_monitor().ok_or("There are no monitors.")?;
         let to = self.resolve_monitor(target, from)?;
         self.let_go_of_windows();
@@ -147,15 +139,6 @@ impl JffState {
         window: &Window,
         target: &MonitorTarget,
     ) -> Result<String, String> {
-        // The output of a view is a monitor to send a window to by name.
-        if let MonitorTarget::Named(name) = target {
-            if self.is_view_output(name) {
-                let name = self.move_window_to_view(window, name)?;
-                self.refresh_window_outputs();
-                tracing::info!("move-to-monitor: {name}");
-                return Ok(name);
-            }
-        }
         let rects = self.output_rects();
         let from = self
             .desk
@@ -207,8 +190,7 @@ impl JffState {
         let size = entry.window.geometry().size;
         let size = (size.w, size.h);
         let (pos, restore, container) = (entry.pos, entry.restore, entry.container);
-        // A window that leaves a view comes from the view's area, not from a monitor.
-        let source = self.view_area_of(window).unwrap_or(rects[from]);
+        let source = rects[from];
 
         // A window of a container goes with all of it, laid out to fill the other monitor.
         if let Some(id) = container {

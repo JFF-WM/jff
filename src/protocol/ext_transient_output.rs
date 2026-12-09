@@ -119,7 +119,7 @@ impl JffState {
         model: String,
         serial: String,
     ) -> Result<Output, String> {
-        if self.transient_outputs.outputs.len() + self.output_views.len() >= MAX_TRANSIENT_OUTPUTS {
+        if self.transient_outputs.outputs.len() >= MAX_TRANSIENT_OUTPUTS {
             return Err(format!(
                 "there are {MAX_TRANSIENT_OUTPUTS} transient outputs already"
             ));
@@ -148,47 +148,6 @@ impl JffState {
         self.add_output(output.clone());
         self.transient_outputs.outputs.push(output.clone());
         self.arm_transient_output_timer();
-        Ok(output)
-    }
-
-    /// Make the output of an output view (`feature/output_views.rs`) of `size`, at `origin` in
-    /// the shared space, with the refresh rate (mHz) of its monitor. It shares the names and the limit of the transient outputs, but it is
-    /// not one of `JffState::outputs`: it is not laid out beside the monitors, not advertised
-    /// to clients and has no frame timer. The view owns it.
-    pub(crate) fn create_embedded_output(
-        &mut self,
-        size: (i32, i32),
-        origin: (i32, i32),
-        refresh: i32,
-    ) -> Result<Output, String> {
-        if self.transient_outputs.outputs.len() + self.output_views.len() >= MAX_TRANSIENT_OUTPUTS {
-            return Err(format!(
-                "there are {MAX_TRANSIENT_OUTPUTS} transient outputs already"
-            ));
-        }
-        let number = self.transient_outputs.next;
-        self.transient_outputs.next += 1;
-        let output = Output::new(
-            format!("TRANSIENT-{number}"),
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: "jff".into(),
-                model: "view".into(),
-                serial_number: "Unknown".into(),
-            },
-        );
-        let mode = Mode {
-            size: size.into(),
-            refresh,
-        };
-        output.change_current_state(
-            Some(mode),
-            Some(Transform::Normal),
-            None,
-            Some(origin.into()),
-        );
-        output.set_preferred(mode);
         Ok(output)
     }
 

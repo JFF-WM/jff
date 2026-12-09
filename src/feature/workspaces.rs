@@ -66,11 +66,9 @@ impl JffState {
         if !self.desk.per_output() {
             return;
         }
-        // The output of a view has a workspace of its own, like a monitor.
         let monitors: Vec<(String, Rect)> = self
             .outputs
             .iter()
-            .chain(self.output_views.iter().map(|view| &view.output))
             .map(|output| (output.name(), output_rect(output)))
             .collect();
         if monitors.is_empty() {
@@ -92,7 +90,7 @@ impl JffState {
 
     /// Show the workspace `goto` leads to on the monitor in use.
     pub fn goto_workspace(&mut self, goto: Goto) {
-        let output = self.workspace_output_name();
+        let output = self.active_output_name();
         let current = self.desk.current_on(&output);
         let target = desk::resolve(goto, current, self.workspace_count());
         self.switch_workspace_on(&output, target);
@@ -101,7 +99,7 @@ impl JffState {
     /// Show workspace `target` (0-based, clamped) on the monitor in use. Keyboard goes to the
     /// topmost window there, or to nobody when it's empty.
     pub fn switch_workspace(&mut self, target: usize) {
-        let output = self.workspace_output_name();
+        let output = self.active_output_name();
         self.switch_workspace_on(&output, target);
     }
 

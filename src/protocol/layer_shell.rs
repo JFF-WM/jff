@@ -220,19 +220,6 @@ pub enum Under {
     Layer(LayerSurface, WlSurface, Point<f64, Logical>),
 }
 
-/// What `JffState::hit_at` found at a point of the shared space.
-pub struct Hit {
-    /// What is there. Inside a view the positions it carries are in the view's output's space.
-    pub under: Option<Under>,
-    /// The view the point is in, `None` on the monitor itself.
-    pub view: Option<crate::primitives::output_view::ViewMap>,
-}
-
-impl Hit {
-    fn of(under: Option<Under>) -> Self {
-        Self { under, view: None }
-    }
-}
 
 /// [`JffState::layer_under`] over `outputs`, in the space they are placed in.
 fn layer_under_on<'a>(
@@ -573,11 +560,6 @@ impl WlrLayerShellHandler for JffState {
             .as_ref()
             .and_then(Output::from_resource)
             .filter(|output| self.outputs.contains(output))
-            .or_else(|| {
-                // A view in front of the monitor under the pointer takes its panels.
-                let at = self.seat.get_pointer()?.current_location();
-                self.view_hit(at).map(|view| view.output)
-            })
             .or_else(|| self.output_at_pointer());
         let Some(output) = output else {
             tracing::warn!("no monitor for the new layer surface {namespace:?}, closing it");
@@ -618,11 +600,7 @@ impl WlrLayerShellHandler for JffState {
             };
             // A panel that goes away gives its space back.
             if zone_before != zone_after {
-                if self.is_view_output(&output.name()) {
-                    self.relayout_views();
-                } else {
-                    self.relayout_outputs();
-                }
+                self.relayout_outputs();
             }
         }
 
@@ -650,11 +628,10 @@ impl JffState {
             .or_else(|| self.outputs.first().cloned())
     }
 
-    /// The monitor (or output of a view) that covers exactly `rect`.
+    /// The monitor that covers exactly `rect`.
     pub(crate) fn output_for_rect(&self, rect: Rect) -> Option<Output> {
         self.outputs
             .iter()
-            .chain(self.output_views.iter().map(|view| &view.output))
             .find(|output| output_rect(output) == rect)
             .cloned()
     }
@@ -768,11 +745,9 @@ impl JffState {
             .collect()
     }
 
-    /// The monitors and the outputs of the views: every output that has a layer map.
+    /// The monitors: every output that has a layer map.
     fn layer_outputs(&self) -> impl Iterator<Item = &Output> {
-        self.outputs
-            .iter()
-            .chain(self.output_views.iter().map(|view| &view.output))
+        self.outputs.iter()
     }
 
     /// Layers came or went: windows take the room that changed, the keyboard and the pointer
@@ -780,7 +755,6 @@ impl JffState {
     fn layers_rearranged(&mut self, zones_before: &[Rectangle<i32, Logical>]) {
         if self.layer_zones() != zones_before {
             self.relayout_outputs();
-            self.relayout_views();
         }
         self.update_keyboard_focus();
         self.refresh_pointer_focus();
@@ -839,13 +813,10 @@ impl JffState {
     }
 
     /// What's at `pos`, front to back: overlay and top layers, windows, bottom and background
-    /// layers. An output view is in front of the windows: where it is drawn, what is in it
-    /// answers, in the space of its output (see [`Hit`]).
-    pub fn hit_at(&self, pos: Point<f64, Logical>) -> Hit {
-        // Layers a fullscreen window covers can't take the pointer either, nor those a view
-        // covers with one in its output.
-        let mut fullscreen = self.fullscreen_rects();
-        fullscreen.extend(self.nested_cover_rects());
+    /// layers.
+    pub fn under(&self, pos: Point<f64, Logical>) -> Option<Under> {
+        // Layers a fullscreen window covers can't take the pointer either.
+        let fullscreen = self.fullscreen_rects();
         let above: &[Layer] = match fullscreen
             .iter()
             .find(|rect| layout::contains(**rect, (pos.x, pos.y)))
@@ -855,61 +826,19 @@ impl JffState {
         };
         let as_layer = |(layer, surface, loc)| Some(Under::Layer(layer, surface, loc));
         if let Some(found) = self.layer_under(pos, above) {
-            return Hit::of(as_layer(found));
+            return as_layer(found);
         }
         // Menus of panels behind the windows are still in front of them.
         if let Some(found) = self.layer_popup_under(pos, &BELOW_WINDOWS) {
-            return Hit::of(as_layer(found));
-        }
-        // A view is a window: it is in front of the windows below it in the stack and behind
-        // the ones above it. Its backdrop is opaque, so what it does not hold is nothing, not
-        // the windows of the monitor behind it.
-        let window_hit = self.surface_under(pos);
-        if let Some(view) = self.view_hit(pos) {
-            let covered_by_window = window_hit.as_ref().is_some_and(|(window, _, _)| {
-                crate::feature::output_views::window_rank(&self.desk, window) < view.rank
-            });
-            if !covered_by_window {
-                let at = view.map.to_view((pos.x, pos.y)).into();
-                return Hit {
-                    under: self.under_output(&view.output, at),
-                    view: Some(view.map),
-                };
-            }
-        }
-        if let Some((window, surface, loc)) = window_hit {
-            return Hit::of(Some(Under::Window(window, surface, loc)));
-        }
-        Hit::of(self.layer_under(pos, &BELOW_WINDOWS).and_then(as_layer))
-    }
-
-    /// What's at `pos` of the shared space, without the view it may be in.
-    pub fn under(&self, pos: Point<f64, Logical>) -> Option<Under> {
-        self.hit_at(pos).under
-    }
-
-    /// [`JffState::hit_at`] for the point `at` of the space of `output` (an output view's): its
-    /// layers, windows and menus, with the same fullscreen rule as a monitor.
-    fn under_output(&self, output: &Output, at: Point<f64, Logical>) -> Option<Under> {
-        let area = output_rect(output);
-        let fullscreen = self.fullscreen_rects_in(vec![area]);
-        let above = layers_above(&fullscreen, area, false);
-        let as_layer = |(layer, surface, loc)| Some(Under::Layer(layer, surface, loc));
-        if let Some(found) = layer_under_on([output], at, above) {
             return as_layer(found);
         }
-        if let Some(found) = layer_popup_under_on([output], at, &BELOW_WINDOWS) {
-            return as_layer(found);
-        }
-        if let Some((window, surface, loc)) = self.surface_under(at) {
+        if let Some((window, surface, loc)) = self.surface_under(pos) {
             return Some(Under::Window(window, surface, loc));
         }
-        layer_under_on([output], at, &BELOW_WINDOWS).and_then(as_layer)
+        self.layer_under(pos, &BELOW_WINDOWS).and_then(as_layer)
     }
 
-    /// The surface that should get the pointer at `pos`, and where its origin is. Inside an
-    /// output view the origin is made up so that the pointer minus it is the position in the
-    /// surface (see `ViewMap::surface_origin`).
+    /// The surface that should get the pointer at `pos`, and where its origin is.
     pub fn pointer_focus_under(
         &self,
         pos: Point<f64, Logical>,
@@ -922,20 +851,13 @@ impl JffState {
         // connection and be handled all at once when it is thawed, which crashes it (see
         // `is_frozen`). A click on it still focuses and raises it (`under` is not filtered),
         // it just does not arrive.
-        let hit = self.hit_at(pos);
-        let (surface, loc) = hit.under.and_then(|under| match under {
+        let (surface, loc) = self.under(pos).and_then(|under| match under {
             Under::Window(window, surface, loc) => (!self.is_window_frozen(&window)
                 && !self.is_frozen(&surface))
             .then_some((surface, loc)),
             Under::Layer(_, surface, loc) => (!self.is_frozen(&surface)).then_some((surface, loc)),
         })?;
-        Some(match hit.view {
-            Some(map) => {
-                let origin = map.surface_origin((pos.x, pos.y), (loc.x, loc.y));
-                (surface, origin.into())
-            }
-            None => (surface, loc),
-        })
+        Some((surface, loc))
     }
 
     /// A mapped layer surface on top of the windows that wants every key (a launcher), if any.
@@ -1040,11 +962,7 @@ impl JffState {
 
         // A panel that appeared, moved, or resized changes the room maximized windows have.
         if zone_changed {
-            if self.is_view_output(&output.name()) {
-                self.relayout_views();
-            } else {
-                self.relayout_outputs();
-            }
+            self.relayout_outputs();
         }
         true
     }

@@ -58,16 +58,6 @@ impl JffState {
         self.release_commit_timers(&output, presented_at);
         // Needs &mut self too: the part of the monitor the zoom shows follows the pointer.
         let zoom = self.zoom_plan(&output, anim_now);
-        // The views drawn in this monitor's frame follow its vblank: their timed commits are
-        // released with its own.
-        let hosted = self.shown_views(
-            &output,
-            fullscreen.contains(&output_rect(&output)),
-            overview.as_ref().is_some_and(|plan| plan.output == output),
-        );
-        for view in &hosted {
-            self.release_commit_timers(view, presented_at);
-        }
 
         let Backend::Tty(tty) = &mut self.backend else {
             return;
@@ -281,7 +271,6 @@ impl JffState {
             direct_scanout,
             flush_scanout,
             hdr_scanout_try,
-            nested,
         } = scene::collect_scene_elements(
             &mut *renderer,
             lit,
@@ -307,8 +296,6 @@ impl JffState {
                 toasts: !self.osd.is_empty(),
                 tabs: &self.tab_strips,
                 anim_now,
-                views: &self.output_views,
-                hosted: &hosted,
             },
         );
 
@@ -345,9 +332,8 @@ impl JffState {
         if scanout != lit.covering {
             lit.covering = scanout;
             tracing::debug!(
-                "monitor {}: a fullscreen window{} {} the monitor",
+                "monitor {}: a fullscreen window {} the monitor",
                 lit.output.name(),
-                if nested { " in an output view" } else { "" },
                 if scanout {
                     "now covers"
                 } else {
@@ -444,7 +430,6 @@ impl JffState {
                     presentation,
                     scanout,
                     locked,
-                    views: &hosted,
                 },
             )
         };
@@ -503,16 +488,8 @@ impl JffState {
             self.image_copy.output_drawn(&output);
             self.wlr_screencopy.output_drawn(&output);
             self.send_frame_callbacks(&output);
-            // The views in the frame get their callbacks with the monitor's.
-            for view in &hosted {
-                advance_frame_sequence(view);
-                self.send_frame_callbacks(view);
-            }
         } else {
             self.release_fifo_barriers(&output);
-            for view in &hosted {
-                self.release_fifo_barriers(view);
-            }
         }
     }
 
@@ -654,7 +631,6 @@ impl JffState {
                         states,
                         lit.dmabuf_feedback.as_ref(),
                         false,
-                        &[],
                     );
                     let feedback = crate::protocol::presentation::take_feedback(
                         &self.desk,

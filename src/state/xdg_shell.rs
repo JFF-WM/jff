@@ -226,20 +226,13 @@ impl XdgShellHandler for JffState {
         };
 
         let pointer = self.seat.get_pointer().unwrap();
-        let space = self
-            .desk
-            .find_by(|w| is_window_for(w, wl_surface))
-            .map_or_else(Default::default, |e| {
-                crate::input::grabs::GrabSpace::of(self, &e.window)
-            });
         let grab = ResizeGrab::new(
             start_data,
             surface,
             crate::input::grabs::resize::edges_from(edges),
             initial_pos,
             (size.w, size.h),
-        )
-        .with_space(space);
+        );
         pointer.set_grab(self, grab, serial, Focus::Clear);
         self.touch_taken_by_grab(serial);
     }

@@ -53,9 +53,6 @@ pub(super) struct Scene<'a> {
     pub tabs: &'a crate::feature::tabs::TabStrips,
     /// The moment the frame reaches the screen, for animations.
     pub anim_now: std::time::Instant,
-    /// The output views, and the outputs of those drawn on this monitor (`shown_views`).
-    pub views: &'a crate::feature::output_views::OutputViews,
-    pub hosted: &'a [Output],
 }
 
 /// How the elements collected may go to the display.
@@ -69,9 +66,6 @@ pub(super) struct SceneFlags {
     pub flush_scanout: bool,
     /// An HDR output whose fullscreen window is tried on the primary plane this frame.
     pub hdr_scanout_try: Option<Tried>,
-    /// What covers the monitor is a window in the output of a view that fills the monitor 1:1
-    /// (`OutputViews::filling`), not a window of the monitor itself.
-    pub nested: bool,
 }
 
 /// Put the scene of the monitor `lit` into `elements`, behind what is there already (cursor,
@@ -103,14 +97,11 @@ pub(super) fn collect_scene_elements(
         toasts,
         tabs,
         anim_now,
-        views,
-        hosted,
     } = scene;
     let hdr_space = lit.hdr.as_ref().map(|hdr| hdr.space);
     let mut direct_scanout = false;
     let mut flush_scanout = false;
     let mut hdr_scanout_try: Option<Tried> = None;
-    let mut nested = false;
     // Blur is of the wallpaper alone unless `behind-windows` is set: a copy of the frame
     // is taken once the background layers are drawn, and the window blurs read that.
     let blur_config = (!config.blur().off).then(|| config.blur());
@@ -146,31 +137,7 @@ pub(super) fn collect_scene_elements(
         // With a fullscreen window on top only the overlay layer stays in front of it.
         // An HDR output composites into its own texture, so a window goes to the plane only
         // when `hdr_scanout::decide` says its buffer can reach the panel as it is.
-        // A view that shows its output 1:1 over the whole monitor, with a window that fills
-        // that output, is a cover too: the view is in front of every window of the monitor and
-        // opaque, so what the monitor shows is that window. Whether it reaches the plane is
-        // decided below (SDR only, an HDR frame is composited), the panels it hides are not.
-        let nested_kind = if overview_here.is_none() && !fullscreen_covers(desk, rect) {
-            views
-                .filling(hosted, rect, scale.x)
-                .map(|view| (view, crate::feature::outputs::output_rect(&view.output)))
-                .and_then(|(view, area)| {
-                    if fullscreen_covers(desk, area) {
-                        Some((view, true))
-                    } else if flush_covers(desk, area) {
-                        Some((view, false))
-                    } else {
-                        None
-                    }
-                })
-        } else {
-            None
-        };
-        let nested_view = nested_kind.map(|(view, _)| view);
-        let nested_fullscreen = nested_kind.is_some_and(|(_, fullscreen)| fullscreen);
-        nested = nested_view.is_some();
-        let covering =
-            overview_here.is_none() && (fullscreen_covers(desk, rect) || nested_fullscreen);
+        let covering = overview_here.is_none() && fullscreen_covers(desk, rect);
         nerd.overview = overview_here.is_some();
         // A zoomed frame is drawn from a texture of its own, so a window can't go to the plane.
         direct_scanout = hdr_space.is_none() && covering && !nerd.overlay && !zoomed;
@@ -178,8 +145,7 @@ pub(super) fn collect_scene_elements(
         // an opaque client buffer is exported as XRGB, which never matches the ARGB
         // swapchain. A maximized window that fills the monitor needs `_ANY` like a
         // fullscreen one, or it is never scanned out.
-        let flush_cover = overview_here.is_none()
-            && (flush_covers(desk, rect) || (nested_view.is_some() && !nested_fullscreen));
+        let flush_cover = overview_here.is_none() && flush_covers(desk, rect);
         flush_scanout =
             hdr_space.is_none() && !direct_scanout && flush_cover && !nerd.overlay && !zoomed;
         // The overlay's verdict counts a maximized window that fills the monitor too.
@@ -291,14 +257,7 @@ pub(super) fn collect_scene_elements(
         if let Some(plan) = overview_here {
             elements.extend(overview_ripple_elements(&mut *renderer, plan));
         }
-        let with_nested: Vec<Rect>;
-        let fullscreen_here: &[Rect] = if nested_fullscreen {
-            with_nested = fullscreen.iter().copied().chain([rect]).collect();
-            &with_nested
-        } else {
-            fullscreen
-        };
-        let above = layers_above(fullscreen_here, rect, overview_here.is_some());
+        let above = layers_above(fullscreen, rect, overview_here.is_some());
         elements.extend(layer_elements(
             &mut *renderer,
             &lit.output,
@@ -322,24 +281,12 @@ pub(super) fn collect_scene_elements(
         // Set when a window in front hides everything behind it, see `hides_everything`.
         let mut hidden_below = false;
         if let Some(plan) = overview_here {
-            // The output views of the monitor are thumbnails of their outputs in the grid.
-            let view_frame = crate::feature::output_views::render::ViewFrame {
-                desk,
-                config,
-                focused,
-                host: rect,
-                scale,
-                color,
-                now: anim_now,
-                animate: false,
-            };
             elements.extend(overview_elements(
                 &mut *renderer,
                 plan,
                 origin,
                 blur,
                 snapshot.as_ref(),
-                Some((views, &view_frame)),
             ));
         } else {
             let radius = config.radius();
@@ -359,56 +306,12 @@ pub(super) fn collect_scene_elements(
                 now,
                 elements,
             );
-            // Output views are windows: each one is drawn in the stack where its topmost window
-            // is (`view_rank`), in front of the windows below it and behind those above it.
-            // Under a fullscreen window that covers the monitor (`hosted` is empty then) there
-            // are none, so that window can be scanned out. A view that fills the monitor 1:1 and
-            // holds a covering window is drawn alone, as that window and the overlay layer in
-            // front of it: the same thing, one level in.
-            let view_frame = crate::feature::output_views::render::ViewFrame {
-                desk,
-                config,
-                focused,
-                host: rect,
-                scale,
-                color,
-                now,
-                animate: true,
-            };
-            let mut pending: Vec<(i64, &crate::feature::output_views::OutputView)> = Vec::new();
-            if nested_view.is_some() || !covering {
-                pending = crate::feature::output_views::stacked(
-                    desk,
-                    views.iter().filter(|view| hosted.contains(&view.output)),
-                );
-            }
             let mut backdrop =
                 crate::feature::containers::Backdrop::of_focused(config, desk, focused);
             // A window whose opaque region covers the monitor hides the windows behind it
             // (and the wallpaper), which then need not be collected.
             let frame_px = crate::feature::outputs::frame_size(&lit.output);
             for entry in desk.top_down() {
-                // The view in front hides every window of the monitor.
-                if nested_view.is_some() {
-                    break;
-                }
-                // The views above this window in the stack go first.
-                if !pending.is_empty() {
-                    let entry_rank = desk
-                        .all_top_down()
-                        .position(|other| std::ptr::eq(other, entry))
-                        .map_or(i64::MAX, |i| 2 * i as i64);
-                    while pending.first().is_some_and(|(rank, _)| *rank < entry_rank) {
-                        let (_, view) = pending.remove(0);
-                        crate::feature::output_views::render::view_elements(
-                            &mut *renderer,
-                            view,
-                            &view_frame,
-                            false,
-                            elements,
-                        );
-                    }
-                }
                 // A tabbed container shows one window.
                 if desk.inactive_tab(entry) {
                     continue;
@@ -494,32 +397,12 @@ pub(super) fn collect_scene_elements(
                     }
                 }
             }
-
-            // The views below every window that was drawn, unless a window in front hid them.
-            // The view in front of everything is drawn as the cover when it holds one.
-            if !hidden_below {
-                for (_, view) in std::mem::take(&mut pending) {
-                    let cover =
-                        nested_fullscreen && nested_view.is_some_and(|nested| nested.id == view.id);
-                    crate::feature::output_views::render::view_elements(
-                        &mut *renderer,
-                        view,
-                        &view_frame,
-                        cover,
-                        elements,
-                    );
-                    // Nothing behind the cover is in the frame.
-                    if nested_view.is_some_and(|nested| nested.id == view.id) {
-                        break;
-                    }
-                }
-            }
         }
         // Wallpapers and desktop widgets are behind everything. With blur on they stay: a window
         // in front of the one that hides them may blur the copy of the wallpaper.
         if !(direct_scanout
             || hdr_scanout_try.is_some()
-            || ((hidden_below || nested_view.is_some()) && blur.is_none()))
+            || (hidden_below && blur.is_none()))
         {
             // The wallpaper copy sits between the bottom and background layers.
             elements.extend(below_windows_elements(
@@ -536,6 +419,5 @@ pub(super) fn collect_scene_elements(
         direct_scanout,
         flush_scanout,
         hdr_scanout_try,
-        nested,
     }
 }

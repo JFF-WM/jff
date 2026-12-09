@@ -22,7 +22,6 @@ use smithay::input::pointer::{
 use smithay::input::SeatHandler;
 use smithay::utils::{IsAlive, Logical, Point};
 
-use super::GrabSpace;
 use crate::input::BTN_LEFT;
 use crate::state::JffState;
 
@@ -44,13 +43,12 @@ pub struct TileMoveGrab {
     start_data: GrabStartData<JffState>,
     window: Window,
     end: TileMoveEnd,
-    /// Where the pointer was last, in the space of the window.
+    /// Where the pointer was last.
     last: Point<f64, Logical>,
     moved: bool,
     cancelled: bool,
     /// Taken by its tab, see [`JffState::finish_tile_move`].
     tab: bool,
-    space: GrabSpace,
 }
 
 impl TileMoveGrab {
@@ -68,15 +66,7 @@ impl TileMoveGrab {
             moved: false,
             cancelled: false,
             tab,
-            space: GrabSpace::default(),
         }
-    }
-
-    /// Work in the space of the window's output (a view's).
-    pub fn with_space(mut self, space: GrabSpace) -> Self {
-        self.last = space.point(self.last);
-        self.space = space;
-        self
     }
 }
 
@@ -90,8 +80,7 @@ impl PointerGrab<JffState> for TileMoveGrab {
     ) {
         // The carried client must not see the pointer move while we own it.
         handle.motion(data, None, event);
-        self.last = self.space.point(event.location);
-        // The distance is the one the user moved the pointer, not the one in the output.
+        self.last = event.location;
         let (dx, dy) = (
             event.location.x - self.start_data.location.x,
             event.location.y - self.start_data.location.y,

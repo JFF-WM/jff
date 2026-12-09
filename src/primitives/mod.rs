@@ -35,7 +35,6 @@ pub mod key_types;
 pub mod layout;
 pub mod layout_memory;
 pub mod layout_template;
-pub mod output_view;
 pub mod overview_grid;
 pub mod pixel_snap;
 pub mod preferred_buffer;

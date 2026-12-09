@@ -91,9 +91,7 @@ mod lifecycle;
 mod plan;
 
 pub(crate) use self::elements::thumb_elements;
-pub use self::elements::{overview_drag_elements, overview_ripple_elements};
-// Crate-only: it takes a `ViewFrame`, which is.
-pub(crate) use self::elements::overview_elements;
+pub use self::elements::{overview_drag_elements, overview_elements, overview_ripple_elements};
 
 /// Free space around the thumbnails so docks and panels stay visible.
 const MARGIN: i32 = 150;
@@ -363,14 +361,6 @@ struct CellPlan {
 /// Most names remembered painted.
 const MAX_CELL_LABELS: usize = 32;
 
-/// An output view the overview shows as a thumbnail of its output, next to the windows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ViewItem {
-    pub id: u32,
-    /// The size of the view's output: what its thumbnail keeps the proportions of.
-    pub size: (i32, i32),
-}
-
 /// The overview, while open or animating closed.
 pub struct Overview {
     pub(crate) output: Output,
@@ -382,12 +372,6 @@ pub struct Overview {
     /// order as `windows`.
     visible: Vec<Window>,
     selected: Option<Window>,
-    /// The output views of the monitor's shown workspace, in the order of the views. Kept in
-    /// step with them every frame (`sync_overview_views`).
-    views: Vec<ViewItem>,
-    /// The view the pointer is over, outlined like the selected window. Pointer only: any key
-    /// clears it, and so does selecting a window.
-    selected_view: Option<u32>,
     /// Focus before opening, restored on cancel.
     previous_focus: Option<Window>,
     /// Button pressed in the overview, not released yet.
@@ -471,12 +455,6 @@ impl Overview {
         self.output == *output
     }
 
-    /// The views are thumbnails in the grid. Not in the switcher, a row of windows, nor while
-    /// something is typed, which picks windows.
-    fn shows_views(&self) -> bool {
-        self.switcher.is_none() && !self.search.active()
-    }
-
     /// Work out `visible` again, after the query or the windows changed.
     fn update_visible(&mut self) {
         self.visible = if self.search.active() {
@@ -558,14 +536,6 @@ pub struct OverviewPlan {
     pub thumbs: Vec<(Window, Thumb)>,
     /// Index into `thumbs` of the selected window.
     pub selected: Option<usize>,
-    /// (view id, where to draw its output now), animation included, in the shared space. The
-    /// renderers draw them with `output_views::render::view_elements_at`.
-    pub(crate) view_thumbs: Vec<(u32, Thumb)>,
-    /// (view id, where to draw its output, index into `thumbs` of the window it is attached to):
-    /// drawn right in front of that window's thumbnail, not in a cell of their own.
-    pub(crate) anchored_views: Vec<(u32, Thumb, usize)>,
-    /// Index into `view_thumbs` of the view the pointer is over.
-    selected_view: Option<usize>,
     /// Index into `thumbs` of the dragged thumbnail (drawn on top).
     pub dragged: Option<usize>,
     /// Indexes into `thumbs` of the other windows of the container being dragged, drawn right
@@ -1456,7 +1426,7 @@ fn overview_arrangement(
     ov: &Overview,
     thumbnail_height: Option<i32>,
     groups: &[Group],
-) -> (Vec<Thumb>, Vec<(usize, Thumb)>, Vec<Thumb>) {
+) -> (Vec<Thumb>, Vec<(usize, Thumb)>) {
     let rect = output_rect(&ov.output);
     let mut area = if ov.switcher.is_none() && !ov.search.active() {
         layout::grow(stage_rect(rect), -STAGE_PAD)
@@ -1481,8 +1451,6 @@ fn overview_arrangement(
     enum Item {
         Window(usize),
         Group(usize),
-        /// An output view, as an index into `ov.views`.
-        View(usize),
     }
     let mut items: Vec<Item> = Vec::new();
     let mut seen = vec![false; groups.len()];
@@ -1499,15 +1467,10 @@ fn overview_arrangement(
             None => items.push(Item::Window(i)),
         }
     }
-    // The views come after the windows.
-    if ov.shows_views() {
-        items.extend((0..ov.views.len()).map(Item::View));
-    }
     let sizes: Vec<Size> = items
         .iter()
         .map(|item| match item {
             Item::Window(i) => window_size(&ov.visible[*i]),
-            Item::View(v) => ov.views[*v].size,
             Item::Group(g) => {
                 let area = groups[*g].area;
                 container_view::cell_size((area.2, area.3), !groups[*g].label.is_empty())
@@ -1526,12 +1489,10 @@ fn overview_arrangement(
         scale: 1.0,
     };
     let mut thumbs = vec![nowhere; ov.visible.len()];
-    let mut view_thumbs = vec![nowhere; if ov.shows_views() { ov.views.len() } else { 0 }];
     let mut cells = Vec::new();
     for (item, slot) in items.iter().zip(slots) {
         match item {
             Item::Window(i) => thumbs[*i] = slot,
-            Item::View(v) => view_thumbs[*v] = slot,
             Item::Group(g) => {
                 let group = &groups[*g];
                 let rects: Vec<Rect> = group.leaves.iter().map(|(_, rect)| *rect).collect();
@@ -1546,7 +1507,7 @@ fn overview_arrangement(
             }
         }
     }
-    (thumbs, cells, view_thumbs)
+    (thumbs, cells)
 }
 
 /// What is selected now, as a position in the lists as shown.
@@ -1636,7 +1597,7 @@ fn switcher_target(ov: &Overview, thumbnail_height: Option<i32>, groups: &[Group
         .as_ref()
         .and_then(|s| ov.visible.iter().position(|w| w == s))
         .unwrap_or(0);
-    let (mut thumbs, cells, _) = overview_arrangement(ov, thumbnail_height, groups);
+    let (mut thumbs, cells) = overview_arrangement(ov, thumbnail_height, groups);
     // A container is one stop: its cell goes in the middle, not the window of it selected.
     let cell = ov
         .selected

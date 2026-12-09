@@ -19,7 +19,6 @@ use smithay::input::pointer::{
 use smithay::input::SeatHandler;
 use smithay::utils::{Logical, Point};
 
-use super::GrabSpace;
 use crate::desk::ContainerId;
 use crate::primitives::geom::Edges;
 use crate::primitives::layout::Rect;
@@ -36,7 +35,6 @@ pub struct TileResizeGrab {
     /// Where the window was laid out when the drag began.
     rect: Rect,
     last_layout: Instant,
-    space: GrabSpace,
 }
 
 impl TileResizeGrab {
@@ -54,14 +52,7 @@ impl TileResizeGrab {
             edges,
             rect,
             last_layout: Instant::now(),
-            space: GrabSpace::default(),
         }
-    }
-
-    /// Work in the space of the window's output (a view's).
-    pub fn with_space(mut self, space: GrabSpace) -> Self {
-        self.space = space;
-        self
     }
 }
 
@@ -75,10 +66,7 @@ impl PointerGrab<JffState> for TileResizeGrab {
     ) {
         // The client must not see the pointer move while we own it.
         handle.motion(data, None, event);
-        let (now, start) = (
-            self.space.point(event.location),
-            self.space.point(self.start_data.location),
-        );
+        let (now, start) = (event.location, self.start_data.location);
         let delta = (
             (now.x - start.x).round() as i32,
             (now.y - start.y).round() as i32,
