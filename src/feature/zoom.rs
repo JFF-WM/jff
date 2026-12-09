@@ -3,8 +3,16 @@
 //!
 //! The `zoom-in`, `zoom-out` and `zoom-reset` actions change the zoom by `zoom { step }` (up to
 //! `zoom { max }`), scrolling the wheel with `zoom { scroll-modifier }` held does the same, and
-//! `zoom-pan-*` moves the part that is shown. The zoom is of the monitor the pointer is on. How
-//! the part shown follows the pointer is `zoom { tracking }`, and what the pointer looks like
+//! `zoom-pan-*` moves the part that is shown. The zoom is of the monitor the pointer is on.
+//!
+//! In band mode (`zoom { mode "band" }`, or `zoom-mode-toggle`) only a full-width strip is
+//! enlarged, `band-height` percent of the monitor tall, and it travels up and down with the
+//! pointer while the rest of the monitor stays as it is, dimmed by `band-dim`. The strip is plain
+//! or, with `band-style "glass"`, a glass loupe (`shaders/glass.frag`). With no zoom there is no
+//! band: the screen is shown as it is. An HDR monitor has no band, it zooms the whole
+//! screen.
+//!
+//! How the part shown follows the pointer is `zoom { tracking }`, and what the pointer looks like
 //! is `zoom { pointer }`. The math is in `primitives/zoom.rs`, the drawing in
 //! `render/effects/magnifier.rs`.
 //!
@@ -27,8 +35,10 @@ use smithay::utils::{Buffer, Logical, Rectangle};
 use crate::feature::outputs::output_rect;
 use crate::primitives::layout;
 use crate::primitives::scroll_steps::ScrollSteps;
-use crate::primitives::zoom::{Pan, PointerStyle, Tracking, View, Zoom, MAX_LEVEL, MIN_LEVEL};
-use crate::render::effects::magnifier::{MagnifiedElement, MagnifierFrame};
+use crate::primitives::zoom::{
+    Band, BandStyle, Mode, Pan, PointerStyle, Tracking, View, Zoom, MAX_LEVEL, MIN_LEVEL,
+};
+use crate::render::effects::magnifier::{BandView, Glass, MagnifierFrame, Shown};
 use crate::render::elements::JffElement;
 use crate::state::JffState;
 
@@ -40,6 +50,8 @@ const NOTCH_PX: f64 = 15.0;
 /// The zoom of the screen and what is kept to draw it.
 pub struct ZoomState {
     zoom: Zoom,
+    /// Band mode switched with `zoom-mode-toggle`, `None` while the config's `mode` counts.
+    band: Option<bool>,
     /// What has been scrolled and not yet turned into a step.
     scroll: ScrollSteps,
     /// The frame of every monitor that is zoomed right now, by output name.
@@ -52,6 +64,7 @@ impl ZoomState {
     pub fn new() -> Self {
         Self {
             zoom: Zoom::new(Instant::now()),
+            band: None,
             scroll: ScrollSteps::default(),
             frames: HashMap::new(),
             told: false,
@@ -59,7 +72,8 @@ impl ZoomState {
     }
 
     /// Composite `scene` into the frame of `output` and give back the element that draws the
-    /// zoomed part of it over the whole monitor, with the states of what was composited. `None`
+    /// zoomed part of it over the whole monitor (or, in band mode, the dimmed monitor with the
+    /// strip on top), front to back, with the states of what was composited. `None`
     /// when it can't be done, the caller draws the scene as it is then.
     pub fn magnify(
         &mut self,
@@ -68,7 +82,7 @@ impl ZoomState {
         scene: &[JffElement],
         clear: [f32; 4],
         plan: &ZoomPlan,
-    ) -> Option<(MagnifiedElement, RenderElementStates)> {
+    ) -> Option<(Vec<JffElement>, RenderElementStates)> {
         let name = output.name();
         if !self.frames.get(&name).is_some_and(|f| f.fits(output)) {
             match MagnifierFrame::new(renderer, output) {
@@ -85,7 +99,7 @@ impl ZoomState {
             }
         }
         let frame = self.frames.get_mut(&name)?;
-        match frame.render(renderer, scene, clear, plan.rect()) {
+        match frame.render(renderer, scene, clear, plan.shown()) {
             Ok(drawn) => {
                 self.told = false;
                 Some(drawn)
@@ -104,8 +118,15 @@ impl ZoomState {
 /// What one monitor shows this frame: which part of it, and what the pointer looks like.
 #[derive(Clone, Copy, Debug)]
 pub struct ZoomPlan {
+    /// The whole screen zoomed, what an HDR monitor draws even in band mode.
     pub view: View,
     pub pointer: PointerStyle,
+    /// Band mode: the strip.
+    pub band: Option<Band>,
+    /// Band mode: how dark the rest of the monitor is, 0 to 1.
+    pub dim: f32,
+    /// Band mode: a glass loupe instead of a plain strip.
+    pub glass: Option<Glass>,
 }
 
 impl ZoomPlan {
@@ -113,6 +134,31 @@ impl ZoomPlan {
     pub fn rect(&self) -> Rectangle<f64, Logical> {
         let (x, y, w, h) = self.view.rect();
         Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    /// What a monitor that is not HDR draws.
+    pub fn shown(&self) -> Shown {
+        let Some(band) = self.band else {
+            return Shown::Full(self.rect());
+        };
+        let rect =
+            |(x, y, w, h): (f64, f64, f64, f64)| Rectangle::new((x, y).into(), (w, h).into());
+        Shown::Band(BandView {
+            dst: rect(band.dst()),
+            src: rect(band.src()),
+            dim: self.dim,
+            glass: self.glass,
+        })
+    }
+
+    /// Where a point of the monitor ends up on the zoomed screen: the band keeps the pointer
+    /// where it is.
+    pub fn to_screen(&self, p: (f64, f64)) -> (f64, f64) {
+        if self.band.is_some() {
+            p
+        } else {
+            self.view.to_screen(p)
+        }
     }
 
     /// The same part in the pixels of the monitor's frame, at `scale`.
@@ -172,6 +218,19 @@ impl JffState {
             }
         }
         (self.zoom.zoom.target(), settings.max.min(MAX_LEVEL))
+    }
+
+    /// Whether the zoom is the band that follows the pointer up and down.
+    pub fn zoom_band_enabled(&self) -> bool {
+        self.zoom
+            .band
+            .unwrap_or(self.config.zoom().mode == Mode::Band)
+    }
+
+    /// Switch between the whole screen and the band.
+    pub fn zoom_mode_toggle(&mut self) {
+        self.zoom.band = Some(!self.zoom_band_enabled());
+        self.queue_redraw_all();
     }
 
     /// Back to the screen as it is.
@@ -235,6 +294,7 @@ impl JffState {
     pub fn zoom_plan(&mut self, output: &Output, now: Instant) -> Option<ZoomPlan> {
         let rect = output_rect(output);
         let at = self.seat.get_pointer()?.current_location();
+        let band_on = self.zoom_band_enabled();
         let zoomed = self.zoom.zoom.active(now) && layout::contains(rect, (at.x, at.y));
         let settings = self.config.zoom();
         // The host window's own pointer is where the real one is, so a view that puts the pointer
@@ -253,10 +313,31 @@ impl JffState {
             )
         });
         match view {
-            Some(view) if view.level > MIN_LEVEL + NEARLY_ONE => Some(ZoomPlan {
-                view,
-                pointer: settings.pointer,
-            }),
+            Some(view) if view.level > MIN_LEVEL + NEARLY_ONE => {
+                let band = band_on.then(|| {
+                    Band::new(
+                        view.level,
+                        (at.x - f64::from(rect.0), at.y - f64::from(rect.1)),
+                        view.size,
+                        settings.band_height / 100.0,
+                    )
+                });
+                let glass =
+                    (band.is_some() && settings.band_style == BandStyle::Glass).then(|| Glass {
+                        radius: settings.band_radius,
+                        inset: settings.band_inset,
+                        refraction: settings.band_refraction,
+                        chroma: settings.band_chroma,
+                        pointer: (at.x - f64::from(rect.0), at.y - f64::from(rect.1)),
+                    });
+                Some(ZoomPlan {
+                    view,
+                    pointer: settings.pointer,
+                    band,
+                    dim: (settings.band_dim / 100.0) as f32,
+                    glass,
+                })
+            }
             _ => {
                 self.zoom.frames.remove(&output.name());
                 None

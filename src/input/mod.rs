@@ -1202,6 +1202,7 @@ impl JffState {
             Action::ZoomIn => self.zoom_in(),
             Action::ZoomOut => self.zoom_out(),
             Action::ZoomReset => self.zoom_reset(),
+            Action::ZoomModeToggle => self.zoom_mode_toggle(),
             Action::ZoomPan(way) => self.zoom_pan(way),
             Action::FocusContainer(name) => {
                 self.focus_container_named(&name);
@@ -1261,7 +1262,10 @@ impl JffState {
         let Some(toplevel) = window.toplevel().cloned() else {
             return false;
         };
-        let local = (location.x - initial_pos.0 as f64, location.y - initial_pos.1 as f64);
+        let local = (
+            location.x - initial_pos.0 as f64,
+            location.y - initial_pos.1 as f64,
+        );
         let edges = geom::nearest_corner(local, (size.w, size.h));
         // A member of a container moves the divider of its tree: the windows beside it follow.
         if self.start_member_resize(window, start_data.clone(), edges, serial) {

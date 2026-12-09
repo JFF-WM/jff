@@ -18,6 +18,22 @@ pub const DEFAULT_MAX: f64 = 20.0;
 /// How long a change of the level takes by default.
 pub const DEFAULT_ANIMATION: Duration = Duration::from_millis(200);
 
+/// The default of `band-height`: how much of the monitor's height the band takes, in percent.
+pub const DEFAULT_BAND_HEIGHT: f64 = 30.0;
+/// The least and the most `band-height` can be, in percent.
+pub const BAND_HEIGHT_RANGE: std::ops::RangeInclusive<f64> = 5.0..=100.0;
+/// The default of `band-dim`: how dark the screen around the band is, in percent.
+pub const DEFAULT_BAND_DIM: f64 = 40.0;
+
+/// The default of `band-radius`: the corner radius of the glass band, in logical pixels.
+pub const DEFAULT_BAND_RADIUS: f64 = 24.0;
+/// The most `band-radius` and `band-inset` can be, in logical pixels.
+pub const MAX_BAND_PIXELS: f64 = 1000.0;
+/// The default of `band-refraction`: how much the glass bends the picture towards its edges.
+pub const DEFAULT_BAND_REFRACTION: f64 = 0.5;
+/// The default of `band-chroma`: how far red and blue part at the glass's edges.
+pub const DEFAULT_BAND_CHROMA: f64 = 0.3;
+
 /// How close to the edge of the shown part the pointer gets, as a fraction of it, before
 /// `push` tracking moves the view along.
 const PUSH_MARGIN: f64 = 0.05;
@@ -39,6 +55,28 @@ pub enum Tracking {
     Push,
     /// The part shown does not follow the pointer, only a pan moves it.
     Disabled,
+}
+
+/// What the zoom shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// The whole monitor is enlarged around the pointer. The default.
+    #[default]
+    Full,
+    /// Only a full-width strip around the pointer is enlarged, the rest of the monitor stays as
+    /// it is, dimmed. The strip travels up and down with the pointer.
+    Band,
+}
+
+/// How the band looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BandStyle {
+    /// A plain strip of the enlarged screen. The default.
+    #[default]
+    Flat,
+    /// A glass loupe: rounded, bending the picture towards its edges, with a rim, a shine and a
+    /// shadow. Needs the GPU's shader, falls back to `Flat` without it.
+    Glass,
 }
 
 /// What the pointer looks like while zoomed.
@@ -98,6 +136,57 @@ impl View {
         (
             self.origin.0 + p.0 / self.level,
             self.origin.1 + p.1 / self.level,
+        )
+    }
+}
+
+/// The strip of a monitor that `Mode::Band` enlarges. It is as wide as the monitor, `height`
+/// tall, and centred on the pointer as far as the monitor allows. The pointer stays where it is
+/// on the screen, whatever the level: what is under it is under it in the band too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Band {
+    pub level: f64,
+    /// Top of the strip on the screen.
+    pub top: f64,
+    pub height: f64,
+    /// The whole monitor.
+    pub size: (f64, f64),
+    /// Top left of the part of the monitor the strip shows.
+    pub origin: (f64, f64),
+}
+
+impl Band {
+    /// The band for a monitor of `size` with the pointer at `pointer`, `fraction` is its height
+    /// as a share of the monitor's (0 to 1).
+    pub fn new(level: f64, pointer: (f64, f64), size: (f64, f64), fraction: f64) -> Self {
+        let level = level.max(MIN_LEVEL);
+        let height = (size.1 * fraction).round().clamp(1.0, size.1.max(1.0));
+        let top = (pointer.1 - height / 2.0).clamp(0.0, (size.1 - height).max(0.0));
+        let origin = (
+            pointer.0 * (1.0 - 1.0 / level),
+            pointer.1 - (pointer.1 - top) / level,
+        );
+        Self {
+            level,
+            top,
+            height,
+            size,
+            origin,
+        }
+    }
+
+    /// The strip on the screen as `(x, y, width, height)`.
+    pub fn dst(&self) -> (f64, f64, f64, f64) {
+        (0.0, self.top, self.size.0, self.height)
+    }
+
+    /// The part of the monitor the strip shows as `(x, y, width, height)`.
+    pub fn src(&self) -> (f64, f64, f64, f64) {
+        (
+            self.origin.0,
+            self.origin.1,
+            self.size.0 / self.level,
+            self.height / self.level,
         )
     }
 }

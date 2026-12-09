@@ -241,3 +241,54 @@ fn a_view_maps_points_both_ways() {
     assert!(close(back.0, p.0) && close(back.1, p.1));
     assert_eq!(view.shown(), (960.0, 540.0));
 }
+
+#[test]
+fn the_band_follows_the_pointer_up_and_down_and_keeps_its_height() {
+    use jff_wm::primitives::zoom::Band;
+    let a = Band::new(1.0, (900.0, 400.0), SIZE, 0.3);
+    let b = Band::new(1.0, (900.0, 700.0), SIZE, 0.3);
+    assert_eq!(a.height, 324.0);
+    assert_eq!(b.height, a.height);
+    assert!(close(a.top, 400.0 - 162.0));
+    assert!(close(b.top, 700.0 - 162.0));
+    assert_eq!(a.dst().2, SIZE.0, "as wide as the monitor");
+}
+
+#[test]
+fn the_band_stays_on_the_monitor() {
+    use jff_wm::primitives::zoom::Band;
+    let top = Band::new(4.0, (10.0, 5.0), SIZE, 0.3);
+    assert_eq!(top.top, 0.0);
+    let bottom = Band::new(4.0, (10.0, 1075.0), SIZE, 0.3);
+    assert!(close(bottom.top + bottom.height, SIZE.1));
+    let whole = Band::new(2.0, (10.0, 500.0), SIZE, 1.0);
+    assert_eq!((whole.top, whole.height), (0.0, SIZE.1));
+}
+
+#[test]
+fn the_band_keeps_what_is_under_the_pointer_under_it() {
+    use jff_wm::primitives::zoom::Band;
+    for level in [1.0, 2.0, 7.5] {
+        for pointer in [(0.0, 0.0), (960.0, 540.0), (1919.0, 1079.0), (300.0, 20.0)] {
+            let band = Band::new(level, pointer, SIZE, 0.3);
+            let (sx, sy, sw, sh) = band.src();
+            let on_screen = (
+                (pointer.0 - sx) * level,
+                band.top + (pointer.1 - sy) * level,
+            );
+            assert!(close(on_screen.0, pointer.0) && close(on_screen.1, pointer.1));
+            assert!(sx >= -1e-9 && sx + sw <= SIZE.0 + 1e-9, "inside, x");
+            assert!(sy >= -1e-9 && sy + sh <= SIZE.1 + 1e-9, "inside, y");
+        }
+    }
+}
+
+#[test]
+fn the_band_at_level_one_shows_what_is_under_it() {
+    use jff_wm::primitives::zoom::Band;
+    let band = Band::new(1.0, (500.0, 600.0), SIZE, 0.3);
+    let (_, dy, _, dh) = (band.dst().0, band.dst().1, band.dst().2, band.dst().3);
+    let (sx, sy, sw, sh) = band.src();
+    assert!(close(sx, 0.0) && close(sy, dy));
+    assert!(close(sw, SIZE.0) && close(sh, dh));
+}

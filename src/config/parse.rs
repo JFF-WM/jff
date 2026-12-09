@@ -1206,6 +1206,64 @@ pub(super) fn parse_zoom(node: &KdlNode) -> anyhow::Result<ZoomConfig> {
                     _ => bail!("pointer takes \"scale\", \"keep\" or \"hide\""),
                 }
             }
+            "mode" => {
+                config.mode = match string_arg(child)?.to_ascii_lowercase().as_str() {
+                    "full" => zoom::Mode::Full,
+                    "band" => zoom::Mode::Band,
+                    _ => bail!("mode takes \"full\" or \"band\""),
+                }
+            }
+            "band-height" => {
+                let percent = float_arg(child)?;
+                if !zoom::BAND_HEIGHT_RANGE.contains(&percent) {
+                    bail!(
+                        "band-height takes a number from {} to {}",
+                        zoom::BAND_HEIGHT_RANGE.start(),
+                        zoom::BAND_HEIGHT_RANGE.end()
+                    );
+                }
+                config.band_height = percent;
+            }
+            "band-dim" => {
+                let percent = float_arg(child)?;
+                if !(0.0..=100.0).contains(&percent) {
+                    bail!("band-dim takes a number from 0 to 100");
+                }
+                config.band_dim = percent;
+            }
+            "band-style" => {
+                config.band_style = match string_arg(child)?.to_ascii_lowercase().as_str() {
+                    "flat" => zoom::BandStyle::Flat,
+                    "glass" => zoom::BandStyle::Glass,
+                    _ => bail!("band-style takes \"flat\" or \"glass\""),
+                }
+            }
+            "band-radius" | "band-inset" => {
+                let pixels = float_arg(child)?;
+                if !(0.0..=zoom::MAX_BAND_PIXELS).contains(&pixels) {
+                    bail!(
+                        "{} takes a number from 0 to {}",
+                        child.name().value(),
+                        zoom::MAX_BAND_PIXELS
+                    );
+                }
+                if child.name().value() == "band-radius" {
+                    config.band_radius = pixels;
+                } else {
+                    config.band_inset = pixels;
+                }
+            }
+            "band-refraction" | "band-chroma" => {
+                let amount = float_arg(child)?;
+                if !(0.0..=1.0).contains(&amount) {
+                    bail!("{} takes a number from 0 to 1", child.name().value());
+                }
+                if child.name().value() == "band-refraction" {
+                    config.band_refraction = amount;
+                } else {
+                    config.band_chroma = amount;
+                }
+            }
             "animation-ms" => {
                 let ms = int_arg(child, MAX_ZOOM_ANIMATION_MS)?;
                 config.animation = Duration::from_millis(u64::try_from(ms)?);
@@ -1671,6 +1729,7 @@ pub(super) fn parse_action(node: &KdlNode) -> anyhow::Result<Action> {
         "zoom-in" => no_args(Action::ZoomIn),
         "zoom-out" => no_args(Action::ZoomOut),
         "zoom-reset" => no_args(Action::ZoomReset),
+        "zoom-mode-toggle" => no_args(Action::ZoomModeToggle),
         "zoom-pan-left" => no_args(Action::ZoomPan(Pan::Left)),
         "zoom-pan-right" => no_args(Action::ZoomPan(Pan::Right)),
         "zoom-pan-up" => no_args(Action::ZoomPan(Pan::Up)),

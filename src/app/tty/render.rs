@@ -126,9 +126,8 @@ impl JffState {
             .filter(|plan| plan.pointer == PointerStyle::Keep && lit.hdr.is_none());
         let cursor_at: Point<f64, Logical> = match cursor_zoomed {
             Some(plan) => {
-                let (x, y) = plan
-                    .view
-                    .to_screen((pointer.x - f64::from(rect.0), pointer.y - f64::from(rect.1)));
+                let (x, y) =
+                    plan.to_screen((pointer.x - f64::from(rect.0), pointer.y - f64::from(rect.1)));
                 (x + f64::from(rect.0), y + f64::from(rect.1)).into()
             }
             None => pointer,

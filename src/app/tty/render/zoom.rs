@@ -26,8 +26,8 @@ pub(super) fn submit_zoomed(
         BACKGROUND
     };
     match magnifier.magnify(&mut *renderer, &lit.output, &scene, clear, plan) {
-        Some((element, states)) => {
-            elements.push(JffElement::Magnified(element));
+        Some((drawn, states)) => {
+            elements.extend(drawn);
             Some(states)
         }
         None => {

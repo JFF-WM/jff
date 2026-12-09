@@ -397,6 +397,51 @@ fn zoom_refuses_what_makes_no_sense() {
 }
 
 #[test]
+fn zoom_band_has_defaults_and_takes_its_settings() {
+    use jff_wm::primitives::zoom::Mode;
+    let default = Config::parse("").unwrap().zoom();
+    assert_eq!(default.mode, Mode::Full);
+    assert_eq!(default.band_height, 30.0);
+    assert_eq!(default.band_dim, 40.0);
+    let set = Config::parse("zoom { mode \"band\"; band-height 45; band-dim 0; }")
+        .unwrap()
+        .zoom();
+    assert_eq!(set.mode, Mode::Band);
+    assert_eq!(set.band_height, 45.0);
+    assert_eq!(set.band_dim, 0.0);
+    assert!(Config::parse("zoom { mode \"stripe\"; }").is_err());
+    assert!(Config::parse("zoom { band-height 4; }").is_err());
+    assert!(Config::parse("zoom { band-height 101; }").is_err());
+    assert!(Config::parse("zoom { band-dim 101; }").is_err());
+}
+
+#[test]
+fn zoom_glass_has_defaults_and_takes_its_settings() {
+    use jff_wm::primitives::zoom::BandStyle;
+    let default = Config::parse("").unwrap().zoom();
+    assert_eq!(default.band_style, BandStyle::Flat);
+    assert_eq!(default.band_radius, 24.0);
+    assert_eq!(default.band_inset, 0.0);
+    assert_eq!(default.band_refraction, 0.5);
+    assert_eq!(default.band_chroma, 0.3);
+    let set = Config::parse(
+        "zoom { band-style \"glass\"; band-radius 40; band-inset 12; band-refraction 0.8; band-chroma 0; }",
+    )
+    .unwrap()
+    .zoom();
+    assert_eq!(set.band_style, BandStyle::Glass);
+    assert_eq!(set.band_radius, 40.0);
+    assert_eq!(set.band_inset, 12.0);
+    assert_eq!(set.band_refraction, 0.8);
+    assert_eq!(set.band_chroma, 0.0);
+    assert!(Config::parse("zoom { band-style \"stained\"; }").is_err());
+    assert!(Config::parse("zoom { band-radius -1; }").is_err());
+    assert!(Config::parse("zoom { band-inset 1001; }").is_err());
+    assert!(Config::parse("zoom { band-refraction 1.5; }").is_err());
+    assert!(Config::parse("zoom { band-chroma -0.1; }").is_err());
+}
+
+#[test]
 fn zoom_scrolls_with_super_unless_told_otherwise() {
     let logo = mods_state(0);
     let held = |config: &Config, logo_down: bool, alt: bool| {
@@ -436,6 +481,7 @@ fn zoom_actions_can_be_bound_and_are_there_by_default() {
     assert_eq!(action(Keysym::c), Some(Action::ZoomReset));
     assert_eq!(action(Keysym::h), Some(Action::ZoomPan(Pan::Left)));
     assert!(Action::ZoomIn.is_zoom() && !Action::Quit.is_zoom());
+    assert!(Action::ZoomModeToggle.is_zoom());
 
     let default = Config::default();
     let mut logo = mods_state(0);

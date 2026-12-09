@@ -606,8 +606,8 @@ impl JffState {
                 .zoom
                 .magnify(winit.renderer(), output, &scene, clear, plan)
             {
-                Some((element, states)) => {
-                    elements.push(JffElement::Magnified(element));
+                Some((drawn, states)) => {
+                    elements.extend(drawn);
                     hdr_states = Some(states);
                 }
                 None => elements = scene,

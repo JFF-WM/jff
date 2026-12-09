@@ -210,6 +210,25 @@ zoom {
     animation-ms 200            // how long a change of the zoom takes, 0 to 2000, 0 for none
     scroll-modifier "Super"     // scroll with it held to zoom: "Super", "Alt", "Ctrl", "Shift" or
                                 // "none". Scrolling up zooms in
+    mode "full"                 // "full": the whole screen is enlarged around the pointer
+                                // "band": only a full-width strip is enlarged, it travels up and
+                                //         down with the pointer, the rest of the screen stays as
+                                //         it is, dimmed. With no zoom there is no band, zoom in
+                                //         to see it. Switch while running with `zoom-mode-toggle`. `tracking` does not apply,
+                                //         and an HDR monitor zooms the whole screen instead
+    band-height 30              // band: the strip's height, percent of the monitor, 5 to 100
+    band-dim 40                 // band: how dark the rest of the screen is, percent, 0 to 100
+    band-style "flat"           // band: "flat" is a plain strip, "glass" a glass loupe: rounded, it
+                                // bends the picture towards its top and bottom edge (the pointer's
+                                // row is not bent, what is under the pointer stays under it), and
+                                // has a rim, a shine that slides with the pointer and a shadow.
+                                // Flat is used instead if the GPU rejects the shader
+    band-radius 24              // glass: the corner radius, pixels, 0 to 1000
+    band-inset 0                // glass: how far the lens is kept in from the left and right edge
+                                // of the monitor, pixels. With 0 it runs off the screen, so its
+                                // corners are not seen
+    band-refraction 0.5         // glass: how much the picture bends towards the edges, 0 to 1
+    band-chroma 0.3             // glass: how far red and blue part at the edges, 0 to 1
 }
 
 // Global hotkeys (xx-hotkey-v1, off by default): clients may bind their own hotkeys, which then
@@ -944,6 +963,7 @@ window-rule { match app-id="kitty"; opacity 0.9; }
 //   screenshot-area / screenshot-fullscreen / screenshot-window
 //   toggle-shortcuts-inhibit      let the focused window's keyboard-shortcuts inhibitor go, or come back
 //   zoom-in / zoom-out / zoom-reset   the screen magnifier (see `zoom`), also while the overview is open
+//   zoom-mode-toggle             switch the zoom between the whole screen and the band that follows the pointer
 //   zoom-pan-left / zoom-pan-right / zoom-pan-up / zoom-pan-down   move the part that is zoomed in on, for
 //                                 `tracking "push"` and `"disabled"`
 //   brightness-up [N] / brightness-down [N]   the built-in panel's backlight, N percent of its range (1 to 100,
@@ -1008,6 +1028,7 @@ binds {
     // Super+equal { zoom-in; }
     // Super+minus { zoom-out; }
     // Super+0 { zoom-reset; }
+    // Super+Z { zoom-mode-toggle; }
     // XF86MonBrightnessUp { brightness-up; }
     // XF86MonBrightnessDown { brightness-down 10; }
     // Super+Ctrl+Left { zoom-pan-left; }
