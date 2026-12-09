@@ -641,6 +641,15 @@ impl TtyOutput {
         self.redraw = RedrawState::Idle;
     }
 
+    /// Drop the frames in flight: the vblank of a frame queued before a VT switch never comes.
+    fn drop_inflight_frames(&mut self) {
+        while self.compositor.pending_frame().is_some() {
+            if self.compositor.frame_submitted().is_err() {
+                break;
+            }
+        }
+    }
+
     /// Refresh interval of the monitor, 60 Hz when it has no mode.
     fn refresh(&self) -> Duration {
         crate::protocol::presentation::refresh_interval(&self.output).unwrap_or(FALLBACK_REFRESH)

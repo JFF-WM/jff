@@ -56,6 +56,10 @@ impl JffState {
         let Some(lit) = tty.outputs.get_mut(&(dev, crtc)) else {
             return;
         };
+        // A vblank left over from before a VT switch: no frame is waiting for it.
+        if lit.compositor.pending_frame().is_none() {
+            return;
+        }
         // Out of the waiting state for the rest of this handler. A commit that comes in while
         // barriers are released below queues a redraw on the idle monitor.
         let previous = std::mem::replace(&mut lit.redraw, RedrawState::Idle);
@@ -276,6 +280,7 @@ impl JffState {
                     state.suspend();
                 }
                 for lit in tty.outputs.values_mut() {
+                    lit.drop_inflight_frames();
                     lit.reset_redraw(&tty.loop_handle);
                 }
             }
