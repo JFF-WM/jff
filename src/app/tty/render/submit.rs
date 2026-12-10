@@ -2,6 +2,9 @@
 
 use super::super::*;
 
+/// The blocking wait for the GPU was logged already: once per run is enough.
+static FENCE_WAIT_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// What came of submitting the frame.
 #[derive(Default)]
 pub(super) struct Submitted {
@@ -111,6 +114,14 @@ pub(super) fn submit_plain(
             }
             if !declined && res.needs_sync() {
                 if let PrimaryPlaneElement::Swapchain(element) = res.primary_element {
+                    // Smithay hands the GPU fence to the kernel (IN_FENCE_FD) when it can, so
+                    // reaching this wait means the driver can't, and the loop stalls on the GPU.
+                    if !FENCE_WAIT_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        tracing::info!(
+                            "monitor {}: the driver cannot fence the frame, the event loop waits for the GPU (see gpu_wait in stats)",
+                            lit.output.name()
+                        );
+                    }
                     let waited = std::time::Instant::now();
                     if let Err(err) = element.sync.wait() {
                         tracing::warn!("error waiting for frame completion: {err:?}");
