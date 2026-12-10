@@ -35,6 +35,19 @@
 
 #define FOURCC_ARGB8888 0x34325241u /* "AR24" */
 
+/* Seconds between periodic IDRs. Clients can also request one at any time
+ * (see ws.rs), so this only bounds recovery from undetected decoder errors. */
+#define GOP_SECONDS 5
+
+/* Latency-oriented VBV size in bits: ~100 ms of video, but never less than
+ * three average frames so an IDR is not starved at low fps. */
+static int vbv_bits(int64_t bps, int fps) {
+  int64_t by_time = bps / 10;
+  int64_t by_frames = fps > 0 ? (bps * 3) / fps : 0;
+  int64_t v = by_time > by_frames ? by_time : by_frames;
+  return v > INT32_MAX ? INT32_MAX : (int)v;
+}
+
 typedef void (*JffPacketCb)(void *user, const uint8_t *data, size_t len,
                             int is_key, int64_t pts_us);
 
@@ -221,8 +234,8 @@ static int build_vaapi_graph(struct JffStreamEnc *e, char *err,
 
 static int try_open_vaapi(struct JffStreamEnc *e, const AVCodec *codec,
                           AVBufferRef *hwframes, int fps_hint, int bitrate_kbps,
-                          int qp, const char *rc_mode, int set_profile,
-                          char *err, size_t err_cap) {
+                          int qp, const char *rc_mode, int profile,
+                          int low_power, char *err, size_t err_cap) {
   AVCodecContext *ctx = avcodec_alloc_context3(codec);
   if (!ctx) {
     set_err(err, err_cap, "allocating VAAPI codec context", 0);
@@ -234,20 +247,22 @@ static int try_open_vaapi(struct JffStreamEnc *e, const AVCodec *codec,
   ctx->time_base = (AVRational){1, 1000000};
   ctx->framerate = (AVRational){fps_hint, 1};
   ctx->sample_aspect_ratio = (AVRational){1, 1};
-  ctx->gop_size = fps_hint * 2;
+  ctx->gop_size = fps_hint * GOP_SECONDS;
   ctx->max_b_frames = 0;
   ctx->hw_frames_ctx = av_buffer_ref(hwframes);
 
   (void)av_opt_set_int(ctx->priv_data, "async_depth", 1, 0);
   (void)av_opt_set_int(ctx->priv_data, "idr_interval", 0, 0);
-  if (set_profile)
-    (void)av_opt_set_int(ctx->priv_data, "profile", 77, 0);
+  if (profile)
+    (void)av_opt_set_int(ctx->priv_data, "profile", profile, 0);
+  if (low_power)
+    (void)av_opt_set_int(ctx->priv_data, "low_power", 1, 0);
 
   if (bitrate_kbps > 0 && strcmp(rc_mode, "CQP") != 0) {
     int64_t bps = (int64_t)bitrate_kbps * 1000;
     ctx->bit_rate = bps;
-    ctx->rc_max_rate = strcmp(rc_mode, "CBR") == 0 ? bps : (bps * 3) / 2;
-    ctx->rc_buffer_size = (int)(bps / 2);
+    ctx->rc_max_rate = strcmp(rc_mode, "CBR") == 0 ? bps : (bps * 6) / 5;
+    ctx->rc_buffer_size = vbv_bits(bps, fps_hint);
   } else {
     ctx->global_quality = qp > 0 ? qp : 22;
   }
@@ -262,6 +277,26 @@ static int try_open_vaapi(struct JffStreamEnc *e, const AVCodec *codec,
   }
   e->enc = ctx;
   return 0;
+}
+
+/* Try High profile with VDENC (low_power), then High without it, then Main.
+ * Drivers that lack a feature fail avcodec_open2() and we fall through. */
+static int try_open_vaapi_variants(struct JffStreamEnc *e, const AVCodec *codec,
+                                   AVBufferRef *hwframes, int fps_hint,
+                                   int bitrate_kbps, int qp,
+                                   const char *rc_mode, char *err,
+                                   size_t err_cap) {
+  static const struct {
+    int profile;
+    int low_power;
+  } variants[] = {{100, 1}, {100, 0}, {77, 0}};
+  for (size_t i = 0; i < sizeof variants / sizeof variants[0]; i++) {
+    if (try_open_vaapi(e, codec, hwframes, fps_hint, bitrate_kbps, qp, rc_mode,
+                       variants[i].profile, variants[i].low_power, err,
+                       err_cap) == 0)
+      return 0;
+  }
+  return -1;
 }
 
 struct JffStreamEnc *jff_stream_enc_open_vaapi(const char *device, int src_w,
@@ -335,19 +370,19 @@ struct JffStreamEnc *jff_stream_enc_open_vaapi(const char *device, int src_w,
   int fps_hint = fps > 0 ? fps : 60;
   int opened = 0;
   if (bitrate_kbps > 0) {
-    opened = try_open_vaapi(e, codec, hwframes, fps_hint, bitrate_kbps, qp,
-                            "VBR", 1, err, err_cap) == 0 ||
+    opened = try_open_vaapi_variants(e, codec, hwframes, fps_hint, bitrate_kbps,
+                                     qp, "VBR", err, err_cap) == 0 ||
+             try_open_vaapi_variants(e, codec, hwframes, fps_hint, bitrate_kbps,
+                                     qp, "CBR", err, err_cap) == 0 ||
              try_open_vaapi(e, codec, hwframes, fps_hint, bitrate_kbps, qp,
-                            "CBR", 1, err, err_cap) == 0 ||
-             try_open_vaapi(e, codec, hwframes, fps_hint, bitrate_kbps, qp,
-                            "auto", 0, err, err_cap) == 0 ||
-             try_open_vaapi(e, codec, hwframes, fps_hint, 0, qp, "CQP", 0, err,
-                            err_cap) == 0;
+                            "auto", 0, 0, err, err_cap) == 0 ||
+             try_open_vaapi(e, codec, hwframes, fps_hint, 0, qp, "CQP", 0, 0,
+                            err, err_cap) == 0;
   } else {
-    opened = try_open_vaapi(e, codec, hwframes, fps_hint, 0, qp, "CQP", 1, err,
-                            err_cap) == 0 ||
-             try_open_vaapi(e, codec, hwframes, fps_hint, 0, qp, "auto", 0, err,
-                            err_cap) == 0;
+    opened = try_open_vaapi_variants(e, codec, hwframes, fps_hint, 0, qp, "CQP",
+                                     err, err_cap) == 0 ||
+             try_open_vaapi(e, codec, hwframes, fps_hint, 0, qp, "auto", 0, 0,
+                            err, err_cap) == 0;
   }
   if (!opened) {
     jff_stream_enc_close(e);
@@ -492,7 +527,7 @@ struct JffStreamEnc *jff_stream_enc_open_x264(int src_w, int src_h, int out_w,
   e->enc->time_base = (AVRational){1, 1000000};
   e->enc->framerate = (AVRational){fps_hint, 1};
   e->enc->sample_aspect_ratio = (AVRational){1, 1};
-  e->enc->gop_size = fps_hint * 2;
+  e->enc->gop_size = fps_hint * GOP_SECONDS;
   e->enc->max_b_frames = 0;
   e->enc->colorspace = AVCOL_SPC_BT709;
   e->enc->color_primaries = AVCOL_PRI_BT709;
@@ -509,8 +544,8 @@ struct JffStreamEnc *jff_stream_enc_open_x264(int src_w, int src_h, int out_w,
   if (bitrate_kbps > 0) {
     int64_t bps = (int64_t)bitrate_kbps * 1000;
     e->enc->bit_rate = bps;
-    e->enc->rc_max_rate = (bps * 3) / 2;
-    e->enc->rc_buffer_size = (int)(bps / 2);
+    e->enc->rc_max_rate = (bps * 6) / 5;
+    e->enc->rc_buffer_size = vbv_bits(bps, fps_hint);
   } else if (strcmp(name, "libx264") == 0) {
     (void)av_opt_set_int(e->enc->priv_data, "crf", qp > 0 ? qp : 22, 0);
   }

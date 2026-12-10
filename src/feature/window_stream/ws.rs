@@ -21,6 +21,33 @@ const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_HTTP_HEADER: usize = 8192;
 const MAX_CLIENT_QUEUE: usize = 4;
 
+/// Bytes the kernel may hold unsent per client (`TCP_NOTSENT_LOWAT`). Keeps congestion visible
+/// to `MAX_CLIENT_QUEUE` instead of hiding seconds of video in the socket send buffer.
+const NOTSENT_LOWAT_BYTES: libc::c_int = 64 * 1024;
+/// How long a started client control frame may take to arrive before the client is dropped.
+const CONTROL_READ_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Linux `TCP_NOTSENT_LOWAT` (not exported by every `libc` version).
+#[cfg(target_os = "linux")]
+fn set_notsent_lowat(stream: &TcpStream, bytes: libc::c_int) {
+    use std::os::fd::AsRawFd;
+    const TCP_NOTSENT_LOWAT: libc::c_int = 25;
+    // SAFETY: valid fd for the lifetime of `stream`, `bytes` outlives the call and the length
+    // matches the option's `int` type. Failure is ignored: the option is only an optimisation.
+    unsafe {
+        let _ = libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            TCP_NOTSENT_LOWAT,
+            std::ptr::from_ref(&bytes).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_notsent_lowat(_stream: &TcpStream, _bytes: libc::c_int) {}
+
 /// Pure-Rust RFC 3174 SHA-1 digest (used only for the RFC 6455 `Sec-WebSocket-Accept` header).
 pub fn sha1_digest(input: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
@@ -162,7 +189,11 @@ fn handshake(stream: &mut TcpStream) -> io::Result<()> {
     stream.write_all(response.as_bytes())?;
     stream.flush()?;
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(None);
+    set_notsent_lowat(stream, NOTSENT_LOWAT_BYTES);
+    // Control frames are only read once `poll` says data is waiting, the timeout bounds a
+    // half-delivered frame. The socket stays blocking so writes apply back-pressure (see
+    // `set_notsent_lowat`) instead of failing with `WouldBlock`.
+    let _ = stream.set_read_timeout(Some(CONTROL_READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     Ok(())
 }
@@ -184,68 +215,84 @@ pub fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io:
         header[2..10].copy_from_slice(&(len as u64).to_be_bytes());
         10
     };
-    stream.write_all(&header[..hdr_len])?;
-    if !payload.is_empty() {
-        stream.write_all(payload)?;
-    }
-    Ok(())
+    // One write: with `TCP_NODELAY` a separate header write goes out as its own tiny segment.
+    let mut frame = Vec::with_capacity(hdr_len + len);
+    frame.extend_from_slice(&header[..hdr_len]);
+    frame.extend_from_slice(payload);
+    stream.write_all(&frame)
 }
 
-/// Drain any incoming client WebSocket control frames (Close / Ping). Returns `false` when the
-/// client closed or errored.
-fn poll_incoming_control(stream: &mut TcpStream) -> bool {
-    let mut hdr = [0u8; 2];
+/// Drain any incoming client WebSocket frames without blocking. Returns `false` when the client
+/// closed or errored.
+///
+/// Readiness is checked with `poll` rather than `O_NONBLOCK`: `try_clone` shares the open file
+/// description with the writer, so a non-blocking reader would make writes fail with
+/// `WouldBlock` whenever the kernel send buffer filled. A data frame whose payload starts with
+/// `idr` asks for a fresh keyframe (decoder error recovery).
+fn poll_incoming_control(stream: &mut TcpStream, on_need_keyframe: &dyn Fn()) -> bool {
     loop {
-        match stream.read_exact(&mut hdr) {
-            Ok(()) => {
-                let opcode = hdr[0] & 0x0F;
-                let masked = (hdr[1] & 0x80) != 0;
-                let mut len = (hdr[1] & 0x7F) as usize;
-                if len == 126 {
-                    let mut ext = [0u8; 2];
-                    if stream.read_exact(&mut ext).is_err() {
-                        return false;
-                    }
-                    len = u16::from_be_bytes(ext) as usize;
-                } else if len == 127 {
-                    let mut ext = [0u8; 8];
-                    if stream.read_exact(&mut ext).is_err() {
-                        return false;
-                    }
-                    len = u64::from_be_bytes(ext) as usize;
-                }
-                if len > 64 * 1024 {
+        let mut pfd = [PollFd::new(&*stream, PollFlags::IN)];
+        match poll(
+            &mut pfd,
+            Some(&rustix::event::Timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            }),
+        ) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(_) => return false,
+        }
+
+        let mut hdr = [0u8; 2];
+        if stream.read_exact(&mut hdr).is_err() {
+            return false;
+        }
+        let opcode = hdr[0] & 0x0F;
+        let masked = (hdr[1] & 0x80) != 0;
+        let mut len = (hdr[1] & 0x7F) as usize;
+        if len == 126 {
+            let mut ext = [0u8; 2];
+            if stream.read_exact(&mut ext).is_err() {
+                return false;
+            }
+            len = u16::from_be_bytes(ext) as usize;
+        } else if len == 127 {
+            let mut ext = [0u8; 8];
+            if stream.read_exact(&mut ext).is_err() {
+                return false;
+            }
+            len = u64::from_be_bytes(ext) as usize;
+        }
+        if len > 64 * 1024 {
+            return false;
+        }
+        let mut mask = [0u8; 4];
+        if masked && stream.read_exact(&mut mask).is_err() {
+            return false;
+        }
+        let mut payload = vec![0u8; len];
+        if len > 0 && stream.read_exact(&mut payload).is_err() {
+            return false;
+        }
+        if masked {
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= mask[i % 4];
+            }
+        }
+        match opcode {
+            0x8 => {
+                let _ = write_ws_frame(stream, 0x8, &[]);
+                return false;
+            }
+            0x9 => {
+                if write_ws_frame(stream, 0xA, &payload).is_err() {
                     return false;
-                }
-                let mut mask = [0u8; 4];
-                if masked && stream.read_exact(&mut mask).is_err() {
-                    return false;
-                }
-                let mut payload = vec![0u8; len];
-                if len > 0 && stream.read_exact(&mut payload).is_err() {
-                    return false;
-                }
-                if masked {
-                    for (i, b) in payload.iter_mut().enumerate() {
-                        *b ^= mask[i % 4];
-                    }
-                }
-                match opcode {
-                    0x8 => {
-                        let _ = write_ws_frame(stream, 0x8, &[]);
-                        return false;
-                    }
-                    0x9 => {
-                        if write_ws_frame(stream, 0xA, &payload).is_err() {
-                            return false;
-                        }
-                    }
-                    _ => {}
                 }
             }
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => return true,
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return false,
+            0x1 | 0x2 if payload.starts_with(b"idr") => on_need_keyframe(),
+            _ => {}
         }
     }
 }
@@ -432,7 +479,6 @@ fn spawn_ws_client(
             let Ok(mut reader) = stream.try_clone() else {
                 return;
             };
-            let _ = reader.set_nonblocking(true);
 
             let slot = Arc::new(ClientSlot {
                 state: Mutex::new(ClientState {
@@ -452,7 +498,7 @@ fn spawn_ws_client(
 
             let mut dropped = false;
             loop {
-                if !poll_incoming_control(&mut reader) {
+                if !poll_incoming_control(&mut reader, &*keyframe_cb) {
                     break;
                 }
                 let next = {
@@ -463,7 +509,7 @@ fn spawn_ws_client(
                             .wait_timeout(s, Duration::from_millis(100))
                             .unwrap_or_else(|e| e.into_inner());
                         s = guard;
-                        if !poll_incoming_control(&mut reader) {
+                        if !poll_incoming_control(&mut reader, &*keyframe_cb) {
                             s.closed = true;
                             break;
                         }
