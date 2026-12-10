@@ -35,6 +35,7 @@ use smithay::backend::drm::{
     DrmEventMetadata,
     DrmEventTime, DrmNode, Eotf, HdrOutputMetadata, VrrSupport,
 };
+use smithay::backend::egl::context::ContextPriority;
 use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
 use smithay::backend::input::InputEvent;
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};

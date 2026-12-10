@@ -64,7 +64,20 @@ pub(super) fn open_gpu(
     let display = unsafe { EGLDisplay::new(gbm.clone()) }.context("error creating EGL display")?;
     let egl_device = EGLDevice::device_for_display(&display).context("no EGL device")?;
     let render_node = egl_device.try_get_render_node().ok().flatten();
-    let context = EGLContext::new(&display).context("error creating the EGL context")?;
+    // High priority lets the compositor's frames preempt a game's GPU work. It is a hint:
+    // a driver without `EGL_IMG_context_priority` gets a plain context.
+    let context = match EGLContext::new_with_priority(&display, ContextPriority::High) {
+        Ok(context) => context,
+        Err(err) => {
+            tracing::debug!("no high priority EGL context ({err}), using the default");
+            EGLContext::new(&display).context("error creating the EGL context")?
+        }
+    };
+    tracing::info!(
+        "GPU {}: EGL context priority {:?}",
+        path.display(),
+        context.get_context_priority()
+    );
     let renderer = unsafe { GlesRenderer::new(context) }.context("error creating the renderer")?;
     let device = GpuDevice {
         renderer: None,
