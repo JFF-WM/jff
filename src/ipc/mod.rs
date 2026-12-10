@@ -26,6 +26,7 @@
 //! fullscreen [ID]            make a window fullscreen
 //! unfullscreen [ID]          leave fullscreen
 //! fullscreen WxH|FACTOR [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [ID]  go fullscreen drawing at WxH (1280x720) or at a part of the monitor (0.67 or 67%), stretched to it. The size stays with the window: a later plain `fullscreen` uses it again, `window-scale off` clears it
+//! window-fps off|N [ID]  hold a window's frame callbacks to N frames a second (1 to 1000), or with `off` let it run at the monitor's rate again: as `fps-limit` of a `window-rule`, at runtime. A client that draws when its callback arrives (vsynced games) follows it, one that ignores callbacks is not slowed
 //! window-scale off|WxH|FACTOR [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [ID]  set (or with `off` clear) that size without going fullscreen, a fullscreen window is told at once: as `scale-resolution`, `scale-factor`, `scale-aspect` and `scale-filter` of a `window-rule`, at runtime
 //! focus ID                   raise a window and give it the keyboard (switches workspace if needed)
 //! containers                 the tiling containers on the current workspace
@@ -111,7 +112,7 @@
 //! clipboard-select ID        make one of them the clipboard again, it moves to the front
 //! clipboard-clear            forget every copy (and empty the clipboard when jff is the one holding it)
 //! spawn-sh LINE              run LINE through `sh -c` (for panels and scripts)
-//! nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [client] -- PROG [ARG...]
+//! nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [fps=1-1000] [client] -- PROG [ARG...]
 //!                            run PROG on an Xwayland of its own whose only mode is WxH
 //! spawn PROG [ARG...]        run PROG (whitespace-split, no quoting)
 //! watch [GROUP...]           keep the connection open and stream events (see below)
@@ -711,6 +712,9 @@ pub enum Request {
         Option<crate::primitives::view_scale::ViewScale>,
         bool,
     ),
+    /// `window-fps`: hold a window's frame callbacks to a rate (`Some`), or let it run at the
+    /// monitor's rate again (`off`, `None`).
+    WindowFps(Option<u64>, Option<u32>),
     /// `always-on-top`, `not-always-on-top` and `toggle-always-on-top`: keep a window above the others, or not.
     AlwaysOnTop(Option<u64>, OnTop),
     /// `sticky`, `unsticky` and `toggle-sticky`: show a window on every workspace of its monitor, or not.
@@ -1029,9 +1033,34 @@ pub(crate) fn parse_window_scale(words: &[&str], enter: bool) -> Result<Request,
     }
 }
 
+/// `window-fps off|N [ID]`: N is 1 to 1000, a number after it is the window id.
+pub(crate) fn parse_window_fps(words: &[&str]) -> Result<Request, String> {
+    const USAGE: &str = "window-fps needs off or a number of frames a second (1 to 1000), then optionally a window id";
+    let (rate, id) = match words {
+        [rate] => (*rate, None),
+        [rate, id] => (
+            *rate,
+            Some(
+                id.parse::<u64>()
+                    .map_err(|_| format!("{id:?} is not a window id, {USAGE}"))?,
+            ),
+        ),
+        _ => return Err(USAGE.to_string()),
+    };
+    if rate == "off" {
+        return Ok(Request::WindowFps(id, None));
+    }
+    let fps = rate
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (1..=1000).contains(n))
+        .ok_or_else(|| format!("{rate:?} is not a rate, {USAGE}"))?;
+    Ok(Request::WindowFps(id, Some(fps)))
+}
+
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
-     output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
+     output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
      screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
@@ -1564,6 +1593,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             );
         }
         ("window-scale", rest) => return parse_window_scale(rest, false),
+        ("window-fps", rest) => return parse_window_fps(rest),
         // `fullscreen` alone or with a window id is the plain one, anything else is a size.
         ("fullscreen", rest) if rest.iter().any(|word| word.parse::<u64>().is_err()) => {
             return parse_window_scale(rest, true);
@@ -1966,6 +1996,16 @@ impl JffState {
                     self.window_json(&window)
                 ))
             }
+            Request::WindowFps(id, fps) => {
+                let window = self.target_window(id)?;
+                self.desk.set_fps_limit_where(|w| *w == window, fps);
+                // A held window may be waiting on a cycle that is not coming any more.
+                self.queue_redraw_all();
+                Ok(format!(
+                    "{{\"ok\":true,\"window\":{}}}\n",
+                    self.window_json(&window)
+                ))
+            }
             Request::AlwaysOnTop(id, how) => {
                 let window = self.target_window(id)?;
                 let now = self.desk.is_above(|w| *w == window);
@@ -2092,7 +2132,8 @@ impl JffState {
                 let launched = crate::feature::nested_x::launch(&spec)?;
                 // Same turn of the event loop as the launch: the window cannot show up
                 // before this.
-                self.nested_x.register(launched.xwayland_pid, spec.view);
+                self.nested_x
+                    .register(launched.xwayland_pid, spec.view, spec.fps);
                 Ok(format!(
                     "{{\"ok\":true,\"pid\":{},\"display\":{}}}\n",
                     launched.xwayland_pid,
@@ -3741,6 +3782,10 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
                 "window-scale off|WxH|FACTOR [ASPECT] [FILTER] [ID]",
                 "draw a fullscreen window at a render size",
             ),
+            (
+                "window-fps off|N [ID]",
+                "hold a window's frame callbacks to N frames a second",
+            ),
             ("always-on-top [ID]", "keep a window above the others"),
             ("not-always-on-top [ID]", "stop keeping a window above"),
             ("toggle-always-on-top [ID]", "toggle always on top"),
@@ -3965,7 +4010,7 @@ pub fn client(args: &[String]) -> anyhow::Result<i32> {
 /// game's exit code.
 fn nested_x_client(args: &[String]) -> anyhow::Result<i32> {
     let Some(split) = args.iter().position(|a| a == "--") else {
-        eprintln!("usage: nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] -- PROG [ARG...]");
+        eprintln!("usage: nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [fps=1-1000] -- PROG [ARG...]");
         return Ok(2);
     };
     let program = &args[split + 1..];

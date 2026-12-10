@@ -743,6 +743,13 @@ impl JffState {
                 continue;
             }
             behind = true;
+            // `fps-limit` / `window-fps`: the callback waits for its turn on the window's
+            // own grid. Not consumed here, so a later cycle of the monitor sends it.
+            if let Some(hz) = entry.fps_limit {
+                if !entry.fps_gate.admit(time, hz) {
+                    continue;
+                }
+            }
             entry
                 .window
                 .send_frame(output, time, Some(Duration::ZERO), should_send);

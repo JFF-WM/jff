@@ -36,13 +36,16 @@ pub struct NestedSpec {
     /// The `client` option: jff starts only the Xwayland, and `jff msg nested-x` itself runs
     /// the game (see [`run_as_client`]), so it has the environment of whoever started it (Steam).
     pub client: bool,
+    /// The `fps=N` option: the window of the Xwayland gets its frame callbacks held to N a
+    /// second (like `window-fps`), which paces a game that vsyncs through it.
+    pub fps: Option<u32>,
 }
 
-/// Parse `WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] -- PROG ARG...` (the words after
+/// Parse `WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [fps=1-1000] -- PROG ARG...` (the words after
 /// `nested-x`). Aspect and filter may come in either order, `fit` and `linear` are the
 /// defaults.
 pub fn parse(words: &[String]) -> Result<NestedSpec, String> {
-    const USAGE: &str = "usage: nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] -- PROG [ARG...]";
+    const USAGE: &str = "usage: nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [fps=1-1000] -- PROG [ARG...]";
     let split = words
         .iter()
         .position(|w| w == "--")
@@ -54,7 +57,17 @@ pub fn parse(words: &[String]) -> Result<NestedSpec, String> {
     let (mut aspect, mut filter) = (Aspect::Fit, Filter::Linear);
     let mut client = false;
     let mut sharpness = None;
+    let mut fps = None;
     for option in options {
+        if let Some(rate) = option.strip_prefix("fps=") {
+            fps = Some(
+                rate.parse::<u32>()
+                    .ok()
+                    .filter(|n| (1..=1000).contains(n))
+                    .ok_or_else(|| format!("fps= takes a number from 1 to 1000, {USAGE}"))?,
+            );
+            continue;
+        }
         if let Some(percent) = option.strip_prefix("sharp=") {
             sharpness = Some(
                 percent
@@ -91,6 +104,7 @@ pub fn parse(words: &[String]) -> Result<NestedSpec, String> {
         },
         argv,
         client,
+        fps,
     })
 }
 
@@ -305,14 +319,14 @@ fn stop(child: &mut Child) {
 /// The nested Xwayland servers jff started and the view of each, by the pid of the server.
 #[derive(Default)]
 pub struct NestedX {
-    by_pid: HashMap<u32, ViewScale>,
+    by_pid: HashMap<u32, (ViewScale, Option<u32>)>,
 }
 
 impl NestedX {
-    pub fn register(&mut self, pid: u32, view: ViewScale) {
+    pub fn register(&mut self, pid: u32, view: ViewScale, fps: Option<u32>) {
         // Servers that are gone, so a recycled pid is never taken for one.
         self.by_pid.retain(|pid, _| is_xwayland(*pid));
-        self.by_pid.insert(pid, view);
+        self.by_pid.insert(pid, (view, fps));
     }
 
     pub fn is_empty(&self) -> bool {
@@ -322,7 +336,19 @@ impl NestedX {
     /// The view for a window whose Wayland client is `pid`: only while that process is still
     /// an Xwayland.
     pub fn view_for(&self, pid: u32) -> Option<ViewScale> {
-        self.by_pid.get(&pid).copied().filter(|_| is_xwayland(pid))
+        self.by_pid
+            .get(&pid)
+            .map(|(view, _)| *view)
+            .filter(|_| is_xwayland(pid))
+    }
+
+    /// The frame rate asked for (`fps=N`) for a window whose Wayland client is `pid`, under
+    /// the same condition as [`NestedX::view_for`].
+    pub fn fps_for(&self, pid: u32) -> Option<u32> {
+        self.by_pid
+            .get(&pid)
+            .and_then(|(_, fps)| *fps)
+            .filter(|_| is_xwayland(pid))
     }
 }
 

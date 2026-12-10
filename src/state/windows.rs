@@ -385,6 +385,11 @@ impl JffState {
                 .set_view_where(|w| is_window_for(w, root), Some(view));
             self.configure_fullscreen_view(root);
         }
+        if let Some(fps) = self.config.fps_limit_for(&facts) {
+            tracing::info!("window rule fps-limit {fps} for app-id={app_id:?}");
+            self.desk
+                .set_fps_limit_where(|w| is_window_for(w, root), Some(fps));
+        }
         if let Some(kind) = self.config.content_type_for(&facts) {
             tracing::info!("window rule content-type {kind:?} for app-id={app_id:?}");
             use crate::config::RuleContentType as Rule;
@@ -414,9 +419,14 @@ impl JffState {
         let Some(view) = pid.and_then(|pid| self.nested_x.view_for(pid)) else {
             return;
         };
-        tracing::info!("nested-x window {view:?} (client pid {pid:?})");
+        let fps = pid.and_then(|pid| self.nested_x.fps_for(pid));
+        tracing::info!("nested-x window {view:?} fps {fps:?} (client pid {pid:?})");
         self.desk
             .set_view_where(|w| is_window_for(w, root), Some(view));
+        if fps.is_some() {
+            self.desk
+                .set_fps_limit_where(|w| is_window_for(w, root), fps);
+        }
         self.configure_fullscreen_view(root);
     }
 

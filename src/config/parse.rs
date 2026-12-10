@@ -748,6 +748,13 @@ pub(super) fn parse_window_rule(node: &KdlNode) -> anyhow::Result<WindowRule> {
                 }
                 rule.opacity = Some((opacity * 1000.0).round() as u16);
             }
+            "fps-limit" => {
+                let fps = int_arg(child, 1000)?;
+                if fps < 1 {
+                    bail!("fps-limit takes a number of frames a second from 1 to 1000");
+                }
+                rule.fps_limit = Some(fps as u32);
+            }
             "sdr-white" => rule.sdr_white = Some(nits_arg(child, &SDR_WHITE_RANGE, 300)?),
             "sdr" => rule.sdr = flag_value(child)?,
             "always-on-top" => rule.always_on_top = flag_value(child)?,

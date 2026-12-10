@@ -777,11 +777,23 @@ cursor {
 //     scale-sharpness 40
 // }
 
+// A game with no frame limiter of its own, held to 60 frames a second. jff holds the game's
+// frame callbacks to that rate, so it works for a game that draws when its callback arrives
+// (vsync through Wayland). A game that draws as fast as it can whatever the callbacks say is
+// not slowed by it. `jff msg window-fps 60 [ID]` does the same at runtime, `window-fps off`
+// takes it back. It is not combined with `allow-tearing`, which presents frames at once.
+// window-rule {
+//     match app-id="mygame"
+//     fps-limit 60
+// }
+
 // A game that picks its own resolution and ignores the size it is told (a window-rule cannot
 // scale that one): run it on an Xwayland of its own whose only mode is the render size, from a
 // terminal or a Steam launch option (`jff msg nested-x 1280x720 fill fsr1 -- %command%`).
 // `client` after the options makes `jff msg nested-x` run the game itself, with the environment
-// of whoever started it (Steam's), jff only starts the X server.
+// of whoever started it (Steam's), jff only starts the X server. `fps=60` holds the game's frame
+// callbacks to 60 a second like `fps-limit` does (`jff msg nested-x 1280x720 fill fsr1 fps=60 client -- %command%`),
+// which paces a game that vsyncs through the nested server and does nothing for one that runs uncapped.
 
 // Matching: every `match` line (and every key on a line) has to hold, which is AND.
 // `any { }` is OR: one of its `match` lines has to hold (the keys of a line are still ANDed).

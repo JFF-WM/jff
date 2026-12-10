@@ -246,6 +246,16 @@ impl Config {
             .find_map(|rule| rule.view_scale)
     }
 
+    /// The frame rate the user's rules hold a window to: that of the first rule with an
+    /// `fps-limit` whose `match` lines all hold, whichever rule the window gets for its
+    /// placement. `None` when no rule says anything.
+    pub fn fps_limit_for(&self, window: &WindowFacts<'_>) -> Option<u32> {
+        self.window_rules
+            .iter()
+            .filter(|rule| rule.matches(window))
+            .find_map(|rule| rule.fps_limit)
+    }
+
     /// Whether the user's rules keep a window above the others: some rule with `always-on-top` whose `match` lines all hold, whichever rule the window gets for its placement.
     pub fn always_on_top_for(&self, window: &WindowFacts<'_>) -> bool {
         self.window_rules

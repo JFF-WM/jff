@@ -14,6 +14,9 @@ pub mod layout_store;
 pub mod session_store;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
 
 pub use container::{
     Container, ContainerError, ContainerId, Group, LayoutApplied, TabView, WindowId,
@@ -110,6 +113,65 @@ pub struct Entry<W> {
     /// How the window is drawn when it is fullscreen: at a render size of its own, stretched
     /// to the monitor (a `window-rule` sets it). `None` draws it at the monitor's size.
     pub view: Option<ViewScale>,
+    /// Frames per second the window's frame callbacks are held to (`fps-limit` of a
+    /// `window-rule`, `window-fps` of `jff msg`). `None` leaves it at the monitor's rate. See
+    /// [`FpsGate`].
+    pub fps_limit: Option<u32>,
+    /// Paces the callbacks to `fps_limit`.
+    pub fps_gate: FpsGate,
+}
+
+/// Holds the frame callbacks of one window to a rate. A client that draws when its callback
+/// arrives (vsync through Wayland, which is what most games do) then draws at that rate.
+///
+/// The callbacks go out while the desk is only borrowed, so the state is behind a lock and an
+/// atomic. A window whose client ignores callbacks and draws as fast as it can is not slowed.
+#[derive(Default)]
+pub struct FpsGate {
+    /// When the next callback is due, on the clock `send_frame_callbacks` reads.
+    due: Mutex<Option<Duration>>,
+    /// The last ask was turned away: the monitor has to keep cycling, or no cycle would ever
+    /// come that lets the callback through.
+    waiting: AtomicBool,
+}
+
+impl FpsGate {
+    /// Jitter of the vblank times that still counts as being on time.
+    const SLACK: Duration = Duration::from_millis(2);
+
+    /// Whether the window may get a callback at `now` with the rate at `hz`. Callbacks are
+    /// laid out on a grid of `1/hz`, so a rate that is not a divisor of the refresh rate
+    /// still averages out (40 on a 60 Hz monitor alternates 2 and 1 cycles).
+    pub fn admit(&self, now: Duration, hz: u32) -> bool {
+        let interval = Duration::from_secs_f64(1.0 / f64::from(hz.max(1)));
+        let mut due = self.due.lock().unwrap_or_else(|e| e.into_inner());
+        let admit = match *due {
+            Some(at) if now + Self::SLACK < at => false,
+            Some(at) => {
+                let next = at + interval;
+                // A full interval late or more (the window was away): start the grid again.
+                *due = Some(if next <= now { now + interval } else { next });
+                true
+            }
+            None => {
+                *due = Some(now + interval);
+                true
+            }
+        };
+        self.waiting.store(!admit, Ordering::Relaxed);
+        admit
+    }
+
+    /// Whether a callback is being held back right now.
+    pub fn waiting(&self) -> bool {
+        self.waiting.load(Ordering::Relaxed)
+    }
+
+    /// Forget the grid: the next callback goes out at once.
+    pub fn reset(&self) {
+        *self.due.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.waiting.store(false, Ordering::Relaxed);
+    }
 }
 
 impl Entry<smithay::desktop::Window> {
@@ -253,6 +315,8 @@ impl<W> Desk<W> {
             above: false,
             sticky: false,
             view: None,
+            fps_limit: None,
+            fps_gate: FpsGate::default(),
         });
         self.settle();
         pos
@@ -387,6 +451,15 @@ impl<W> Desk<W> {
     pub fn set_view_where(&mut self, pred: impl Fn(&W) -> bool, view: Option<ViewScale>) {
         if let Some(e) = self.entries.iter_mut().find(|e| pred(&e.window)) {
             e.view = view;
+        }
+    }
+
+    /// Hold the frame callbacks of the first window matching `pred` to `fps` frames per second,
+    /// or let it run at the monitor's rate again with `None`.
+    pub fn set_fps_limit_where(&mut self, pred: impl Fn(&W) -> bool, fps: Option<u32>) {
+        if let Some(e) = self.entries.iter_mut().find(|e| pred(&e.window)) {
+            e.fps_limit = fps;
+            e.fps_gate.reset();
         }
     }
 

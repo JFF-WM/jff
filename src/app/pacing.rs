@@ -114,6 +114,15 @@ impl JffState {
         if crate::render::effects::border::animating(now) {
             return true;
         }
+        // a window held to a frame rate has a callback waiting: the monitor keeps cycling so
+        // the cycle that lets it through comes (nothing else would ask for one)
+        if self
+            .desk
+            .top_down()
+            .any(|entry| entry.fps_limit.is_some() && entry.fps_gate.waiting())
+        {
+            return true;
+        }
         if self.config.window_animations() {
             let (open, _) = self.config.window_animation_times();
             if self.desk.top_down().any(|entry| {
