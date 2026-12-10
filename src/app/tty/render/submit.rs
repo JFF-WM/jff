@@ -22,6 +22,8 @@ pub(super) struct Show {
     pub presentation: PresentationMode,
     /// A window is on the primary plane (direct scanout, or tried on an HDR monitor).
     pub scanout: bool,
+    /// The window on the plane is a scaled one: the plane has to scale it too.
+    pub plane_scaled: bool,
     pub locked: bool,
 }
 
@@ -43,6 +45,7 @@ pub(super) fn submit_plain(
         flags: frame_flags,
         presentation,
         scanout,
+        plane_scaled,
         locked,
     } = show;
     let async_flip = matches!(presentation, PresentationMode::Async);
@@ -91,6 +94,20 @@ pub(super) fn submit_plain(
                         "the composited frame"
                     },
                 );
+            }
+            // A scaled window was left to the primary plane (`scale-resolution`, `nested-x`)
+            // and the compositor drew it itself: the plane did not take the scaling. Said once
+            // per spell, so the log shows why the window costs more than a plain scanout.
+            if plane_scaled && !on_plane {
+                if !lit.plane_scale_declined {
+                    lit.plane_scale_declined = true;
+                    tracing::info!(
+                        "monitor {}: a scaled fullscreen window is composited, the primary plane did not take its scaling (it stays on the shader path)",
+                        lit.output.name()
+                    );
+                }
+            } else if on_plane || !plane_scaled {
+                lit.plane_scale_declined = false;
             }
             if !declined && res.needs_sync() {
                 if let PrimaryPlaneElement::Swapchain(element) = res.primary_element {

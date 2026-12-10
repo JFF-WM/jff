@@ -619,11 +619,60 @@ pub(super) fn parse_window_rule(node: &KdlNode) -> anyhow::Result<WindowRule> {
     if !positional(node).is_empty() {
         bail!("window-rule takes a block, not arguments");
     }
+    use crate::primitives::view_scale::{Aspect, Filter, ViewScale};
     let mut rule = WindowRule::default();
+    let (mut scale_size, mut scale_aspect, mut scale_filter) = (None, None, None);
+    let mut scale_sharpness = None;
+    let mut scale_factor: Option<u32> = None;
     for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
         match child.name().value() {
             "match" => parse_window_match(child, &mut rule.matches)?,
             "any" => parse_window_any(child, &mut rule.matches)?,
+            "scale-resolution" => {
+                let sides = positional(child)
+                    .iter()
+                    .map(|value| {
+                        value
+                            .as_integer()
+                            .and_then(|n| i32::try_from(n).ok())
+                            .filter(|n| (1..=MAX_RULE_SIZE).contains(n))
+                    })
+                    .collect::<Option<Vec<i32>>>();
+                match sides.as_deref() {
+                    Some(&[width, height]) => scale_size = Some((width, height)),
+                    _ => bail!(
+                        "scale-resolution takes width and height, each from 1 to {MAX_RULE_SIZE}"
+                    ),
+                }
+            }
+            "scale-factor" => {
+                let factor = float_arg(child)?;
+                if !(0.1..=2.0).contains(&factor) {
+                    bail!("scale-factor takes a number from 0.1 to 2, like 0.67");
+                }
+                scale_factor = Some((factor * 1000.0).round() as u32);
+            }
+            "scale-aspect" => {
+                scale_aspect = Some(match string_arg(child)?.as_str() {
+                    "fit" => Aspect::Fit,
+                    "stretch" => Aspect::Stretch,
+                    "fill" => Aspect::Fill,
+                    "integer" => Aspect::Integer,
+                    _ => bail!("scale-aspect takes \"fit\", \"stretch\", \"fill\" or \"integer\""),
+                });
+            }
+            "scale-sharpness" => {
+                scale_sharpness = Some(int_arg(child, 100)? as u8);
+            }
+            "scale-filter" => {
+                scale_filter = Some(match string_arg(child)?.as_str() {
+                    "linear" => Filter::Linear,
+                    "nearest" => Filter::Nearest,
+                    "fsr1" => Filter::Fsr1,
+                    "cas" => Filter::Cas,
+                    _ => bail!("scale-filter takes \"linear\", \"nearest\", \"fsr1\" or \"cas\""),
+                });
+            }
             "open-on-output" => {
                 let name = string_arg(child)?;
                 if name.is_empty() {
@@ -715,6 +764,20 @@ pub(super) fn parse_window_rule(node: &KdlNode) -> anyhow::Result<WindowRule> {
             }
             other => bail!("unknown window-rule setting {other:?}"),
         }
+    }
+    if scale_size.is_some() && scale_factor.is_some() {
+        bail!("scale-resolution and scale-factor both say the render size, use one");
+    }
+    if scale_size.is_some() || scale_factor.is_some() {
+        rule.view_scale = Some(ViewScale {
+            render: scale_size.unwrap_or((0, 0)),
+            factor: scale_factor.unwrap_or(0),
+            aspect: scale_aspect.unwrap_or(Aspect::Fit),
+            filter: scale_filter.unwrap_or(Filter::Linear),
+            sharpness: scale_sharpness,
+        });
+    } else if scale_aspect.is_some() || scale_filter.is_some() || scale_sharpness.is_some() {
+        bail!("scale-aspect, scale-filter and scale-sharpness need a scale-resolution or scale-factor in the same rule");
     }
     if rule.floating && rule.maximized == Some(true) {
         bail!("floating and open-maximized #true ask for opposite things");
@@ -1703,7 +1766,19 @@ pub(super) fn parse_action(node: &KdlNode) -> anyhow::Result<Action> {
         },
         "terminal" => no_args(Action::Terminal),
         "maximize" => no_args(Action::Maximize),
-        "fullscreen" => no_args(Action::Fullscreen),
+        "fullscreen" if args.is_empty() => Ok(Action::Fullscreen),
+        // The words of `jff msg fullscreen`, each in quotes: a size or a factor, then the
+        // aspect, the filter and `sharp=`.
+        "fullscreen" => {
+            let words: Vec<&str> = args.iter().map(String::as_str).collect();
+            match crate::ipc::parse_window_scale(&words, true) {
+                Ok(crate::ipc::Request::WindowScale(None, Some(view), true)) => {
+                    Ok(Action::FullscreenScaled(view))
+                }
+                Ok(_) => bail!("fullscreen takes a size or a factor here, not a window id"),
+                Err(message) => bail!("{message}"),
+            }
+        }
         "snap-left" => no_args(Action::Snap(Side::Left)),
         "snap-right" => no_args(Action::Snap(Side::Right)),
         "snap-top" => no_args(Action::Snap(Side::Top)),

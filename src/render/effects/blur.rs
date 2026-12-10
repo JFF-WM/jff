@@ -299,7 +299,7 @@ impl Blur {
 }
 
 /// Full-screen quad as a triangle strip, in unit coordinates (see `blur.vert`).
-static QUAD: [f32; 8] = [0., 0., 1., 0., 0., 1., 1., 1.];
+pub(super) static QUAD: [f32; 8] = [0., 0., 1., 0., 0., 1., 1., 1.];
 
 /// Select `program` and set what stays the same across its passes.
 unsafe fn begin_program(gl: &ffi::Gles2, program: &Program, offset: f32) {
@@ -371,7 +371,7 @@ unsafe fn run_pass(
 ///
 /// The compositor is mid-frame when the blur runs, its drawing code expects its own
 /// framebuffer, viewport, etc. to still be set up afterwards.
-struct SavedGlState {
+pub(super) struct SavedGlState {
     framebuffer: i32,
     viewport: [i32; 4],
     program: i32,
@@ -383,7 +383,7 @@ struct SavedGlState {
 }
 
 impl SavedGlState {
-    unsafe fn capture(gl: &ffi::Gles2) -> Self {
+    pub(super) unsafe fn capture(gl: &ffi::Gles2) -> Self {
         unsafe {
             let get = |pname| {
                 let mut value = 0;
@@ -412,7 +412,7 @@ impl SavedGlState {
         }
     }
 
-    unsafe fn restore(&self, gl: &ffi::Gles2) {
+    pub(super) unsafe fn restore(&self, gl: &ffi::Gles2) {
         unsafe {
             gl.BindFramebuffer(ffi::FRAMEBUFFER, self.framebuffer as u32);
             gl.Viewport(

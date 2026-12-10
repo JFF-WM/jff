@@ -35,6 +35,7 @@ use smithay::utils::{Buffer, Logical, Physical, Rectangle, Scale, Size, Transfor
 use super::background_effect::RenderParams;
 use super::blur::{Blur, BlurOptions};
 use super::rounded::Rounding;
+use super::upscale::{UpscaleParams, Upscaler};
 use crate::primitives::region::TransformedRegion;
 
 /// The long-lived half: identity and change counter used for Smithay's damage tracking
@@ -103,6 +104,7 @@ impl WallpaperSnapshot {
             source: None,
             mask: None,
             alpha: 1.0,
+            upscale: None,
         }
     }
 }
@@ -124,6 +126,8 @@ pub struct FramebufferEffectElement {
     mask: Option<Rounding>,
     /// How opaque the blurred picture is painted, 1.0 unless the window is faded.
     alpha: f32,
+    /// `Some`: not a blur but FSR 1 or CAS over the picture of a scaled window.
+    upscale: Option<UpscaleParams>,
 }
 
 /// What `capture_framebuffer` leaves for `draw`.
@@ -132,6 +136,8 @@ struct Inner {
     /// Receives the pixels copied out of the framebuffer.
     framebuffer: Option<GlesTexture>,
     blur: Option<Blur>,
+    /// The FSR 1 or CAS passes, made when an upscale effect first draws.
+    upscaler: Option<Upscaler>,
     /// Painted by `draw` this frame. Cleared at the start of every capture.
     result: Option<GlesTexture>,
     /// Scratch list for filtered damage, reused to keep its allocation.
@@ -166,6 +172,7 @@ impl FramebufferEffect {
             source: None,
             mask: params.mask,
             alpha: params.alpha,
+            upscale: None,
         }
     }
 }
@@ -201,7 +208,16 @@ impl FramebufferEffectElement {
             source: None,
             mask,
             alpha,
+            upscale: None,
         }
+    }
+
+    /// FSR 1 or CAS over the plain rectangle `rect` (frame coordinates), the picture of a
+    /// scaled window drawn there. `id` has to be the same from frame to frame.
+    pub fn for_upscale(id: Id, rect: Rectangle<i32, Logical>, params: UpscaleParams) -> Self {
+        let mut element = Self::for_rect(id, rect, BlurOptions::default(), None, 1.0);
+        element.upscale = Some(params);
+        element
     }
 
     /// Blur the wallpaper copy in `snapshot` instead of the live frame.
@@ -344,6 +360,7 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
             RefCell::new(Inner {
                 framebuffer: None,
                 blur: Blur::new(renderer),
+                upscaler: None,
                 result: None,
                 filtered_damage: Vec::new(),
             })
@@ -360,7 +377,7 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
             return Ok(());
         }
         // Blur programs failed to compile, already logged.
-        if inner.blur.is_none() {
+        if self.upscale.is_none() && inner.blur.is_none() {
             return Ok(());
         }
 
@@ -389,15 +406,18 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
             inner.framebuffer = Some(texture);
         }
         let framebuffer = inner.framebuffer.as_ref().expect("created above");
-        let blur = inner.blur.as_mut().expect("checked above");
-
-        if let Err(err) = blur.prepare_textures(
-            |format, size| renderer.create_buffer(format, size),
-            framebuffer,
-            self.blur_options,
-        ) {
-            tracing::warn!("error preparing the blur textures: {err:#}");
-            return Ok(());
+        let mut blur = None;
+        if self.upscale.is_none() {
+            let b = inner.blur.as_mut().expect("checked above");
+            if let Err(err) = b.prepare_textures(
+                |format, size| renderer.create_buffer(format, size),
+                framebuffer,
+                self.blur_options,
+            ) {
+                tracing::warn!("error preparing the blur textures: {err:#}");
+                return Ok(());
+            }
+            blur = Some(b);
         }
 
         // Release the frame before using its GL access below.
@@ -495,9 +515,35 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
         )??;
 
         let mut guard = frame.renderer();
-        match blur.render(guard.as_mut(), framebuffer, self.blur_options) {
-            Ok(blurred) => inner.result = Some(blurred),
-            Err(err) => tracing::warn!("error rendering the blur: {err:#}"),
+        if let Some(mut params) = self.upscale {
+            // A picture that reaches past the screen was copied only where it is on it: tell
+            // EASU how big the whole of it is and where the copy starts, in framebuffer pixels.
+            if clamped != dst {
+                let whole = transform.transform_rect_in(dst, &output_rect.size);
+                params.crop = Some(super::upscale::UpscaleCrop {
+                    full: (whole.size.w as f32, whole.size.h as f32),
+                    offset: (
+                        (source_rect.loc.x - whole.loc.x) as f32,
+                        (source_rect.loc.y - whole.loc.y) as f32,
+                    ),
+                });
+            }
+            if inner.upscaler.is_none() {
+                inner.upscaler = Upscaler::new(guard.as_mut());
+            }
+            if let Some(upscaler) = inner.upscaler.as_mut() {
+                match upscaler.render(guard.as_mut(), framebuffer, params) {
+                    Ok(picture) => inner.result = Some(picture),
+                    Err(err) => tracing::warn!("error upscaling: {err:#}"),
+                }
+            }
+            return Ok(());
+        }
+        if let Some(blur) = blur {
+            match blur.render(guard.as_mut(), framebuffer, self.blur_options) {
+                Ok(blurred) => inner.result = Some(blurred),
+                Err(err) => tracing::warn!("error rendering the blur: {err:#}"),
+            }
         }
         Ok(())
     }

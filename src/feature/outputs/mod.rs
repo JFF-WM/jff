@@ -569,8 +569,12 @@ impl JffState {
                         _ => usable[i],
                     };
                     entry.pos = (rect.0, rect.1);
+                    // A fullscreen window with a `scale-resolution` keeps its render size.
+                    let (configured_w, configured_h) = entry.configured_size(rect);
                     if let Some(toplevel) = entry.window.toplevel() {
-                        toplevel.with_pending_state(|s| s.size = Some((rect.2, rect.3).into()));
+                        toplevel.with_pending_state(|s| {
+                            s.size = Some((configured_w, configured_h).into());
+                        });
                         if !frozen.contains(&entry.window) {
                             toplevel.send_pending_configure();
                         }
@@ -632,10 +636,7 @@ impl JffState {
         }
         self.desk
             .top_down()
-            .find(|entry| {
-                let size = entry.window.geometry().size;
-                layout::intersects((entry.pos.0, entry.pos.1, size.w, size.h), rect)
-            })
+            .find(|entry| layout::intersects(entry.cover_rect(rect), rect))
             .map(|entry| entry.id)
     }
 
@@ -692,6 +693,12 @@ impl JffState {
             self.desk.is_visible(entry).hash(&mut hasher);
             // Hidden or covered, and not shown yet, decide `suspended`.
             entry.fitted.hash(&mut hasher);
+            // A render size (or none) changes the scale the window is told.
+            entry
+                .view
+                .map(|view| (view.render, view.factor))
+                .hash(&mut hasher);
+            (entry.mode == WindowMode::Fullscreen).hash(&mut hasher);
             self.behind_a_cover(entry, outputs, covers)
                 .hash(&mut hasher);
         }
@@ -756,6 +763,7 @@ impl JffState {
             let size = entry.window.geometry().size;
             let area = (entry.pos.0, entry.pos.1, size.w.max(1), size.h.max(1));
             let visible = self.desk.is_visible(entry);
+            let scaled = entry.view.is_some() && entry.mode == WindowMode::Fullscreen;
             if let Some(toplevel) = entry.window.toplevel() {
                 let behind = self.behind_a_cover(entry, &outputs, &covers);
                 set_suspended(toplevel, suspended(visible, entry.fitted, behind));
@@ -764,7 +772,13 @@ impl JffState {
                 if visible && layout::intersects(area, *rect) {
                     entry.window.output_enter(output, overlap);
                     // wp_fractional_scale_v1: the window learns this monitor's scale.
-                    let scale = output.current_scale().fractional_scale();
+                    // A window drawn at a render size gets a scale of 1: its buffer is the
+                    // render size in pixels, whatever the monitor's scale is.
+                    let scale = if scaled {
+                        1.0
+                    } else {
+                        output.current_scale().fractional_scale()
+                    };
                     entry.window.with_surfaces(|_, states| {
                         with_fractional_scale(states, |fractional| {
                             fractional.set_preferred_scale(scale)
@@ -789,7 +803,11 @@ impl JffState {
                 home,
             );
             if let Some((output, _)) = followed.and_then(|i| outputs.get(i)) {
-                let scale = output.current_scale().integer_scale();
+                let scale = if scaled {
+                    1
+                } else {
+                    output.current_scale().integer_scale()
+                };
                 let transform = output.current_transform();
                 entry.window.with_surfaces(|surface, states| {
                     send_preferred(surface, states, scale, transform);

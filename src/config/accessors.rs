@@ -233,6 +233,19 @@ impl Config {
             .find_map(|rule| rule.content_type)
     }
 
+    /// How the user's rules say a window is drawn when it is fullscreen: that of the first rule
+    /// with a `scale-resolution` whose `match` lines all hold, which does not depend on which
+    /// rule the window gets for its placement. `None` when no rule says anything.
+    pub fn view_scale_for(
+        &self,
+        window: &WindowFacts<'_>,
+    ) -> Option<crate::primitives::view_scale::ViewScale> {
+        self.window_rules
+            .iter()
+            .filter(|rule| rule.matches(window))
+            .find_map(|rule| rule.view_scale)
+    }
+
     /// Whether the user's rules keep a window above the others: some rule with `always-on-top` whose `match` lines all hold, whichever rule the window gets for its placement.
     pub fn always_on_top_for(&self, window: &WindowFacts<'_>) -> bool {
         self.window_rules

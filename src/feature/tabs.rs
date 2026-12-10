@@ -516,20 +516,25 @@ const TAB_SCROLL_COOLDOWN: Duration = Duration::from_millis(150);
 /// below it is hidden there, a tab strip included, even the strip of the container the
 /// fullscreen window itself is a member of: that strip is not on show while the window covers
 /// it, so it must neither take the click nor the scroll that belongs to the window.
-fn fullscreen_over(entry: &Entry<Window>, at: (f64, f64)) -> bool {
+///
+/// `areas` are the monitors: a window with a `view` hides its whole monitor, bars included.
+fn fullscreen_over(entry: &Entry<Window>, at: (f64, f64), areas: &[Rect]) -> bool {
     if entry.mode != WindowMode::Fullscreen {
         return false;
     }
-    let size = entry.window.geometry().size;
-    tab_strip::contains((entry.pos.0, entry.pos.1, size.w, size.h), at)
+    let area = areas
+        .iter()
+        .copied()
+        .find(|area| entry.view_display_on(*area).is_some());
+    tab_strip::contains(entry.cover_rect(area.unwrap_or_default()), at)
 }
 
 /// The container whose strip is under `at`, among the strips on show, topmost first.
-fn strip_container_at(desk: &Desk<Window>, at: (f64, f64)) -> Option<ContainerId> {
+fn strip_container_at(desk: &Desk<Window>, at: (f64, f64), areas: &[Rect]) -> Option<ContainerId> {
     let mut seen: Vec<ContainerId> = Vec::new();
     for entry in desk.top_down() {
         // A fullscreen window over `at` hides every strip at that point, its own included.
-        if fullscreen_over(entry, at) {
+        if fullscreen_over(entry, at, areas) {
             return None;
         }
         let Some(id) = entry.container else {
@@ -562,12 +567,17 @@ pub enum StripHit {
 /// What is under `at` in the strips of the containers on show, topmost first. `above` is the
 /// window the pointer is over, if any: a strip stacked below it is covered and doesn't count,
 /// one above it (a window behind the container) does.
-pub fn strip_hit(desk: &Desk<Window>, at: (f64, f64), above: Option<&Window>) -> Option<StripHit> {
+pub fn strip_hit(
+    desk: &Desk<Window>,
+    at: (f64, f64),
+    above: Option<&Window>,
+    areas: &[Rect],
+) -> Option<StripHit> {
     let mut seen: Vec<ContainerId> = Vec::new();
     for entry in desk.top_down() {
         // A fullscreen window over `at` covers every strip at that point, the strip of its own
         // container too: the click is the window's, not the strip's.
-        if fullscreen_over(entry, at) {
+        if fullscreen_over(entry, at, areas) {
             return None;
         }
         if let Some(id) = entry.container.filter(|id| !seen.contains(id)) {
@@ -702,7 +712,7 @@ impl JffState {
         {
             return false;
         }
-        match strip_hit(&self.desk, (at.x, at.y), above) {
+        match strip_hit(&self.desk, (at.x, at.y), above, &self.output_rects()) {
             Some(StripHit::Tab(window)) => {
                 self.tab_pressed(&window, false, at, button, serial);
                 true
@@ -785,7 +795,7 @@ impl JffState {
             self.tab_scroll_acc.reset();
             return false;
         }
-        let Some(id) = strip_container_at(&self.desk, (at.x, at.y)) else {
+        let Some(id) = strip_container_at(&self.desk, (at.x, at.y), &self.output_rects()) else {
             self.tab_scroll_acc.reset();
             return false;
         };

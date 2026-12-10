@@ -425,6 +425,8 @@ impl JffState {
                         snapshot.as_ref(),
                     ));
                 } else {
+                    // The sampling a fullscreen window with a `scale-resolution` asks for.
+                    let mut view_filter = None;
                     let radius = self.config.radius();
                     let popup_radius = self.config.popup_radius();
                     let color = frame_color;
@@ -462,33 +464,62 @@ impl JffState {
                             }
                         }
                         let pos: Point<i32, Logical> = Point::from(drawn) - geo.loc;
-                        // Popups and the window, each with its blur right behind it.
-                        window_elements(
-                            &mut *renderer,
-                            &entry.window,
-                            pos,
-                            self.config.blur_for_window(
-                                blur,
-                                &crate::feature::overview_mode::app_id_of(&entry.window),
-                            ),
-                            snapshot.as_ref(),
-                            radius,
-                            popup_radius,
-                            color,
-                            BorderPaint::of(border, &entry.window, self.focused_window.as_ref()),
-                            (if animate {
-                                crate::feature::window_anim::open_frame(
-                                    open_style,
-                                    entry.shown,
-                                    now,
-                                    open_time,
+                        // A fullscreen window with a `scale-resolution` draws at a render size of its
+                        // own, stretched to the monitor.
+                        let scaled = layer_output.as_ref().map(output_rect).and_then(|area| {
+                            entry.view_display(area).map(|display| (area, display))
+                        });
+                        if let (Some((area, display)), Some(view)) = (scaled, entry.view) {
+                            view_filter = Some(view.filter);
+                            let rect = |(x, y, w, h): (i32, i32, i32, i32)| {
+                                smithay::utils::Rectangle::<i32, Logical>::new(
+                                    (x, y).into(),
+                                    (w, h).into(),
                                 )
-                            } else {
-                                crate::feature::window_anim::OpenFrame::DONE
-                            })
-                            .with_opacity(entry.opacity),
-                            &mut elements,
-                        );
+                            };
+                            crate::render::effects::background_effect::view_window_elements(
+                                &mut *renderer,
+                                &entry.window,
+                                rect(area),
+                                rect(display),
+                                entry.opacity,
+                                view.filter,
+                                view.sharpness,
+                                &mut elements,
+                            );
+                        } else {
+                            // Popups and the window, each with its blur right behind it.
+                            window_elements(
+                                &mut *renderer,
+                                &entry.window,
+                                pos,
+                                self.config.blur_for_window(
+                                    blur,
+                                    &crate::feature::overview_mode::app_id_of(&entry.window),
+                                ),
+                                snapshot.as_ref(),
+                                radius,
+                                popup_radius,
+                                color,
+                                BorderPaint::of(
+                                    border,
+                                    &entry.window,
+                                    self.focused_window.as_ref(),
+                                ),
+                                (if animate {
+                                    crate::feature::window_anim::open_frame(
+                                        open_style,
+                                        entry.shown,
+                                        now,
+                                        open_time,
+                                    )
+                                } else {
+                                    crate::feature::window_anim::OpenFrame::DONE
+                                })
+                                .with_opacity(entry.opacity),
+                                &mut elements,
+                            );
+                        }
                         if let Some(container) = entry.container {
                             crate::feature::tabs::thumb_elements_of(
                                 &mut *renderer,
@@ -508,6 +539,10 @@ impl JffState {
                             );
                         }
                     }
+                    crate::render::effects::background_effect::set_view_filter(
+                        &mut *renderer,
+                        view_filter,
+                    );
                 }
                 // The wallpaper copy sits between the bottom and background layers.
                 if let Some(output) = &layer_output {

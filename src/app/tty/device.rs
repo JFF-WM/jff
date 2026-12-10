@@ -559,6 +559,7 @@ impl Tty {
         Ok(TtyOutput {
             dmabuf_feedback,
             scanning_out: false,
+            plane_scale_declined: false,
             covering: false,
             vrr_support,
             vrr_mode: Vrr::default(),

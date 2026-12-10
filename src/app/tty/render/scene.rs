@@ -66,6 +66,13 @@ pub(super) struct SceneFlags {
     pub flush_scanout: bool,
     /// An HDR output whose fullscreen window is tried on the primary plane this frame.
     pub hdr_scanout_try: Option<Tried>,
+    /// A scaled window asks for `nearest` sampling: no plane may take it, they all filter
+    /// linearly.
+    pub software_scale: bool,
+    /// A scaled window (`scale-resolution`, `nested-x`) covers the monitor and was left for the
+    /// primary plane to scale, so the frame holds nothing else of it. When the plane does not
+    /// take it, the compositor draws the frame (logged by `submit_plain`).
+    pub plane_scaled: bool,
 }
 
 /// Put the scene of the monitor `lit` into `elements`, behind what is there already (cursor,
@@ -101,6 +108,8 @@ pub(super) fn collect_scene_elements(
     let hdr_space = lit.hdr.as_ref().map(|hdr| hdr.space);
     let mut direct_scanout = false;
     let mut flush_scanout = false;
+    let mut software_scale = false;
+    let mut plane_scaled_try = false;
     let mut hdr_scanout_try: Option<Tried> = None;
     // Blur is of the wallpaper alone unless `behind-windows` is set: a copy of the frame
     // is taken once the background layers are drawn, and the window blurs read that.
@@ -140,14 +149,37 @@ pub(super) fn collect_scene_elements(
         let covering = overview_here.is_none() && fullscreen_covers(desk, rect);
         nerd.overview = overview_here.is_some();
         // A zoomed frame is drawn from a texture of its own, so a window can't go to the plane.
-        direct_scanout = hdr_space.is_none() && covering && !nerd.overlay && !zoomed;
+        // A scaled window (`scale-resolution`, `nested-x`) covers the monitor but its buffer is
+        // not the size of it. The primary plane can scale it when its picture fills the
+        // monitor and the window asks for `linear`, which is how a plane samples. A picture
+        // with bars is composited, and may still take an overlay plane that scales it. The
+        // atomic test decides, and a plane that cannot do it leaves the frame to the compositor.
+        let scaled_view = if covering {
+            cover_view(desk, rect)
+        } else {
+            None
+        };
+        let scaled_cover = scaled_view.is_some();
+        let plane_scaled = scaled_view.is_some_and(|(view, display)| {
+            view.filter == crate::primitives::view_scale::Filter::Linear && display == rect
+        });
+        direct_scanout = hdr_space.is_none()
+            && covering
+            && (!scaled_cover || plane_scaled)
+            && !nerd.overlay
+            && !zoomed;
+        plane_scaled_try = direct_scanout && scaled_cover;
         // `ALLOW_PRIMARY_PLANE_SCANOUT` takes only a buffer in the swapchain's format, and
         // an opaque client buffer is exported as XRGB, which never matches the ARGB
         // swapchain. A maximized window that fills the monitor needs `_ANY` like a
         // fullscreen one, or it is never scanned out.
         let flush_cover = overview_here.is_none() && flush_covers(desk, rect);
-        flush_scanout =
-            hdr_space.is_none() && !direct_scanout && flush_cover && !nerd.overlay && !zoomed;
+        flush_scanout = hdr_space.is_none()
+            && !direct_scanout
+            && flush_cover
+            && !scaled_cover
+            && !nerd.overlay
+            && !zoomed;
         // The overlay's verdict counts a maximized window that fills the monitor too.
         nerd.covering = covering || flush_cover;
         if nerd.overlay && hdr_space.is_none() {
@@ -280,6 +312,8 @@ pub(super) fn collect_scene_elements(
         }
         // Set when a window in front hides everything behind it, see `hides_everything`.
         let mut hidden_below = false;
+        // The sampling a fullscreen window with a `scale-resolution` asks for in this frame.
+        let mut view_filter = None;
         if let Some(plan) = overview_here {
             elements.extend(overview_elements(
                 &mut *renderer,
@@ -338,38 +372,61 @@ pub(super) fn collect_scene_elements(
                 let size = entry.window.geometry().size;
                 let is_covering = (drawn.0, drawn.1, size.w, size.h) == rect;
                 let first_of_window = elements.len();
-                // Popups and the window, each with its blur right behind it. A window tried on
-                // the primary plane is not converted: its buffer goes to the panel as it is.
-                window_elements(
-                    &mut *renderer,
-                    &entry.window,
-                    window_origin - origin,
-                    config.blur_for_window(
-                        blur,
-                        &crate::feature::overview_mode::app_id_of(&entry.window),
-                    ),
-                    snapshot.as_ref(),
-                    radius,
-                    popup_radius,
-                    if hdr_scanout_try.is_some() && is_covering {
-                        None
-                    } else {
-                        color
-                    },
-                    BorderPaint::of(border, &entry.window, focused),
-                    (if animate {
-                        crate::feature::window_anim::open_frame(
-                            open_style,
-                            entry.shown,
-                            now,
-                            open_time,
+                // A fullscreen window with a `scale-resolution` draws at a render size of its
+                // own, stretched to the monitor.
+                let scaled = entry.view_display(rect);
+                if let (Some(display), Some(view)) = (scaled, entry.view) {
+                    view_filter = Some(view.filter);
+                    let relative = |(x, y, w, h): (i32, i32, i32, i32)| {
+                        Rectangle::<i32, Logical>::new(
+                            (x - origin.x, y - origin.y).into(),
+                            (w, h).into(),
                         )
-                    } else {
-                        crate::feature::window_anim::OpenFrame::DONE
-                    })
-                    .with_opacity(entry.opacity),
-                    elements,
-                );
+                    };
+                    crate::render::effects::background_effect::view_window_elements(
+                        &mut *renderer,
+                        &entry.window,
+                        relative(rect),
+                        relative(display),
+                        entry.opacity,
+                        view.filter,
+                        view.sharpness,
+                        elements,
+                    );
+                } else {
+                    // Popups and the window, each with its blur right behind it. A window tried on
+                    // the primary plane is not converted: its buffer goes to the panel as it is.
+                    window_elements(
+                        &mut *renderer,
+                        &entry.window,
+                        window_origin - origin,
+                        config.blur_for_window(
+                            blur,
+                            &crate::feature::overview_mode::app_id_of(&entry.window),
+                        ),
+                        snapshot.as_ref(),
+                        radius,
+                        popup_radius,
+                        if hdr_scanout_try.is_some() && is_covering {
+                            None
+                        } else {
+                            color
+                        },
+                        BorderPaint::of(border, &entry.window, focused),
+                        (if animate {
+                            crate::feature::window_anim::open_frame(
+                                open_style,
+                                entry.shown,
+                                now,
+                                open_time,
+                            )
+                        } else {
+                            crate::feature::window_anim::OpenFrame::DONE
+                        })
+                        .with_opacity(entry.opacity),
+                        elements,
+                    );
+                }
                 // The strip of a tabbed container goes right behind its shown window.
                 if let Some(container) = entry.container {
                     // On the side, each tab has a picture of its window, in front of the strip.
@@ -398,12 +455,13 @@ pub(super) fn collect_scene_elements(
                 }
             }
         }
+        crate::render::effects::background_effect::set_view_filter(&mut *renderer, view_filter);
+        // `nearest` is not what a plane does: the scaled picture stays in the frame.
+        software_scale = view_filter
+            .is_some_and(|filter| filter != crate::primitives::view_scale::Filter::Linear);
         // Wallpapers and desktop widgets are behind everything. With blur on they stay: a window
         // in front of the one that hides them may blur the copy of the wallpaper.
-        if !(direct_scanout
-            || hdr_scanout_try.is_some()
-            || (hidden_below && blur.is_none()))
-        {
+        if !(direct_scanout || hdr_scanout_try.is_some() || (hidden_below && blur.is_none())) {
             // The wallpaper copy sits between the bottom and background layers.
             elements.extend(below_windows_elements(
                 &mut *renderer,
@@ -419,5 +477,7 @@ pub(super) fn collect_scene_elements(
         direct_scanout,
         flush_scanout,
         hdr_scanout_try,
+        software_scale,
+        plane_scaled: plane_scaled_try && direct_scanout,
     }
 }

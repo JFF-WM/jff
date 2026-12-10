@@ -866,11 +866,14 @@ impl JffState {
 
         // Confined: never leave the surface (or the confine region).
         if confined {
-            if let Some((surface, origin)) = under.as_ref() {
+            if let Some((surface, _)) = under.as_ref() {
                 let same = new_under.as_ref().map(|(s, _)| s) == Some(surface);
-                let inside = confine_region
-                    .as_ref()
-                    .map_or(true, |r| r.contains((pos - *origin).to_i32_round()));
+                // The origin of the new position: a scaled window's origin changes with it.
+                let inside = confine_region.as_ref().map_or(true, |r| {
+                    new_under.as_ref().map_or(true, |(_, origin)| {
+                        r.contains((pos - *origin).to_i32_round())
+                    })
+                });
                 if !same || !inside {
                     pointer.frame(self);
                     return;
@@ -1098,6 +1101,9 @@ impl JffState {
         self.input_serials
             .note(serial, pointer.current_focus().as_ref());
         self.stamp_pointer();
+        // A press with no grab yet makes smithay's click grab: it is swapped when the window
+        // is drawn through a `view` (a menu's popup grab is left alone).
+        let was_grabbed = pointer.is_grabbed();
         pointer.button(
             self,
             &ButtonEvent {
@@ -1108,6 +1114,13 @@ impl JffState {
             },
         );
         pointer.frame(self);
+        if state == ButtonState::Pressed
+            && !was_grabbed
+            && pointer.is_grabbed()
+            && self.popup_grab.is_none()
+        {
+            self.begin_scaled_click(button, serial);
+        }
     }
 
     /// The surface of the topmost window whose app id is `app_id`, on any workspace.
@@ -1162,6 +1175,7 @@ impl JffState {
             Action::Terminal => spawn_terminal(),
             Action::Maximize => self.toggle_maximize_focused(),
             Action::Fullscreen => self.toggle_fullscreen_focused(),
+            Action::FullscreenScaled(view) => self.toggle_fullscreen_focused_scaled(view),
             Action::Snap(side) => self.snap_focused(side),
             Action::Close => self.close_focused(),
             Action::Minimize => self.minimize_focused(),
@@ -1386,6 +1400,98 @@ impl JffState {
         (x.round() as i32, y.round() as i32)
     }
 
+    /// The monitor rect and the display rect of a fullscreen window drawn through a `view`,
+    /// `None` for any other window.
+    pub(crate) fn view_area(
+        &self,
+        entry: &crate::desk::Entry<Window>,
+    ) -> Option<(layout::Rect, layout::Rect)> {
+        entry.view?;
+        self.output_rects()
+            .into_iter()
+            .find_map(|area| entry.view_display_on(area).map(|display| (area, display)))
+    }
+
+    /// Where `pos` is in the window's own coordinates (what `Window::surface_under` takes),
+    /// for a window drawn through a `view`: the point in the display rect, divided by what the
+    /// picture is stretched by. With `inside` the point must be on the window's monitor and is
+    /// pulled into the picture, so a click in a bar reaches the picture's edge. Without it the
+    /// point is mapped as it is, which is what a drag that leaves the picture needs.
+    pub(crate) fn view_local(
+        &self,
+        entry: &crate::desk::Entry<Window>,
+        pos: Point<f64, Logical>,
+        inside: bool,
+    ) -> Option<Point<f64, Logical>> {
+        let (area, display) = self.view_area(entry)?;
+        if inside && !layout::contains(area, (pos.x, pos.y)) {
+            return None;
+        }
+        let geo = entry.window.geometry();
+        let (dx, dy, dw, dh) = (
+            f64::from(display.0),
+            f64::from(display.1),
+            f64::from(display.2.max(1)),
+            f64::from(display.3.max(1)),
+        );
+        let (x, y) = if inside {
+            (
+                pos.x.clamp(dx, dx + dw - 0.001),
+                pos.y.clamp(dy, dy + dh - 0.001),
+            )
+        } else {
+            (pos.x, pos.y)
+        };
+        let ratio = (
+            dw / f64::from(geo.size.w.max(1)),
+            dh / f64::from(geo.size.h.max(1)),
+        );
+        Some(
+            (
+                (x - dx) / ratio.0 + f64::from(geo.loc.x),
+                (y - dy) / ratio.1 + f64::from(geo.loc.y),
+            )
+                .into(),
+        )
+    }
+
+    /// A button went down on a window drawn through a `view`: smithay's own click grab keeps
+    /// the focus origin from the press, which is no longer right once the pointer moves (the
+    /// scale is in the origin). Swap it for a grab that works the origin out for every motion.
+    fn begin_scaled_click(&mut self, button: u32, serial: Serial) {
+        let pointer = self.pointer();
+        let at = pointer.current_location();
+        let Some((window, surface, origin)) = self.surface_under(at) else {
+            return;
+        };
+        if pointer.current_focus().as_ref() != Some(&surface) {
+            return;
+        }
+        let Some(entry) = self.desk.find_by(|w| *w == window) else {
+            return;
+        };
+        let Some(local) = self.view_local(entry, at, true) else {
+            return;
+        };
+        let Some((_, surface_loc)) = window.surface_under(
+            local,
+            WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE,
+        ) else {
+            return;
+        };
+        let start_data = GrabStartData {
+            focus: Some((surface.clone(), origin)),
+            button,
+            location: at,
+        };
+        pointer.set_grab(
+            self,
+            grabs::scaled_click::ScaledClickGrab::new(start_data, window, surface, surface_loc),
+            serial,
+            Focus::Keep,
+        );
+    }
+
     /// Topmost window surface under `pos`, with that surface's origin in global coordinates.
     pub fn surface_under(
         &self,
@@ -1394,8 +1500,34 @@ impl JffState {
         // The window a toplevel drag carries is never under the pointer: it is not a drop target.
         let carried = self.toplevel_drags.dragged_window();
         for entry in self.desk.top_down().filter(|e| Some(&e.window) != carried) {
+            let geo = entry.window.geometry();
+            // A fullscreen window with a `view` (`scale-resolution`): its picture is stretched
+            // into the display rect, and the monitor around it is its own too, the bars
+            // included. The point is mapped back to what the window drew (see `view_local`).
+            let scaled = if entry.view.is_some() {
+                self.view_area(entry)
+            } else {
+                None
+            };
+            if let Some((area, _)) = scaled {
+                if !layout::contains(area, (pos.x, pos.y)) {
+                    continue;
+                }
+                let local = self.view_local(entry, pos, true)?;
+                // Popups are not drawn for a scaled window, so they don't take input either.
+                let (surface, surface_loc) = entry.window.surface_under(
+                    local,
+                    WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE,
+                )?;
+                // The client reads `pos - origin`, and a scale can't be told in an origin. So
+                // the origin is picked for this very `pos`, to make that the point the client
+                // should see. It is worked out again for every motion (a button held down is
+                // `ScaledClickGrab`'s, which does the same).
+                let seen = local - surface_loc.to_f64();
+                return Some((entry.window.clone(), surface, pos - seen));
+            }
             // Same origin the renderer uses: where the window's root surface is drawn.
-            let origin: Point<i32, Logical> = Point::from(entry.pos) - entry.window.geometry().loc;
+            let origin: Point<i32, Logical> = Point::from(entry.pos) - geo.loc;
             let local = pos - origin.to_f64();
             if let Some((surface, surface_loc)) =
                 entry.window.surface_under(local, WindowSurfaceType::ALL)

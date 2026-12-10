@@ -231,6 +231,8 @@ pub struct JffState {
     /// `close-kill`: windows asked to close and the processes that are never killed (see
     /// `feature/close_watch.rs`).
     pub close_watch: crate::feature::close_watch::CloseWatch,
+    /// Per-game rootful Xwayland servers and the `ViewScale` of their windows (`feature/nested_x.rs`).
+    pub nested_x: crate::feature::nested_x::NestedX,
     /// Processes frozen with `toggle-freeze` (`feature/freeze.rs`).
     pub freezer: crate::feature::freeze::Freezer,
     /// `remember-container-layouts`: how containers were arranged, by the app ids of their
@@ -765,6 +767,7 @@ impl JffState {
             key_popup: crate::feature::key_popup::KeyPopup::default(),
             spell,
             close_watch: crate::feature::close_watch::CloseWatch::default(),
+            nested_x: crate::feature::nested_x::NestedX::default(),
             freezer: crate::feature::freeze::Freezer::default(),
             layout_memory: crate::primitives::layout_memory::LayoutMemory::default(),
             stats: crate::feature::stats::StatsOverlay::new(),

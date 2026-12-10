@@ -18,6 +18,7 @@ pub mod icc;
 pub mod key_popup;
 pub mod layout_memory;
 pub mod monitors;
+pub mod nested_x;
 pub mod osd;
 pub mod outputs;
 pub mod overview_mode;

@@ -12,6 +12,7 @@ const NONE: PolicyInput = PolicyInput {
     hdr: false,
     hdr_cursor_plane: false,
     tearing: false,
+    software_scale: false,
 };
 
 fn flags(input: PolicyInput) -> u32 {
@@ -109,4 +110,14 @@ fn tearing_is_asynchronous_and_everything_else_waits_for_the_vblank() {
         frame_policy(&NONE).presentation,
         PresentationMode::VSync
     ));
+}
+
+#[test]
+fn a_scaled_window_with_nearest_sampling_leaves_only_the_cursor_to_the_planes() {
+    let input = PolicyInput {
+        direct_scanout: true,
+        software_scale: true,
+        ..NONE
+    };
+    assert_eq!(flags(input), FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT.bits());
 }

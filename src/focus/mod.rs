@@ -558,7 +558,18 @@ impl JffState {
                 return;
             }
         }
-        let to = self.move_cursor((x + f64::from(size.w) / 2.0, y + f64::from(size.h) / 2.0));
+        // A window drawn through a `view` is where its display rect is, not where `pos` and
+        // its render size say.
+        let display = self
+            .desk
+            .find_by(|w| Some(w) == self.warped_focus.as_ref())
+            .and_then(|entry| self.view_area(entry))
+            .map(|(_, display)| display);
+        let (x, y, w, h) = match display {
+            Some((dx, dy, dw, dh)) => (f64::from(dx), f64::from(dy), f64::from(dw), f64::from(dh)),
+            None => (x, y, f64::from(size.w), f64::from(size.h)),
+        };
+        let to = self.move_cursor((x + w / 2.0, y + h / 2.0));
         tracing::debug!(
             "warp-mouse-to-focus: pointer from ({:.0}, {:.0}) to {to:?}, the center of the window at ({}, {}) {}x{}",
             at.x,

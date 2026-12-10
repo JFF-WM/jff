@@ -334,6 +334,8 @@ impl JffState {
     /// its colors are read (`sdr`, `sdr-white`), what it shows (`content-type`), `always-on-top` and `sticky`. Done once,
     /// when the window first shows: a reload does not change windows that are open.
     pub(super) fn apply_rule_look(&mut self, root: &WlSurface, dialog: bool, restored: bool) {
+        // Before the rules: the window of a `nested-x` Xwayland needs no `window-rule`.
+        self.apply_nested_view(root);
         if self.config.window_rules().is_empty() {
             return;
         }
@@ -377,6 +379,12 @@ impl JffState {
             tracing::info!("window rule sdr {sdr:?} for app-id={app_id:?}");
             crate::protocol::window_sdr::set(root, sdr);
         }
+        if let Some(view) = self.config.view_scale_for(&facts) {
+            tracing::info!("window rule scale-resolution {view:?} for app-id={app_id:?}");
+            self.desk
+                .set_view_where(|w| is_window_for(w, root), Some(view));
+            self.configure_fullscreen_view(root);
+        }
         if let Some(kind) = self.config.content_type_for(&facts) {
             tracing::info!("window rule content-type {kind:?} for app-id={app_id:?}");
             use crate::config::RuleContentType as Rule;
@@ -390,6 +398,53 @@ impl JffState {
                     Rule::NoType => None,
                 }),
             );
+        }
+    }
+
+    /// The toplevel of a `nested-x` Xwayland (told by the pid of its client, not by a name it
+    /// could choose) gets the `ViewScale` that was asked for, like `scale-resolution` does.
+    fn apply_nested_view(&mut self, root: &WlSurface) {
+        if self.nested_x.is_empty() {
+            return;
+        }
+        let pid = root
+            .client()
+            .and_then(|client| client.get_credentials(&self.display_handle).ok())
+            .and_then(|creds| u32::try_from(creds.pid).ok());
+        let Some(view) = pid.and_then(|pid| self.nested_x.view_for(pid)) else {
+            return;
+        };
+        tracing::info!("nested-x window {view:?} (client pid {pid:?})");
+        self.desk
+            .set_view_where(|w| is_window_for(w, root), Some(view));
+        self.configure_fullscreen_view(root);
+    }
+
+    /// A window that is fullscreen already when its `scale-resolution` rule applies (a game asks
+    /// for fullscreen before it first shows) was configured to the monitor's size: tell it the
+    /// render size now.
+    fn configure_fullscreen_view(&mut self, root: &WlSurface) {
+        let Some((toplevel, pos, size, entry_view)) = self
+            .desk
+            .find_by(|w| is_window_for(w, root))
+            .filter(|entry| entry.mode == WindowMode::Fullscreen)
+            .and_then(|entry| {
+                let size = entry.window.geometry().size;
+                Some((
+                    entry.window.toplevel()?.clone(),
+                    entry.pos,
+                    (size.w, size.h),
+                    entry.view?,
+                ))
+            })
+        else {
+            return;
+        };
+        let (x, y, w, h) = self.rect_for_window(pos, size);
+        let (render_w, render_h) = entry_view.configure_size((x, y, w, h));
+        toplevel.with_pending_state(|state| state.size = Some((render_w, render_h).into()));
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
         }
     }
 
@@ -891,7 +946,13 @@ impl JffState {
             if target == WindowMode::Fullscreen && self.desk.container_of(is_this).is_some() {
                 self.desk.raise_where(is_this);
             }
-            Some((w, h))
+            // A fullscreen window with a `scale-resolution` is told to draw at that size, and
+            // the renderer stretches it to the monitor.
+            Some(
+                self.desk
+                    .find_by(is_this)
+                    .map_or((w, h), |entry| entry.configured_size((x, y, w, h))),
+            )
         };
         let keep_maximized = self
             .desk
@@ -946,6 +1007,35 @@ impl JffState {
         let fullscreen =
             toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Fullscreen));
         self.set_filled(&toplevel, xdg_toplevel::State::Fullscreen, !fullscreen);
+    }
+
+    /// Toggle fullscreen on the window that has keyboard focus, giving it `view` first when it
+    /// is going fullscreen, so it is configured at the render size at once. Leaving
+    /// fullscreen keeps the view, as `jff msg fullscreen WxH` does.
+    pub fn toggle_fullscreen_focused_scaled(
+        &mut self,
+        view: crate::primitives::view_scale::ViewScale,
+    ) {
+        let Some(focus) = self.seat.get_keyboard().and_then(|k| k.current_focus()) else {
+            return;
+        };
+        let Some(window) = self
+            .desk
+            .find_by(|w| is_window_for(w, &focus))
+            .map(|e| e.window.clone())
+        else {
+            return;
+        };
+        let Some(toplevel) = window.toplevel().cloned() else {
+            return;
+        };
+        let fullscreen =
+            toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Fullscreen));
+        if !fullscreen {
+            self.desk.set_view_where(|w| *w == window, Some(view));
+        }
+        self.set_filled(&toplevel, xdg_toplevel::State::Fullscreen, !fullscreen);
+        self.queue_redraw_all();
     }
 
     /// Ask the window that has keyboard focus to close itself.

@@ -25,6 +25,8 @@
 //! scratchpad [ID]            bring an away scratchpad window to the monitor in use, or put a shown one away (without an ID: as the `scratchpad` bind does)
 //! fullscreen [ID]            make a window fullscreen
 //! unfullscreen [ID]          leave fullscreen
+//! fullscreen WxH|FACTOR [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [ID]  go fullscreen drawing at WxH (1280x720) or at a part of the monitor (0.67 or 67%), stretched to it. The size stays with the window: a later plain `fullscreen` uses it again, `window-scale off` clears it
+//! window-scale off|WxH|FACTOR [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [ID]  set (or with `off` clear) that size without going fullscreen, a fullscreen window is told at once: as `scale-resolution`, `scale-factor`, `scale-aspect` and `scale-filter` of a `window-rule`, at runtime
 //! focus ID                   raise a window and give it the keyboard (switches workspace if needed)
 //! containers                 the tiling containers on the current workspace
 //! layout-save NAME [ID]      save the layout of a window's container as NAME (without ID: the focused window's, else the only container's)
@@ -109,6 +111,8 @@
 //! clipboard-select ID        make one of them the clipboard again, it moves to the front
 //! clipboard-clear            forget every copy (and empty the clipboard when jff is the one holding it)
 //! spawn-sh LINE              run LINE through `sh -c` (for panels and scripts)
+//! nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [client] -- PROG [ARG...]
+//!                            run PROG on an Xwayland of its own whose only mode is WxH
 //! spawn PROG [ARG...]        run PROG (whitespace-split, no quoting)
 //! watch [GROUP...]           keep the connection open and stream events (see below)
 //! ```
@@ -699,6 +703,14 @@ pub enum Request {
     /// `scratchpad [ID]`: show an away scratchpad window, or put a shown one away.
     Scratchpad(Option<u64>),
     Fullscreen(Option<u64>, bool),
+    /// `window-scale`: draw a window at a render size of its own while it is fullscreen
+    /// (`Some`), or at the monitor's size again (`off`, `None`).
+    /// The last field: the window also goes fullscreen (`fullscreen 1280x720 ...`).
+    WindowScale(
+        Option<u64>,
+        Option<crate::primitives::view_scale::ViewScale>,
+        bool,
+    ),
     /// `always-on-top`, `not-always-on-top` and `toggle-always-on-top`: keep a window above the others, or not.
     AlwaysOnTop(Option<u64>, OnTop),
     /// `sticky`, `unsticky` and `toggle-sticky`: show a window on every workspace of its monitor, or not.
@@ -738,6 +750,8 @@ pub enum Request {
     SpawnShell(String),
     /// `spawn PROG ARG...`: split on whitespace, no shell, no quoting.
     Spawn(Vec<String>),
+    /// `nested-x WxH [ASPECT] [FILTER] -- PROG ARG...`: PROG on an Xwayland of its own.
+    NestedX(crate::feature::nested_x::NestedSpec),
     /// `screenshot-area`: start the rectangle selection (reply comes when it has started).
     ScreenshotArea,
     /// `screenshot-fullscreen`: monitor under the pointer.
@@ -921,9 +935,103 @@ fn parse_cursor_size_number(word: &str) -> Result<i32, String> {
     }
 }
 
+/// `window-scale off|WxH|FACTOR [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [ID]`, and the same
+/// words after `fullscreen` (`enter`: the window goes fullscreen at that size). A size is
+/// `1280x720`, a factor `0.67` or `67%`, and a number with neither is the window id. Words in
+/// any order after the size.
+pub(crate) fn parse_window_scale(words: &[&str], enter: bool) -> Result<Request, String> {
+    use crate::primitives::view_scale::{Aspect, Filter, ViewScale};
+    const USAGE: &str = "needs off or a size (1280x720) or a factor (0.67, 67%), then optionally fit|stretch|fill|integer, linear|nearest|fsr1|cas, sharp=0-100 (how hard fsr1 and cas sharpen) and a window id";
+    let command = if enter { "fullscreen" } else { "window-scale" };
+    let mut id = None;
+    let mut size = None;
+    let mut factor = None;
+    let mut off = false;
+    let (mut aspect, mut filter) = (Aspect::Fit, Filter::Linear);
+    let mut sharpness = None;
+    for word in words {
+        if let Some(percent) = word.strip_prefix("sharp=") {
+            sharpness = Some(
+                percent
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|p| *p <= 100)
+                    .ok_or_else(|| {
+                        format!("sharp= takes a number from 0 to 100, {command} {USAGE}")
+                    })?,
+            );
+            continue;
+        }
+        match *word {
+            "off" => off = true,
+            "fit" => aspect = Aspect::Fit,
+            "stretch" => aspect = Aspect::Stretch,
+            "fill" => aspect = Aspect::Fill,
+            "integer" => aspect = Aspect::Integer,
+            "linear" => filter = Filter::Linear,
+            "nearest" => filter = Filter::Nearest,
+            "fsr1" => filter = Filter::Fsr1,
+            "cas" => filter = Filter::Cas,
+            other => {
+                let part = |text: &str| -> Option<u32> {
+                    // Thousandths, from 0.1 to 2.
+                    let value: f64 = text.parse().ok()?;
+                    (0.1..=2.0)
+                        .contains(&value)
+                        .then(|| (value * 1000.0).round() as u32)
+                };
+                if let Some((w, h)) = other.split_once('x') {
+                    let side = |s: &str| s.parse::<i32>().ok().filter(|n| (1..=16384).contains(n));
+                    match (side(w), side(h)) {
+                        (Some(w), Some(h)) => size = Some((w, h)),
+                        _ => return Err(format!("{other:?} is not a size like 1280x720")),
+                    }
+                } else if let Some(percent) = other.strip_suffix('%') {
+                    let value = percent
+                        .parse::<f64>()
+                        .ok()
+                        .and_then(|p| part(&(p / 100.0).to_string()));
+                    factor = Some(value.ok_or_else(|| {
+                        format!("{other:?} is not a factor, it goes from 10% to 200%")
+                    })?);
+                } else if other.contains('.') {
+                    factor = Some(part(other).ok_or_else(|| {
+                        format!("{other:?} is not a factor, it goes from 0.1 to 2")
+                    })?);
+                } else if let Ok(n) = other.parse::<u64>() {
+                    id = Some(n);
+                } else {
+                    return Err(format!(
+                        "unknown {command} option {other:?}, {command} {USAGE}"
+                    ));
+                }
+            }
+        }
+    }
+    if size.is_some() && factor.is_some() {
+        return Err(format!("{command} takes a size or a factor, not both"));
+    }
+    match (off, size, factor) {
+        (true, None, None) if !enter => Ok(Request::WindowScale(id, None, false)),
+        (false, None, None) => Err(format!("{command} {USAGE}")),
+        (false, size, factor) => Ok(Request::WindowScale(
+            id,
+            Some(ViewScale {
+                render: size.unwrap_or((0, 0)),
+                factor: factor.unwrap_or(0),
+                aspect,
+                filter,
+                sharpness,
+            }),
+            enter,
+        )),
+        _ => Err(format!("{command} {USAGE}")),
+    }
+}
+
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
-     output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, \
+     output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
      screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
@@ -1058,6 +1166,10 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 return Err("spawn needs a program".to_string());
             }
             return Ok(Request::Spawn(rest));
+        }
+        "nested-x" => {
+            let rest: Vec<String> = words.map(str::to_owned).collect();
+            return crate::feature::nested_x::parse(&rest).map(Request::NestedX);
         }
         "watch" => {
             let groups = words
@@ -1451,6 +1563,11 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 "move-to-workspace needs a workspace number and optionally a window id".to_string(),
             );
         }
+        ("window-scale", rest) => return parse_window_scale(rest, false),
+        // `fullscreen` alone or with a window id is the plain one, anything else is a size.
+        ("fullscreen", rest) if rest.iter().any(|word| word.parse::<u64>().is_err()) => {
+            return parse_window_scale(rest, true);
+        }
         ("focus-monitor", [word]) => return Ok(Request::FocusMonitor(parse_monitor(word)?)),
         ("focus-monitor", _) => {
             return Err(format!(
@@ -1829,6 +1946,26 @@ impl JffState {
                     self.window_json(&window)
                 ))
             }
+            Request::WindowScale(id, view, enter) => {
+                let window = self.target_window(id)?;
+                let toplevel = window
+                    .toplevel()
+                    .cloned()
+                    .ok_or("the window cannot be scaled")?;
+                self.desk.set_view_where(|w| *w == window, view);
+                // A window that is fullscreen already is told its new size at once.
+                let fullscreen = toplevel.with_pending_state(|state| {
+                    state.states.contains(xdg_toplevel::State::Fullscreen)
+                });
+                if fullscreen || enter {
+                    self.set_filled(&toplevel, xdg_toplevel::State::Fullscreen, true);
+                }
+                self.queue_redraw_all();
+                Ok(format!(
+                    "{{\"ok\":true,\"window\":{}}}\n",
+                    self.window_json(&window)
+                ))
+            }
             Request::AlwaysOnTop(id, how) => {
                 let window = self.target_window(id)?;
                 let now = self.desk.is_above(|w| *w == window);
@@ -1950,6 +2087,17 @@ impl JffState {
                 let pid = crate::feature::app_index::spawn_detached_pid(&argv, None)
                     .map_err(|err| format!("could not start {}: {err}", argv[0]))?;
                 Ok(format!("{{\"ok\":true,\"pid\":{pid}}}\n"))
+            }
+            Request::NestedX(spec) => {
+                let launched = crate::feature::nested_x::launch(&spec)?;
+                // Same turn of the event loop as the launch: the window cannot show up
+                // before this.
+                self.nested_x.register(launched.xwayland_pid, spec.view);
+                Ok(format!(
+                    "{{\"ok\":true,\"pid\":{},\"display\":{}}}\n",
+                    launched.xwayland_pid,
+                    json_str(&launched.display)
+                ))
             }
             Request::ScreenshotArea => self
                 .start_screenshot_area()
@@ -3589,6 +3737,10 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("scratchpad [ID]", "show or hide a scratchpad window"),
             ("fullscreen [ID]", "make a window fullscreen"),
             ("unfullscreen [ID]", "leave fullscreen"),
+            (
+                "window-scale off|WxH|FACTOR [ASPECT] [FILTER] [ID]",
+                "draw a fullscreen window at a render size",
+            ),
             ("always-on-top [ID]", "keep a window above the others"),
             ("not-always-on-top [ID]", "stop keeping a window above"),
             ("toggle-always-on-top [ID]", "toggle always on top"),
@@ -3790,6 +3942,9 @@ pub fn client(args: &[String]) -> anyhow::Result<i32> {
     if args[0] == "window-stream" {
         return window_stream_client(args, pretty_print);
     }
+    if args[0] == "nested-x" {
+        return nested_x_client(args);
+    }
     let mut stream = find_socket()?;
     stream.write_all(args.join(" ").as_bytes())?;
     stream.write_all(b"\n")?;
@@ -3803,6 +3958,51 @@ pub fn client(args: &[String]) -> anyhow::Result<i32> {
     } else {
         1
     })
+}
+
+/// `jff msg nested-x WxH [...] -- PROG [ARG...]`: jff starts the Xwayland, and the game runs
+/// here, in this process's environment, which is what a Steam launch option needs. Returns the
+/// game's exit code.
+fn nested_x_client(args: &[String]) -> anyhow::Result<i32> {
+    let Some(split) = args.iter().position(|a| a == "--") else {
+        eprintln!("usage: nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] -- PROG [ARG...]");
+        return Ok(2);
+    };
+    let program = &args[split + 1..];
+    if program.is_empty() {
+        eprintln!("nested-x needs a program after `--`");
+        return Ok(2);
+    }
+    // The program stays here, with its arguments as they are, so spaces in them survive.
+    let mut request: Vec<&str> = args[..split].iter().map(String::as_str).collect();
+    request.extend(["client", "--"]);
+    let mut stream = find_socket()?;
+    stream.write_all(request.join(" ").as_bytes())?;
+    stream.write_all(b"\n")?;
+    stream.shutdown(Shutdown::Write)?;
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply)?;
+    let display = reply
+        .split_once("\"display\":\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(display, _)| display.to_owned());
+    let pid = reply
+        .split_once("\"pid\":")
+        .map(|(_, rest)| {
+            rest.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+        })
+        .and_then(|digits| digits.parse::<u32>().ok());
+    match (reply.starts_with("{\"ok\":true"), display, pid) {
+        (true, Some(display), Some(pid)) => Ok(crate::feature::nested_x::run_as_client(
+            &display, pid, program,
+        )),
+        _ => {
+            print!("{}", render(&reply, io::stdout().is_terminal()));
+            Ok(1)
+        }
+    }
 }
 
 /// `jff msg watch [group...]`: print every line jff sends as it arrives. Returns the exit code:

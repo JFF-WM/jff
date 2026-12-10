@@ -704,6 +704,30 @@ cursor {
 //                          do the same for the monitor's cinema and photo modes). "none" ignores
 //                          what the client says. Set when the window opens. A rule with only a
 //                          `content-type` does not use up the one rule a window gets
+//   scale-resolution W H   a fullscreen window is told to draw at W by H and jff stretches it to the
+//                          monitor, for a game that is too heavy at the monitor's own size or an
+//                          old one with a fixed resolution. A window that does not follow the size
+//                          it is told is drawn as it is, shaped the same way. Set when the window
+//                          opens, a window that is not fullscreen is not touched. Wayland windows
+//                          only (not X11). The pointer, touch and pen are mapped to the picture,
+//                          and a click in the bars goes to the window. A rule with only a
+//                          `scale-resolution` does not use up the one rule a window gets
+//   scale-factor 0.67      like `scale-resolution`, but a part of the monitor's size (0.1 to 2), so
+//                          it follows the monitor the window is on. Not with `scale-resolution`
+//   scale-aspect "fit"     with `scale-resolution` or `scale-factor`: "fit" keeps the shape of W by H and leaves bars
+//                          (the default), "stretch" fills the monitor, "fill" keeps the shape and
+//                          covers the whole monitor, cutting off what does not fit (no bars, so the
+//                          edges of the picture are lost), "integer" is the largest whole number of
+//                          times W by H that fits
+//   scale-filter "linear"  with `scale-resolution` or `scale-factor`: "linear" (the default), "nearest",
+//                          which keeps the pixels sharp, "fsr1" (AMD FSR 1: edge-adaptive upscaling,
+//                          then sharpening) or "cas" (AMD CAS sharpening of a linear upscale). "fsr1"
+//                          and "cas" are shader passes over the picture, so the window is never
+//                          scanned out directly. "linear" is the only one a plane can do: a picture
+//                          that fills the monitor exactly (no bars, not "fill") may be scaled by the
+//                          primary plane, and when the plane refuses it jff draws it and logs that
+//   scale-sharpness 60     with `fsr1` or `cas`: how hard they sharpen, 0 to 100 (each one's own
+//                          default without it)
 //   always-on-top          the window stays above the ones that are not, even above a fullscreen
 //                          one (a picture-in-picture player). Set when the window opens, the
 //                          `always-on-top` command of `jff msg` changes it later. A rule with only an
@@ -729,6 +753,28 @@ cursor {
 //     match app-id="steam_app_1245620"
 //     content-type "game"
 // }
+
+// A game at 1280x720 on a 4K monitor, with the pixels kept sharp:
+// window-rule {
+//     match app-id="mygame"
+//     scale-resolution 1280 720
+//     scale-aspect "integer"
+//     scale-filter "nearest"
+// }
+
+// A game at 67% of the monitor's size, upscaled by FSR 1 and sharpened a little:
+// window-rule {
+//     match app-id="mygame"
+//     scale-factor 0.67
+//     scale-filter "fsr1"
+//     scale-sharpness 40
+// }
+
+// A game that picks its own resolution and ignores the size it is told (a window-rule cannot
+// scale that one): run it on an Xwayland of its own whose only mode is the render size, from a
+// terminal or a Steam launch option (`jff msg nested-x 1280x720 fill fsr1 -- %command%`).
+// `client` after the options makes `jff msg nested-x` run the game itself, with the environment
+// of whoever started it (Steam's), jff only starts the X server.
 
 // Matching: every `match` line (and every key on a line) has to hold, which is AND.
 // `any { }` is OR: one of its `match` lines has to hold (the keys of a line are still ANDed).
@@ -1015,6 +1061,11 @@ binds {
     // Windows
     Alt+M { maximize; }
     Super+F { fullscreen; }
+    // Fullscreen at a render size: the same words as `jff msg fullscreen`, each in quotes (a size
+    // like "1280x720" or a factor like "0.67", then fit|stretch|fill|integer,
+    // linear|nearest|fsr1|cas and "sharp=60"). The size stays with the window, so a plain
+    // `fullscreen` later draws it at that size again.
+    // Super+Shift+F { fullscreen "1280x720" "fill" "fsr1" "sharp=50"; }
     Alt+Q { close; }
     Alt+O { overview; }
     Alt+Tab { switch-window; }

@@ -1368,6 +1368,35 @@ impl JffState {
                 if !layout::intersects(area, rect) {
                     continue;
                 }
+                // A fullscreen window with a `scale-resolution` is drawn like the screen draws
+                // it: stretched, with bars.
+                if let Some(display) = entry.view_display(rect) {
+                    let relative = |(x, y, w, h): (i32, i32, i32, i32)| {
+                        smithay::utils::Rectangle::<i32, Logical>::new(
+                            (x - origin.x, y - origin.y).into(),
+                            (w, h).into(),
+                        )
+                    };
+                    let filter = entry
+                        .view
+                        .map_or(crate::primitives::view_scale::Filter::Linear, |v| v.filter);
+                    // The next frame of the monitor sets it again for what it draws.
+                    crate::render::effects::background_effect::set_view_filter(
+                        &mut *renderer,
+                        Some(filter),
+                    );
+                    crate::render::effects::background_effect::view_window_elements(
+                        &mut *renderer,
+                        &entry.window,
+                        relative(rect),
+                        relative(display),
+                        entry.opacity,
+                        filter,
+                        entry.view.and_then(|v| v.sharpness),
+                        &mut elements,
+                    );
+                    continue;
+                }
                 window_elements(
                     &mut *renderer,
                     &entry.window,

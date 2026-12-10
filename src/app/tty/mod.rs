@@ -108,8 +108,8 @@ use crate::primitives::zoom::PointerStyle;
 use crate::protocol::color_management::WorkingSpace;
 use crate::protocol::content_type::Content;
 use crate::protocol::layer_shell::{
-    below_windows_elements, flush_covers, fullscreen_covers, fullscreen_surface, layer_elements,
-    layer_popup_elements, layers_above, layers_shown, BELOW_WINDOWS,
+    below_windows_elements, cover_view, flush_covers, fullscreen_covers, fullscreen_surface,
+    layer_elements, layer_popup_elements, layers_above, layers_shown, BELOW_WINDOWS,
 };
 use crate::protocol::session_lock::LOCKED_BACKGROUND;
 use crate::render::cursor::RenderCursor;
@@ -575,6 +575,9 @@ struct TtyOutput {
     dmabuf_feedback: Option<SurfaceDmabufFeedback>,
     /// Last frame had a client buffer on the primary plane (shown by `jff msg watch`).
     scanning_out: bool,
+    /// A scaled window was composited although the primary plane was meant to scale it, and
+    /// that is logged already. Only used to log it once.
+    plane_scale_declined: bool,
     /// A fullscreen window covered the monitor last frame. Only used to log changes.
     covering: bool,
     /// Switched off by a client. We must not draw, a frame would light it again.

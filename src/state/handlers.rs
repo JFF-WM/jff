@@ -426,13 +426,28 @@ impl PointerConstraintsHandler for JffState {
             return;
         }
         // `location` is relative to the surface, find where its window draws it.
-        let origin = self.desk.all_top_down().find_map(|entry| {
+        let at = self.desk.all_top_down().find_map(|entry| {
             let toplevel = entry.window.toplevel()?;
-            (toplevel.wl_surface() == surface)
-                .then(|| Point::<i32, Logical>::from(entry.pos) - entry.window.geometry().loc)
+            if toplevel.wl_surface() != surface {
+                return None;
+            }
+            let geo = entry.window.geometry();
+            // A window drawn through a `view` is stretched into its display rect.
+            if let Some((_, display)) = self.view_area(entry) {
+                let ratio = (
+                    f64::from(display.2.max(1)) / f64::from(geo.size.w.max(1)),
+                    f64::from(display.3.max(1)) / f64::from(geo.size.h.max(1)),
+                );
+                return Some(Point::<f64, Logical>::from((
+                    f64::from(display.0) + (location.x - f64::from(geo.loc.x)) * ratio.0,
+                    f64::from(display.1) + (location.y - f64::from(geo.loc.y)) * ratio.1,
+                )));
+            }
+            let origin = Point::<i32, Logical>::from(entry.pos) - geo.loc;
+            Some(origin.to_f64() + location)
         });
-        if let Some(origin) = origin {
-            pointer.set_location(origin.to_f64() + location);
+        if let Some(at) = at {
+            pointer.set_location(at);
         }
     }
 }

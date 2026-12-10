@@ -19,6 +19,9 @@ pub struct PolicyInput {
     pub hdr_cursor_plane: bool,
     /// A fullscreen window covering the monitor asked for tearing, and the config allows it.
     pub tearing: bool,
+    /// A scaled window wants `nearest` sampling, which no plane does: only the cursor may go
+    /// to a plane.
+    pub software_scale: bool,
 }
 
 pub struct FramePolicy {
@@ -34,8 +37,11 @@ pub fn frame_policy(input: &PolicyInput) -> FramePolicy {
         hdr,
         hdr_cursor_plane,
         tearing,
+        software_scale,
     } = *input;
-    let flags = if direct_scanout {
+    let flags = if software_scale && !hdr {
+        FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
+    } else if direct_scanout {
         FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
     } else if hdr_scanout_try {
         // Only a buffer in the swapchain's format, and no plane for the cursor: its pixels

@@ -99,14 +99,22 @@ fn flush_committed(wl_surface: &WlSurface) -> bool {
 /// [`fullscreen_covers`] and [`flush_covers`]: the topmost window is exactly the monitor, opaque,
 /// and `committed` says its acked state qualifies.
 fn covers_with(desk: &Desk<Window>, rect: Rect, committed: fn(&WlSurface) -> bool) -> bool {
-    let Some(entry) = desk.top_down().find(|entry| {
-        let size = entry.window.geometry().size;
-        layout::intersects((entry.pos.0, entry.pos.1, size.w, size.h), rect)
-    }) else {
+    let Some(entry) = desk
+        .top_down()
+        .find(|entry| layout::intersects(entry.cover_rect(rect), rect))
+    else {
         return false;
     };
     let size = entry.window.geometry().size;
-    if (entry.pos.0, entry.pos.1, size.w, size.h) != rect {
+    let exact = match entry.view_display_on(rect) {
+        // Scaled: it has to have drawn at the render size it was told, its picture and the
+        // bars then fill the monitor.
+        Some(_) => entry
+            .view
+            .is_some_and(|view| view.configure_size(rect) == (size.w, size.h)),
+        None => (entry.pos.0, entry.pos.1, size.w, size.h) == rect,
+    };
+    if !exact {
         return false;
     }
     alpha::is_opaque(window_multiplier(&entry.window))
@@ -138,15 +146,28 @@ pub fn flush_covers(desk: &Desk<Window>, rect: Rect) -> bool {
     covers_with(desk, rect, flush_committed)
 }
 
+/// The `view` of the window that covers the monitor at `rect` and where its picture goes, when
+/// it is scaled (`scale-resolution`, `nested-x`). Such a window hides what is behind it, but
+/// its buffer is not the size of the monitor: it can go to a plane only when the plane scales
+/// it (see `scene.rs`).
+pub fn cover_view(
+    desk: &Desk<Window>,
+    rect: Rect,
+) -> Option<(crate::primitives::view_scale::ViewScale, Rect)> {
+    let entry = desk
+        .top_down()
+        .find(|entry| layout::intersects(entry.cover_rect(rect), rect))?;
+    Some((entry.view?, entry.view_display_on(rect)?))
+}
+
 /// The surface of the fullscreen window covering the monitor at `rect` (see `fullscreen_covers`), `None` without one and for windows that are not xdg toplevels.
 pub fn fullscreen_surface(desk: &Desk<Window>, rect: Rect) -> Option<WlSurface> {
     if !fullscreen_covers(desk, rect) {
         return None;
     }
-    let entry = desk.top_down().find(|entry| {
-        let size = entry.window.geometry().size;
-        layout::intersects((entry.pos.0, entry.pos.1, size.w, size.h), rect)
-    })?;
+    let entry = desk
+        .top_down()
+        .find(|entry| layout::intersects(entry.cover_rect(rect), rect))?;
     entry
         .window
         .toplevel()
@@ -164,10 +185,9 @@ pub fn fullscreen_content(
     if !fullscreen_covers(desk, rect) {
         return None;
     }
-    let entry = desk.top_down().find(|entry| {
-        let size = entry.window.geometry().size;
-        layout::intersects((entry.pos.0, entry.pos.1, size.w, size.h), rect)
-    })?;
+    let entry = desk
+        .top_down()
+        .find(|entry| layout::intersects(entry.cover_rect(rect), rect))?;
     crate::protocol::content_type::content(entry.window.toplevel()?.wl_surface())
 }
 
@@ -219,7 +239,6 @@ pub enum Under {
     Window(Window, WlSurface, Point<f64, Logical>),
     Layer(LayerSurface, WlSurface, Point<f64, Logical>),
 }
-
 
 /// [`JffState::layer_under`] over `outputs`, in the space they are placed in.
 fn layer_under_on<'a>(
@@ -828,12 +847,24 @@ impl JffState {
         if let Some(found) = self.layer_under(pos, above) {
             return as_layer(found);
         }
+        // A window drawn through a `view` (`scale-resolution`) hides its whole monitor, the
+        // bars around its picture included: nothing behind it takes the pointer, even where
+        // the window has no input region.
+        let scaled_cover = fullscreen
+            .iter()
+            .find(|rect| layout::contains(**rect, (pos.x, pos.y)))
+            .is_some_and(|rect| cover_view(&self.desk, *rect).is_some());
         // Menus of panels behind the windows are still in front of them.
-        if let Some(found) = self.layer_popup_under(pos, &BELOW_WINDOWS) {
-            return as_layer(found);
+        if !scaled_cover {
+            if let Some(found) = self.layer_popup_under(pos, &BELOW_WINDOWS) {
+                return as_layer(found);
+            }
         }
         if let Some((window, surface, loc)) = self.surface_under(pos) {
             return Some(Under::Window(window, surface, loc));
+        }
+        if scaled_cover {
+            return None;
         }
         self.layer_under(pos, &BELOW_WINDOWS).and_then(as_layer)
     }

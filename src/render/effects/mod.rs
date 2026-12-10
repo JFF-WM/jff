@@ -56,4 +56,5 @@ pub mod pixel_alpha;
 pub mod ripple;
 pub mod rounded;
 pub mod surface_alpha;
+pub mod upscale;
 pub mod yuv;

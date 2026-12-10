@@ -270,6 +270,8 @@ impl JffState {
             direct_scanout,
             flush_scanout,
             hdr_scanout_try,
+            software_scale,
+            plane_scaled,
         } = scene::collect_scene_elements(
             &mut *renderer,
             lit,
@@ -359,6 +361,7 @@ impl JffState {
             hdr: hdr_space.is_some(),
             hdr_cursor_plane,
             tearing,
+            software_scale,
         });
         let cursor_plane_allowed = frame_flags.contains(FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT);
         nerd.async_flip = matches!(presentation, PresentationMode::Async);
@@ -428,6 +431,7 @@ impl JffState {
                     flags: frame_flags,
                     presentation,
                     scanout,
+                    plane_scaled,
                     locked,
                 },
             )

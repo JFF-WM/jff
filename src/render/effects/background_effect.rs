@@ -8,15 +8,17 @@
 
 use std::sync::{Arc, Mutex};
 
+use smithay::backend::renderer::element::solid::SolidColorRenderElement;
 use smithay::backend::renderer::element::surface::{
     render_elements_from_surface_tree, WaylandSurfaceRenderElement,
 };
 use smithay::backend::renderer::element::utils::{
     Relocate, RelocateRenderElement, RescaleRenderElement,
 };
-use smithay::backend::renderer::element::{AsRenderElements, Element, Kind};
+use smithay::backend::renderer::element::{AsRenderElements, Element, Id, Kind};
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
+use smithay::backend::renderer::utils::{CommitCounter, RendererSurfaceStateUserData};
+use smithay::backend::renderer::{Renderer, TextureFilter};
 use smithay::desktop::{PopupManager, Window};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Physical, Point, Rectangle, Scale};
@@ -27,12 +29,14 @@ use super::border::{border_element, BorderPaint};
 use super::framebuffer_effect::{FramebufferEffect, FramebufferEffectElement, WallpaperSnapshot};
 use super::rounded::{is_flush, is_fullscreen, Rounding};
 use super::surface_alpha::multiplier_of;
+use super::upscale::{UpscaleMode, UpscaleParams};
 use super::{gamut, yuv};
 use crate::config;
 use crate::feature::window_anim::OpenFrame;
 use crate::primitives::alpha;
 use crate::primitives::region::region_to_non_overlapping_rects;
 use crate::primitives::region::TransformedRegion;
+use crate::primitives::view_scale::Filter;
 use crate::protocol::background_effect::get_cached_blur_region;
 use crate::protocol::color_management::OutputColor;
 use crate::protocol::color_representation::AlphaMode;
@@ -544,6 +548,139 @@ pub fn window_elements(
         );
     }
     out.extend(ring.map(JffElement::Border));
+}
+
+thread_local! {
+    /// The id of the black the bars around a scaled window are drawn with, the same every
+    /// frame so the damage tracker sees nothing change while nothing does.
+    static VIEW_BACKDROP: Id = Id::new();
+    /// The id of the FSR 1 or CAS pass over a scaled window, the same every frame so its
+    /// textures stay.
+    static VIEW_UPSCALE: Id = Id::new();
+}
+
+/// A fullscreen window with a `scale-resolution` (see [`crate::primitives::view_scale`]): the
+/// picture it drew at its render size, stretched to `display`, with black on the rest of
+/// `area`, the monitor. Both are relative to the output's origin, in logical pixels. A window
+/// that has not committed a buffer yet draws nothing, and not the bars either.
+///
+/// Drawn like the overview draws a thumbnail: no blur, rounded corners or border, which a
+/// fullscreen window has none of anyway. Its popups are not drawn.
+pub fn view_window_elements(
+    renderer: &mut GlesRenderer,
+    window: &Window,
+    area: Rectangle<i32, Logical>,
+    display: Rectangle<i32, Logical>,
+    alpha: f32,
+    filter: Filter,
+    sharpness: Option<u8>,
+    out: &mut Vec<JffElement>,
+) {
+    let geo = window.geometry();
+    if geo.size.w <= 0 || geo.size.h <= 0 {
+        return;
+    }
+    // FSR 1 and CAS are a pass over the frame, in front of the picture (the list goes from
+    // the front to the back), and only where the picture is made bigger than it was drawn.
+    if filter.is_shader() && display.size != geo.size {
+        let mode = if filter == Filter::Cas {
+            UpscaleMode::Cas
+        } else {
+            UpscaleMode::Fsr1
+        };
+        out.push(JffElement::from(FramebufferEffectElement::for_upscale(
+            VIEW_UPSCALE.with(Id::clone),
+            display,
+            UpscaleParams {
+                mode,
+                input: (geo.size.w as f32, geo.size.h as f32),
+                sharpness,
+                crop: None,
+            },
+        )));
+    }
+    let scale = Scale::from(super::frame_scale::get());
+    // The geometry's top left at the origin, as `scaled_window` does, then moved to its slot.
+    let from: Point<i32, Physical> =
+        Point::<i32, Logical>::from((-geo.loc.x, -geo.loc.y)).to_physical_precise_round(scale);
+    let slot: Point<i32, Physical> = display.loc.to_physical_precise_round(scale);
+    // What the window drew, to what the monitor shows: one factor for each side, since a
+    // `stretch` does not keep the shape.
+    let ratio = Scale::from((
+        f64::from(display.size.w) / f64::from(geo.size.w),
+        f64::from(display.size.h) / f64::from(geo.size.h),
+    ));
+    // Not drawn at the monitor's size, so never on the primary plane: the colors of its
+    // surfaces are converted like those of any other window.
+    let conversions = window
+        .toplevel()
+        .map(|toplevel| gamut::tree_conversions(toplevel.wl_surface()))
+        .unwrap_or_default();
+    let alpha_modes = window
+        .toplevel()
+        .map(|toplevel| super::pixel_alpha::modes(toplevel.wl_surface()))
+        .unwrap_or_default();
+    let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+        window.render_elements(&mut *renderer, from, scale, alpha);
+    for surface in surfaces {
+        let conversion = gamut::find(&conversions, surface.id());
+        let alpha_mode = super::pixel_alpha::find(&alpha_modes, surface.id());
+        let stretched = RescaleRenderElement::from_element(
+            surface,
+            Point::<i32, Physical>::from((0, 0)),
+            ratio,
+        );
+        let placed = RelocateRenderElement::from_element(stretched, slot, Relocate::Relative);
+        out.push(
+            match gamut::masked(&mut *renderer, None, conversion, alpha_mode) {
+                Some(mask) => mask.wrap_thumb(placed),
+                None => JffElement::Thumb(placed),
+            },
+        );
+    }
+    // The bars: opaque black behind the picture, over the whole monitor. None when the
+    // picture fills it (or, with `fill`, reaches past it): there are no bars, and a picture
+    // that is exactly the monitor is then the last element, which lets the primary plane
+    // scale it.
+    let covers = display.loc.x <= area.loc.x
+        && display.loc.y <= area.loc.y
+        && display.loc.x + display.size.w >= area.loc.x + area.size.w
+        && display.loc.y + display.size.h >= area.loc.y + area.size.h;
+    if covers {
+        return;
+    }
+    let backdrop: Rectangle<i32, Physical> = area.to_physical_precise_round(scale);
+    out.push(JffElement::Solid(SolidColorRenderElement::new(
+        VIEW_BACKDROP.with(Id::clone),
+        backdrop,
+        CommitCounter::default(),
+        [0.0, 0.0, 0.0, 1.0],
+        Kind::Unspecified,
+    )));
+}
+
+/// Whether the last [`set_view_filter`] asked for `nearest`, so it is put back once no window
+/// asks for it any more.
+static VIEW_NEAREST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How what is drawn bigger than it was made is sampled in the frame that is being built:
+/// `Some(Nearest)` when a scaled window asks for it, linear otherwise. The renderer keeps the
+/// setting between frames, so the call that comes after the last window asking for `nearest`
+/// puts it back. Costs nothing while no window has a `scale-resolution`.
+pub fn set_view_filter(renderer: &mut GlesRenderer, wanted: Option<Filter>) {
+    // FSR 1 reads the texels of the window out of a nearest stretch of it.
+    let nearest = matches!(wanted, Some(Filter::Nearest | Filter::Fsr1));
+    let was = VIEW_NEAREST.swap(nearest, std::sync::atomic::Ordering::Relaxed);
+    if nearest || was {
+        let filter = if nearest {
+            TextureFilter::Nearest
+        } else {
+            TextureFilter::Linear
+        };
+        if let Err(err) = renderer.upscale_filter(filter) {
+            tracing::warn!("cannot set the upscale filter: {err:?}");
+        }
+    }
 }
 
 /// A window that is growing or sliding in, drawn like an overview thumbnail: at the origin,

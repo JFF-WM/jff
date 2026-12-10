@@ -50,6 +50,7 @@ pub mod tab_strip;
 pub mod tap_hold;
 pub mod tile_tree;
 pub mod touch;
+pub mod view_scale;
 pub mod yuv;
 pub mod zone;
 pub mod zoom;

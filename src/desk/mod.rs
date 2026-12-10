@@ -25,6 +25,7 @@ use crate::primitives::container_drop::{
 use crate::primitives::layout_template::Template;
 use crate::primitives::tab_strip::{self, Tabs};
 use crate::primitives::tile_tree::{Axis, Edge, Rect, Removal, SplitError, TileTree};
+use crate::primitives::view_scale::ViewScale;
 
 pub type Pos = (i32, i32);
 
@@ -106,6 +107,59 @@ pub struct Entry<W> {
     pub above: bool,
     /// Shown on every workspace of its monitor (sticky), see [`Desk::set_sticky_where`]. Its `workspace` is always the one its monitor shows.
     pub sticky: bool,
+    /// How the window is drawn when it is fullscreen: at a render size of its own, stretched
+    /// to the monitor (a `window-rule` sets it). `None` draws it at the monitor's size.
+    pub view: Option<ViewScale>,
+}
+
+impl Entry<smithay::desktop::Window> {
+    /// The picture of a fullscreen window with a `view` on the monitor at `area`, `None` when
+    /// it has none or sits on another monitor: [`Entry::view_display`], only for the monitor
+    /// the window is on.
+    pub fn view_display_on(&self, area: Rect) -> Option<Rect> {
+        let (x, y) = self.pos;
+        let on_it = x >= area.0 && y >= area.1 && x < area.0 + area.2 && y < area.1 + area.3;
+        on_it.then(|| self.view_display(area)).flatten()
+    }
+
+    /// Where the window's picture is, the one place everything that asks "what does this
+    /// window draw over" reads: the display rect of its `view`, or its position and size.
+    pub fn display_rect(&self, area: Rect) -> Rect {
+        self.view_display_on(area).unwrap_or_else(|| {
+            let size = self.window.geometry().size;
+            (self.pos.0, self.pos.1, size.w, size.h)
+        })
+    }
+
+    /// What the window hides on the monitor at `area`: all of it when it has a `view` (the
+    /// bars around its picture are opaque black), [`Entry::display_rect`] otherwise.
+    pub fn cover_rect(&self, area: Rect) -> Rect {
+        match self.view_display_on(area) {
+            Some(_) => area,
+            None => self.display_rect(area),
+        }
+    }
+}
+
+impl<W> Entry<W> {
+    /// The size to configure the window to when it fills the monitor at `area` in its mode: the
+    /// render size of its `view` when it is fullscreen and has one, otherwise `area` itself.
+    pub fn configured_size(&self, area: Rect) -> (i32, i32) {
+        match self.view {
+            Some(view) if self.mode == WindowMode::Fullscreen => view.configure_size(area),
+            _ => (area.2, area.3),
+        }
+    }
+
+    /// Where the window is drawn when it fills the monitor at `area` and its `view` makes that
+    /// differ from `area`: its picture, shaped by the aspect of the view. `None` when the
+    /// window is not fullscreen or has no view, and it is drawn where `pos` and its size say.
+    pub fn view_display(&self, area: Rect) -> Option<Rect> {
+        match self.view {
+            Some(view) if self.mode == WindowMode::Fullscreen => Some(view.display(area)),
+            _ => None,
+        }
+    }
 }
 
 pub struct Desk<W> {
@@ -198,6 +252,7 @@ impl<W> Desk<W> {
             opacity: 1.0,
             above: false,
             sticky: false,
+            view: None,
         });
         self.settle();
         pos
@@ -324,6 +379,14 @@ impl<W> Desk<W> {
     pub fn mark_shown_where(&mut self, pred: impl Fn(&W) -> bool) {
         if let Some(e) = self.entries.iter_mut().find(|e| pred(&e.window)) {
             e.shown = Some(std::time::Instant::now());
+        }
+    }
+
+    /// Draw the first window matching `pred` at the render size and shape of `view` while it is
+    /// fullscreen, or at the monitor's size again with `None`. The caller configures the window.
+    pub fn set_view_where(&mut self, pred: impl Fn(&W) -> bool, view: Option<ViewScale>) {
+        if let Some(e) = self.entries.iter_mut().find(|e| pred(&e.window)) {
+            e.view = view;
         }
     }
 
