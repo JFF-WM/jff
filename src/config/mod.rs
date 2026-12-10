@@ -82,7 +82,7 @@
 //!   window that joins a tiling container on that monitor is split off, `"vertical"` for a portrait
 //!   monitor (one above the other). `"auto"`, the default, cuts the leaf along its longer side.
 //! - `maximize-new-windows`, `maximize-fill`, `focus-new-windows`, `warp-mouse-to-focus`, `minimize-on-freeze`, `freeze-toast`, `focus-follows-mouse`, `no-client-decorations`, `numlock`, `include-cursor`,
-//!   `copy-to-clipboard` and `enable` (in `log`) accept a bare name (`numlock`), `true` / `false`, `"true"` /
+//!   `pointer-on-transient-outputs`, `copy-to-clipboard` and `enable` (in `log`) accept a bare name (`numlock`), `true` / `false`, `"true"` /
 //!   `"false"`, `"yes"` / `"no"`, or `"on"` / `"off"`.
 //! - `clipboard { … }` (`off`, `history N`: how many copies are kept, 1 to 500, 1 by default,
 //!   `max-size N`: MiB, 1 to 256, 8 by default) is the clipboard that outlives the app that copied
@@ -237,6 +237,7 @@ pub const TOP_LEVEL_NODES: &[&str] = &[
     "freeze-toast",
     "focus-follows-mouse",
     "edge-warp",
+    "pointer-on-transient-outputs",
     "allow-tearing",
     "force-tearing",
     "wine-single-output",
@@ -2010,6 +2011,8 @@ pub struct Config {
     /// at that height jumps to the neighbouring monitor, at the same relative position. Off by
     /// default.
     edge_warp: bool,
+    /// `pointer-on-transient-outputs`: a mouse or touchpad may move the pointer onto a transient (virtual) output. Off by default: it stays on the real monitors. Absolute devices (tablet, touch, a remote desktop's pointer) still reach it either way.
+    pointer_on_transient_outputs: bool,
     /// `allow-tearing`: a fullscreen window that asked for it (wp_tearing_control_v1) is shown
     /// with async page flips. Off by default.
     allow_tearing: bool,
@@ -2240,6 +2243,7 @@ impl Default for Config {
                 freeze_toast: true,
                 focus_follows_mouse: false,
                 edge_warp: false,
+                pointer_on_transient_outputs: false,
                 allow_tearing: false,
                 force_tearing: false,
                 wine_single_output: false,
@@ -2575,6 +2579,7 @@ impl Config {
         let freeze_toast = parse_flag(&doc, "freeze-toast", true)?;
         let focus_follows_mouse = parse_flag(&doc, "focus-follows-mouse", false)?;
         let edge_warp = parse_flag(&doc, "edge-warp", false)?;
+        let pointer_on_transient_outputs = parse_flag(&doc, "pointer-on-transient-outputs", false)?;
         let allow_tearing = parse_flag(&doc, "allow-tearing", false)?;
         let force_tearing = parse_flag(&doc, "force-tearing", false)?;
         let wine_single_output = parse_flag(&doc, "wine-single-output", false)?;
@@ -2808,6 +2813,7 @@ impl Config {
             freeze_toast,
             focus_follows_mouse,
             edge_warp,
+            pointer_on_transient_outputs,
             allow_tearing,
             force_tearing,
             wine_single_output,

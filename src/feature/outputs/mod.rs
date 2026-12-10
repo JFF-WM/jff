@@ -226,6 +226,27 @@ impl JffState {
         self.outputs.iter().map(output_rect).collect()
     }
 
+    /// Where a mouse or touchpad (relative motion) may take the pointer: [`JffState::pointer_bounds`]
+    /// without the transient (virtual) outputs, unless `pointer-on-transient-outputs` is on or
+    /// there is no real monitor. Absolute devices (tablet, touch, a remote desktop's virtual
+    /// pointer) keep using `pointer_bounds`, so an output shown on a tablet stays reachable.
+    pub fn relative_pointer_bounds(&self) -> Vec<Rect> {
+        if self.config.pointer_on_transient_outputs() {
+            return self.pointer_bounds();
+        }
+        let real: Vec<Rect> = self
+            .outputs
+            .iter()
+            .filter(|o| !self.transient_outputs.contains(o))
+            .map(output_rect)
+            .collect();
+        if real.is_empty() {
+            self.pointer_bounds()
+        } else {
+            real
+        }
+    }
+
     /// Monitor the pointer is on, or the closest one.
     pub fn rect_at_pointer(&self) -> Rect {
         let rects = self.output_rects();

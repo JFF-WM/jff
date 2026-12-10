@@ -847,7 +847,7 @@ impl JffState {
             return;
         }
 
-        let rects = self.pointer_bounds();
+        let rects = self.relative_pointer_bounds();
         let pos = cur + delta;
         let warped = self
             .config

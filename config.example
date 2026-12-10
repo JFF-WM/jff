@@ -87,6 +87,13 @@ focus-follows-mouse #true
 // used while a game has locked the pointer.
 // edge-warp #true
 
+// Virtual monitors (transient outputs, `jff msg output create` or a client's request) are kept
+// out of reach of a mouse or touchpad: the pointer stops at the edge of the real monitors and new
+// windows don't open there. Tablets, touch and a remote desktop's pointer still reach them, so an
+// output shown on a tablet keeps working. With `pointer-on-transient-outputs` the mouse can enter
+// them too (off by default).
+// pointer-on-transient-outputs #true
+
 // The mouse follows the focus (off by default): when a window gets the keyboard by something
 // other than the pointer (Alt+Tab, the overview, a new window, a workspace switch, a taskbar),
 // the pointer jumps to the center of that window, also when it is over it already. A click never

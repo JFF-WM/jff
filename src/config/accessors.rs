@@ -468,6 +468,12 @@ impl Config {
         self.edge_warp
     }
 
+    /// Whether a mouse may move the pointer onto a transient (virtual) output
+    /// (`pointer-on-transient-outputs`, off by default).
+    pub fn pointer_on_transient_outputs(&self) -> bool {
+        self.pointer_on_transient_outputs
+    }
+
     /// Whether windows fade in and out (`window-animations`, on by default).
     pub fn window_animations(&self) -> bool {
         self.window_animations.on
