@@ -52,6 +52,11 @@ pub struct TransientOutputs {
 }
 
 impl TransientOutputs {
+    /// `output` is a transient (virtual) monitor, from a client or `jff msg output create`.
+    pub fn contains(&self, output: &Output) -> bool {
+        self.outputs.contains(output)
+    }
+
     pub fn new(display: &DisplayHandle) -> Self {
         Self {
             _global: display.create_global::<JffState, ExtTransientOutputManagerV1, ()>(1, ()),

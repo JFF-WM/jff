@@ -245,7 +245,8 @@ impl JffState {
     /// there). Then the closest monitor with room is used, so a second window doesn't open on
     /// top of a maximized first one. A window that isn't shown yet counts
     /// as filling its monitor when new windows are maximized, since that is what it will do.
-    /// A monitor with a tiling container on it is filled too.
+    /// A monitor with a tiling container on it is filled too. Transient (virtual) outputs
+    /// are never chosen while a real monitor exists.
     pub fn placement_output_index(&self) -> Option<usize> {
         let rects = self.output_rects();
         if rects.is_empty() {
@@ -257,7 +258,31 @@ impl JffState {
             .map(|p| p.current_location())
             .unwrap_or_default();
         let pointer = (pointer.x, pointer.y);
+        // Virtual monitors (transient outputs) are never where a new window opens, unless
+        // they are all there is.
+        let real: Vec<bool> = self
+            .outputs
+            .iter()
+            .map(|o| !self.transient_outputs.contains(o))
+            .collect();
+        let any_real = real.iter().any(|&r| r);
+        let usable = |i: usize| !any_real || real[i];
         let home = layout::nearest(pointer, &rects)?;
+        let home = if usable(home) {
+            home
+        } else {
+            (0..rects.len())
+                .filter(|&i| usable(i))
+                .min_by(|&a, &b| {
+                    let d = |i: usize| {
+                        let r = rects[i];
+                        let c = layout::center((r.0, r.1), (r.2, r.3));
+                        (c.0 - pointer.0).powi(2) + (c.1 - pointer.1).powi(2)
+                    };
+                    d(a).total_cmp(&d(b))
+                })
+                .unwrap_or(home)
+        };
 
         let auto_maximize = self.config.maximize_new_windows();
         let mut filled = vec![false; rects.len()];
@@ -301,7 +326,7 @@ impl JffState {
             (c.0 - pointer.0).powi(2) + (c.1 - pointer.1).powi(2)
         };
         (0..rects.len())
-            .filter(|&i| !filled[i])
+            .filter(|&i| !filled[i] && usable(i))
             .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
             .or(Some(home))
     }
