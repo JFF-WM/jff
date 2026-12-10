@@ -29,7 +29,7 @@ use smithay::input::pointer::GrabStartData;
 use smithay::utils::{Logical, Physical, Point, Serial, Transform};
 
 use crate::config::{Config, TabsConfig};
-use crate::desk::{ContainerId, Desk, Entry};
+use crate::desk::{ContainerId, Desk, Entry, WindowMode};
 use crate::feature::app_icons::{icon_for, scale as scale_icon, Icon, ICON_PX};
 use crate::feature::osd::{
     draw_text, elide, half_line, over, sd_round_box, smoothstep, text_width, toplevel_names, Fonts,
@@ -512,10 +512,26 @@ fn paint(
 /// How long after a tab change the wheel is ignored, so a spin changes one tab.
 const TAB_SCROLL_COOLDOWN: Duration = Duration::from_millis(150);
 
+/// Whether `entry` is a fullscreen window that is drawn over the point `at`. Everything stacked
+/// below it is hidden there, a tab strip included, even the strip of the container the
+/// fullscreen window itself is a member of: that strip is not on show while the window covers
+/// it, so it must neither take the click nor the scroll that belongs to the window.
+fn fullscreen_over(entry: &Entry<Window>, at: (f64, f64)) -> bool {
+    if entry.mode != WindowMode::Fullscreen {
+        return false;
+    }
+    let size = entry.window.geometry().size;
+    tab_strip::contains((entry.pos.0, entry.pos.1, size.w, size.h), at)
+}
+
 /// The container whose strip is under `at`, among the strips on show, topmost first.
 fn strip_container_at(desk: &Desk<Window>, at: (f64, f64)) -> Option<ContainerId> {
     let mut seen: Vec<ContainerId> = Vec::new();
     for entry in desk.top_down() {
+        // A fullscreen window over `at` hides every strip at that point, its own included.
+        if fullscreen_over(entry, at) {
+            return None;
+        }
         let Some(id) = entry.container else {
             continue;
         };
@@ -549,6 +565,11 @@ pub enum StripHit {
 pub fn strip_hit(desk: &Desk<Window>, at: (f64, f64), above: Option<&Window>) -> Option<StripHit> {
     let mut seen: Vec<ContainerId> = Vec::new();
     for entry in desk.top_down() {
+        // A fullscreen window over `at` covers every strip at that point, the strip of its own
+        // container too: the click is the window's, not the strip's.
+        if fullscreen_over(entry, at) {
+            return None;
+        }
         if let Some(id) = entry.container.filter(|id| !seen.contains(id)) {
             seen.push(id);
             if let Some(container) = desk.container(id) {
