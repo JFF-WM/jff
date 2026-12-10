@@ -3,7 +3,7 @@
 //! close them.
 //!
 //! Like `jff msg watch`, changes come from comparing, not from calling an `emit` from every
-//! place that changes a window: once per event-loop iteration, `JffState::publish_foreign_toplevels`
+//! place that changes a window: at most once per `EVENTS_MIN_GAP` (`publish_paced`), `JffState::publish_foreign_toplevels`
 //! takes the window list (the one `jff msg windows` shows), compares it with what clients were told,
 //! and sends the difference. Nothing is computed while no client has bound the protocol.
 //!
@@ -378,7 +378,7 @@ impl GlobalDispatch<ZwlrForeignToplevelManagerV1, ()> for JffState {
     ) {
         let manager = data_init.init(resource, ());
         // Catch the new client up on the windows the others already know. Windows that appeared
-        // since the last loop iteration are announced by `publish_foreign_toplevels`.
+        // since the last publish are announced by `publish_foreign_toplevels`.
         let outputs = state.outputs.clone();
         let ft = &mut state.foreign_toplevel;
         for toplevel in &mut ft.toplevels {

@@ -3204,8 +3204,8 @@ impl JffState {
         self.subscribers_changed();
     }
 
-    /// The watcher-facing publishers for the event loop: IPC events and the toplevel list, at
-    /// most once per `EVENTS_MIN_GAP`.
+    /// The watcher-facing publishers for the event loop: IPC events, the toplevel lists, workspaces
+    /// and capture colors, at most once per `EVENTS_MIN_GAP`.
     ///
     /// Every wakeup used to build a full snapshot (every window, popup, layer and output), diff
     /// it, and compare every window's title, and a video wakes the loop on every commit and
@@ -3217,6 +3217,11 @@ impl JffState {
         if self.publish_due() {
             self.publish_events();
             self.publish_ext_foreign_toplevels();
+            // The same gate: each of these walks every window, and the loop wakes at the input rate.
+            self.publish_foreign_toplevels();
+            self.publish_ext_foreign_toplevel_pidfds();
+            self.publish_ext_workspaces();
+            self.refresh_capture_colors();
         }
     }
 

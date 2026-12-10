@@ -372,11 +372,7 @@ pub fn run() -> anyhow::Result<()> {
         state.auto_open_overview();
         state.share_window_list();
         state.publish_paced();
-        state.publish_foreign_toplevels();
-        state.publish_ext_foreign_toplevel_pidfds();
-        state.publish_ext_workspaces();
         state.stop_sharing_window_list();
-        state.refresh_capture_colors();
         state.service_image_copy();
         state.service_wlr_screencopy();
         state.service_window_streams();
