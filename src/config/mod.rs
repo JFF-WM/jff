@@ -44,6 +44,7 @@
 //! `hide-behind-containers` (on by default) leaves out of the frame the windows behind the container that has the keyboard, so the gaps between its tiles show the wallpaper and not them. It accepts a bare name or `#true` / `#false`.
 //! `remember-container-layouts` (off by default, needs `tiling-containers`) remembers how every container was arranged (its splits and ratios, and which window stood where) by the app ids of its windows, until jff ends. When windows with the same app ids are tiled into a new container together again, for instance after one was dragged to the edge, which takes the container apart, and then another one is dragged to the edge, which tiles them all again, the container gets that arrangement instead of the default split. A `container-rule` `layout` wins over it. It accepts a bare name or `#true` / `#false`.
 //! `dpms-timeout SECONDS` (off by default, 0 is off too, up to 86400) switches the monitors off (DPMS, as `jff msg dpms off`) after that many seconds without input from the keyboard, mouse, touch or tablet, and the next such input switches them on. Only real devices count: `jff msg` input, the virtual keyboard and pointer protocols and window streams do not keep the monitors awake or wake them. An app holding an idle inhibitor (zwp_idle_inhibit) on a shown window keeps them on, and the time is counted again from the moment it lets go. Window streams keep getting frame callbacks while the monitors are off. A reload applies a changed value.
+//! `dpms-timeout-per-output #true` (`#false` by default) counts the time monitor by monitor instead: a monitor is switched off after `dpms-timeout` seconds without input for it, the others stay lit. Input is for the monitor the pointer is on (mouse, touchpad, pen), the one a touchscreen is mapped to, and, for a key, the one the focused window is on (the pointer's when no window has the keyboard). A monitor that went dark this way comes back with the next key, button, scroll, pointer motion or touch for it, input on another monitor does not wake it, and an idle inhibitor keeps only the monitor its window is on lit. Leave it off when a monitor shows an app that never inhibits idle (a dashboard) while you work on another.
 //! `restore-apps` starts the applications that were open when the last session ended (one launch per app, found by the app id of its windows in the installed `.desktop` files, see `feature::app_restore`), puts each of their windows on the monitor and the workspace it was on, and keeps that list up to date while you work. It is off by default, and while it is off jff neither reads nor writes the list. It accepts a bare name or `#true` / `#false`. Turning it on in a running session starts saving, and the next start restores. Its monitor and workspace win over those of a `window-rule`, a monitor that is not connected any more leaves the window where it opens by default.
 //! `window-rule` also holds a window's frame callbacks to a rate with `fps-limit N` (1 to 1000 frames a second: a client that draws when its callback arrives, as vsynced games do, runs at that rate, one that ignores callbacks is not slowed, `jff msg window-fps` does it at runtime, and a rule with only an `fps-limit` does not use up the one rule a window gets), and draws a fullscreen window at a render size of its own and stretches it to the monitor: `scale-resolution W H` (or `scale-factor 0.67`, a part of the monitor's size, 0.1 to 2, not together), `scale-aspect "fit"|"stretch"|"fill"|"integer"` (`"fit"` by default: bars keep the shape, `"fill"` covers the monitor with the shape kept and cuts off the overflow), `scale-filter "linear"|"nearest"|"fsr1"|"cas"` (`"linear"` by default, `"fsr1"` is AMD FSR 1 and `"cas"` AMD CAS, both a shader pass) and `scale-sharpness 0-100` (how hard `fsr1` and `cas` sharpen). The three that follow a size need a `scale-resolution` or a `scale-factor` in the same rule, and a rule with only those does not use up the one rule a window gets. Only a window that follows the size it is told can be scaled this way: a game that picks its own resolution (Hitman, say) ignores the rule, and `jff msg nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [fps=1-1000] [client] -- PROG` runs it on an Xwayland of its own whose only mode is WxH (`client` makes the command itself run the game, so it has the caller's environment). Only a `linear` picture that fills the monitor exactly may be scaled by the primary plane, every other one is composited, and a plane that refuses the scaling is logged at info level.
 //! The `fullscreen` bind takes the same words as `jff msg fullscreen`, each in quotes: `Super+Shift+F { fullscreen "1280x720" "fill" "fsr1" "sharp=50", }` (a size or a factor first, no window id). Plain `fullscreen` takes no arguments.
@@ -247,6 +248,7 @@ pub const TOP_LEVEL_NODES: &[&str] = &[
     "render-device",
     "restore-apps",
     "dpms-timeout",
+    "dpms-timeout-per-output",
     "window-animations",
     "no-client-decorations",
     "drag-modifier",
@@ -2039,8 +2041,10 @@ pub struct Config {
     /// `restore-apps`: start the apps that were open in the last session, and remember the ones
     /// open now. Off by default.
     restore_apps: bool,
-    /// `dpms-timeout SECONDS`: the monitors are switched off after this long without input from the keyboard, mouse or touch, `None` (also 0) to leave them on.
+    /// `dpms-timeout SECONDS`: the monitors are switched off after this long without input from the keyboard, mouse, touch or pen (monitor by monitor with `dpms_timeout_per_output`), `None` (also 0) to leave them on.
     dpms_timeout: Option<u32>,
+    /// `dpms-timeout-per-output #true`: every monitor is switched off on its own idle clock, instead of all together.
+    dpms_timeout_per_output: bool,
     window_animations: WindowAnimations,
     no_client_decorations: bool,
     drag_modifier: DragModifier,
@@ -2261,6 +2265,7 @@ impl Default for Config {
                 render_device: None,
                 restore_apps: false,
                 dpms_timeout: None,
+                dpms_timeout_per_output: false,
                 window_animations: WindowAnimations::default(),
                 no_client_decorations: false,
                 drag_modifier: DragModifier::Alt,
@@ -2622,6 +2627,7 @@ impl Config {
                 seconds => Some(seconds as u32),
             },
         };
+        let dpms_timeout_per_output = parse_flag(&doc, "dpms-timeout-per-output", false)?;
         let window_animations = match doc.get("window-animations") {
             None => WindowAnimations::default(),
             Some(node) => parse_window_animations(node).context("in window-animations")?,
@@ -2839,6 +2845,7 @@ impl Config {
             render_device,
             restore_apps,
             dpms_timeout,
+            dpms_timeout_per_output,
             window_animations,
             no_client_decorations,
             drag_modifier,

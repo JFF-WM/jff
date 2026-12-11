@@ -307,6 +307,17 @@ impl Tty {
                 continue;
             };
             if info.state() != connector::State::Connected {
+                // Many monitors drop hotplug detect when DPMS puts them to sleep. A monitor
+                // jff itself switched off is still ours: dropping it here would leave nothing
+                // for the next input to switch on again.
+                if let Some((&(_, crtc), lit)) = self
+                    .outputs
+                    .iter()
+                    .find(|(key, o)| key.0 == dev && o.connector == conn && o.powered_off)
+                {
+                    names.insert(lit.output.name());
+                    used.insert(crtc);
+                }
                 continue;
             }
             // A VR headset is no monitor: it is offered as a lease instead, on the primary

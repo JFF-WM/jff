@@ -1785,7 +1785,7 @@ impl JffState {
     }
 
     /// The monitor `window` is on.
-    fn window_monitor(&self, window: &Window) -> Option<Output> {
+    pub(crate) fn window_monitor(&self, window: &Window) -> Option<Output> {
         let geo = window.geometry();
         let pos = self.desk.pos_of(|w| w == window)?;
         let on = self.rect_for_window(pos, (geo.size.w, geo.size.h));

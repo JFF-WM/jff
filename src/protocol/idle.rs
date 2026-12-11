@@ -4,7 +4,9 @@
 //! for the screen to stay awake while one of its surfaces is shown: while there's such a surface
 //! on the shown workspace, jff tells the notifier it's inhibited.
 
-use smithay::desktop::Window;
+use std::collections::HashSet;
+
+use smithay::desktop::{layer_map_for_output, Window, WindowSurfaceType};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::compositor::get_parent;
@@ -33,32 +35,59 @@ impl IdleInhibitHandler for JffState {
 }
 
 impl JffState {
-    /// Tell idle tools whether a shown surface keeps the screen awake. Runs when an inhibitor
-    /// comes or goes, and once per event-loop iteration (a window may have moved to another
-    /// workspace or closed). Cheap while nobody inhibits.
+    /// Tell idle tools whether a shown surface keeps the screen awake, and `dpms-timeout` which
+    /// monitors it keeps lit (the ones the surface is on). Runs when an inhibitor comes or
+    /// goes, and once per event-loop iteration (a window may have moved to another workspace
+    /// or closed). Cheap while nobody inhibits.
     pub fn update_idle_inhibited(&mut self) {
         if self.idle_inhibitors.is_empty() && !self.idle_inhibited {
             return;
         }
         self.idle_inhibitors.retain(|surface| surface.is_alive());
-        let inhibited = self.idle_inhibitors.iter().any(|surface| {
+        let all_outputs = || self.outputs.iter().map(|output| output.name());
+        let mut inhibited = false;
+        let mut held: HashSet<String> = HashSet::new();
+        for surface in &self.idle_inhibitors {
             let mut root = surface.clone();
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
             let is_root = |window: &Window| window.wl_surface().is_some_and(|s| *s == root);
-            // A window on another workspace isn't shown. A surface that isn't any window's (a
-            // panel or a lock screen) is.
-            self.desk.top_down().any(|entry| is_root(&entry.window))
-                || !self.desk.all_top_down().any(|entry| is_root(&entry.window))
-        });
+            // A window on another workspace isn't shown.
+            if let Some(entry) = self.desk.top_down().find(|entry| is_root(&entry.window)) {
+                inhibited = true;
+                match self.window_monitor(&entry.window) {
+                    Some(output) => {
+                        held.insert(output.name());
+                    }
+                    None => held.extend(all_outputs()),
+                }
+            } else if !self.desk.all_top_down().any(|entry| is_root(&entry.window)) {
+                // A surface that isn't any window's (a panel or a lock screen) is shown: it keeps
+                // the monitor it is on lit, every monitor when that is not known.
+                inhibited = true;
+                let layer_on = self.outputs.iter().find(|output| {
+                    layer_map_for_output(output)
+                        .layer_for_surface(&root, WindowSurfaceType::TOPLEVEL)
+                        .is_some()
+                });
+                match layer_on {
+                    Some(output) => {
+                        held.insert(output.name());
+                    }
+                    None => held.extend(all_outputs()),
+                }
+            }
+        }
+        // Without `dpms-timeout-per-output` an inhibitor keeps every monitor lit.
+        if inhibited && !self.config.dpms_timeout_per_output() {
+            held = all_outputs().collect();
+        }
+        // A monitor that is let go counts `dpms-timeout` again from this moment.
+        self.output_power.set_inhibited(held);
         if inhibited != self.idle_inhibited {
             self.idle_inhibited = inhibited;
             self.idle_notifier_state.set_is_inhibited(inhibited);
-            if !inhibited {
-                // `dpms-timeout` counts again from the moment the inhibitor lets go.
-                self.restart_idle_dpms();
-            }
             tracing::debug!("idle inhibited: {inhibited}");
         }
     }

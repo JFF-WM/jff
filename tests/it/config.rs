@@ -649,3 +649,15 @@ fn dpms_timeout_is_off_unless_asked_for() {
     assert!(Config::parse("dpms-timeout -5").is_err());
     assert!(Config::parse(r#"dpms-timeout "soon""#).is_err());
 }
+
+#[test]
+fn dpms_timeout_per_output_is_off_unless_asked_for() {
+    assert!(!Config::parse("").unwrap().dpms_timeout_per_output());
+    assert!(!Config::parse("dpms-timeout-per-output #false")
+        .unwrap()
+        .dpms_timeout_per_output());
+    assert!(Config::parse("dpms-timeout-per-output #true")
+        .unwrap()
+        .dpms_timeout_per_output());
+    assert!(Config::parse(r#"dpms-timeout-per-output "yes""#).is_err());
+}

@@ -148,6 +148,14 @@ warp-mouse-to-focus #true
 // lets go. Window streams keep getting frame callbacks while the monitors are off.
 // dpms-timeout 300
 
+// Count `dpms-timeout` monitor by monitor (#false by default): a monitor is switched off after the
+// timeout without input for it while the others stay lit, and only input for it switches it on
+// again. Input is for the monitor the pointer is on (mouse, touchpad, pen), the one a touchscreen
+// is mapped to, and for a key the one the focused window is on. An idle inhibitor keeps only the
+// monitor its window is on lit. Leave it off if a monitor shows an app that never inhibits idle
+// (a dashboard) while you work on another one: it would go dark.
+// dpms-timeout-per-output #true
+
 // Tiling containers (on by default): groups of windows that tile among themselves. Needed by
 // `open-in-container` in a window-rule, `container-rule`, and the container binds below.
 // Uncomment to turn them off.

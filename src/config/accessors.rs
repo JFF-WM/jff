@@ -439,6 +439,11 @@ impl Config {
             .map(|seconds| std::time::Duration::from_secs(u64::from(seconds)))
     }
 
+    /// Whether `dpms-timeout` counts monitor by monitor (`dpms-timeout-per-output`, off by default).
+    pub fn dpms_timeout_per_output(&self) -> bool {
+        self.dpms_timeout_per_output
+    }
+
     /// Whether new windows start maximized.
     pub fn maximize_new_windows(&self) -> bool {
         self.maximize_new_windows

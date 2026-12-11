@@ -2,9 +2,10 @@
 //! The hardware side is `JffState::set_output_power` in `app/tty`. `jff msg dpms` (`dpms` here)
 //! switches monitors the same way, and tells the clients that hold a power control about it.
 
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use smithay::backend::input::{InputBackend, InputEvent};
+use smithay::backend::input::{Device, Event, InputBackend, InputEvent};
 use smithay::output::Output;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_protocols_wlr::output_power_management::v1::server::{
@@ -17,6 +18,7 @@ use smithay::reexports::wayland_server::{
 };
 
 use crate::ipc::DpmsOp;
+use crate::primitives::touch::touch_output_mapped;
 use crate::state::JffState;
 
 /// Input that comes this soon after `dpms off` does not switch the monitors on again: it is
@@ -29,12 +31,17 @@ pub struct OutputPower {
     /// again, so a screen that went dark can always be brought back. Monitors that a client
     /// of the protocol switched off are not here, those clients bring them back themselves.
     wake: Option<(Instant, Vec<Output>)>,
-    /// When a real input device (not `jff msg`, not a virtual device) was last used.
-    last_input: Instant,
+    /// When a real input device (not `jff msg`, not a virtual device) was last used on each
+    /// monitor, by name: `dpms-timeout` counts from here, monitor by monitor. A monitor that is
+    /// not here yet starts counting at the next pass of the idle tick.
+    last_input: HashMap<String, Instant>,
+    /// The monitors `dpms-timeout` switched off, and when. Only input on such a monitor
+    /// switches it on again, input on the others leaves it dark.
+    idle_off: Vec<(Output, Instant)>,
+    /// The monitors a shown window with an idle inhibitor is on: they are not switched off.
+    inhibited: HashSet<String>,
     /// The timer that switches the monitors off after `dpms-timeout` is running.
     idle_armed: bool,
-    /// The monitors were switched off for being idle (or that was tried): nothing more until input.
-    idle_fired: bool,
     _global: Option<GlobalId>,
 }
 
@@ -44,9 +51,10 @@ impl OutputPower {
         Self {
             controls: Vec::new(),
             wake: None,
-            last_input: Instant::now(),
+            last_input: HashMap::new(),
+            idle_off: Vec::new(),
+            inhibited: HashSet::new(),
             idle_armed: false,
-            idle_fired: false,
             _global: supported
                 .then(|| display.create_global::<JffState, ZwlrOutputPowerManagerV1, ()>(1, ())),
         }
@@ -66,6 +74,31 @@ impl OutputPower {
     /// Some monitor waits for input to be switched on again.
     pub fn waits_for_input(&self) -> bool {
         self.wake.is_some()
+    }
+
+    /// How long nothing was used on the monitor `name`. Zero for one that is not counted yet.
+    fn idle_for(&self, name: &str) -> Duration {
+        self.last_input
+            .get(name)
+            .map_or(Duration::ZERO, Instant::elapsed)
+    }
+
+    /// Whether `dpms-timeout` switched `output` off and it has not been switched on since.
+    fn is_idle_off(&self, output: &Output) -> bool {
+        self.idle_off.iter().any(|(other, _)| other == output)
+    }
+
+    /// The monitors an idle inhibitor keeps awake are now `held`. One that was held and is not
+    /// any more counts its idle time again from now.
+    pub fn set_inhibited(&mut self, held: HashSet<String>) {
+        if held == self.inhibited {
+            return;
+        }
+        let now = Instant::now();
+        for name in self.inhibited.difference(&held) {
+            self.last_input.insert(name.clone(), now);
+        }
+        self.inhibited = held;
     }
 }
 
@@ -144,8 +177,9 @@ impl JffState {
         }
     }
 
-    /// A real input device was used: the idle time of `dpms-timeout` starts again. The libinput
-    /// and winit sources call it, `jff msg`, virtual devices and window streams do not.
+    /// A real input device was used: the idle time of `dpms-timeout` starts again on the monitor
+    /// the input is for, and that monitor is switched on if the timeout had switched it off. The
+    /// libinput and winit sources call it, `jff msg`, virtual devices and window streams do not.
     pub fn note_physical_input<B: InputBackend>(&mut self, event: &InputEvent<B>) {
         if matches!(
             event,
@@ -155,40 +189,165 @@ impl JffState {
         ) {
             return;
         }
-        self.output_power.last_input = Instant::now();
-        self.output_power.idle_fired = false;
+        // Nothing to keep track of with the default config.
+        if self.config.dpms_timeout().is_none() && self.output_power.idle_off.is_empty() {
+            return;
+        }
+        let wakes = crate::input::wakes_monitors(event);
+        if !self.config.dpms_timeout_per_output() {
+            // One clock for all: input anywhere keeps every monitor awake and wakes them all.
+            let now = Instant::now();
+            for output in &self.outputs {
+                self.output_power.last_input.insert(output.name(), now);
+            }
+            if wakes && !self.output_power.idle_off.is_empty() {
+                for output in self
+                    .output_power
+                    .idle_off
+                    .iter()
+                    .map(|(o, _)| o.clone())
+                    .collect::<Vec<_>>()
+                {
+                    self.wake_idle_output(&output);
+                }
+            }
+            return;
+        }
+        let Some(output) = self.input_output(event) else {
+            return;
+        };
+        let name = output.name();
+        match self.output_power.last_input.get_mut(&name) {
+            Some(last) => *last = Instant::now(),
+            None => {
+                self.output_power.last_input.insert(name, Instant::now());
+            }
+        }
+        if wakes && self.output_power.is_idle_off(&output) {
+            self.wake_idle_output(&output);
+        }
     }
 
-    /// Count the idle time of `dpms-timeout` from now (an idle inhibitor let go).
-    pub fn restart_idle_dpms(&mut self) {
-        self.output_power.last_input = Instant::now();
-        self.output_power.idle_fired = false;
+    /// The monitor an input event is for: the one under the pointer for a mouse, touchpad or pen,
+    /// the one a touchscreen is mapped to, and for a key the one the focused window is on (the
+    /// one under the pointer when no window has the keyboard).
+    fn input_output<B: InputBackend>(&self, event: &InputEvent<B>) -> Option<Output> {
+        let touch = |device: String| {
+            let names: Vec<String> = self.outputs.iter().map(|output| output.name()).collect();
+            let wanted = self.config.input().touch_output_for(&device);
+            let index = touch_output_mapped(&names, wanted)?;
+            self.outputs.get(index).cloned()
+        };
+        match event {
+            InputEvent::TouchDown { event } => touch(event.device().name()),
+            InputEvent::TouchMotion { event } => touch(event.device().name()),
+            InputEvent::TouchUp { event } => touch(event.device().name()),
+            InputEvent::TouchCancel { event } => touch(event.device().name()),
+            InputEvent::TouchFrame { event } => touch(event.device().name()),
+            InputEvent::Keyboard { .. } => self
+                .focused_window()
+                .and_then(|window| self.window_monitor(&window))
+                .or_else(|| self.output_at_pointer()),
+            _ => self.output_at_pointer(),
+        }
+    }
+
+    /// Switch on `output`, which `dpms-timeout` switched off. Input right after it went dark
+    /// (a touchpad settling, the release of a key) does not count.
+    fn wake_idle_output(&mut self, output: &Output) {
+        let Some(index) = self
+            .output_power
+            .idle_off
+            .iter()
+            .position(|(other, _)| other == output)
+        else {
+            return;
+        };
+        if self.output_power.idle_off[index].1.elapsed() < WAKE_GRACE {
+            return;
+        }
+        // already lit by a client or `dpms on`: nothing to switch on
+        if self.output_powered(output) {
+            self.output_power.idle_off.remove(index);
+            return;
+        }
+        if self.set_output_power(output, true) {
+            self.output_power.idle_off.remove(index);
+            self.output_power.notify(output, true);
+            self.queue_redraw_all();
+        } else {
+            // keep it for the next input, at most once per WAKE_GRACE
+            self.output_power.idle_off[index].1 = Instant::now();
+            tracing::warn!(
+                "monitor {}: could not be switched on by input, trying again with the next",
+                output.name()
+            );
+        }
+    }
+
+    /// Whether `dpms-timeout` may switch `output` off: it is lit, and no shown window that holds
+    /// an idle inhibitor is on it. (Virtual monitors have no panel to switch off.)
+    fn idle_eligible(&self, output: &Output) -> bool {
+        !self.transient_outputs.contains(output)
+            && !self.output_power.inhibited.contains(&output.name())
+            && !self.output_power.is_idle_off(output)
+            && self.output_powered(output)
+    }
+
+    /// A monitor `dpms-timeout` switched off that was lit some other way (`dpms on`, a client of
+    /// the protocol) is counted again from now, one that is gone is forgotten.
+    fn forget_idle_off_lit(&mut self) {
+        let now = Instant::now();
+        let mut keep = Vec::new();
+        let mut lit = Vec::new();
+        for (output, since) in std::mem::take(&mut self.output_power.idle_off) {
+            if !self.outputs.contains(&output) {
+                continue;
+            }
+            if self.output_powered(&output) {
+                lit.push(output.name());
+            } else {
+                keep.push((output, since));
+            }
+        }
+        self.output_power.idle_off = keep;
+        for name in lit {
+            self.output_power.last_input.insert(name, now);
+        }
     }
 
     /// Start the timer that switches the monitors off, once per loop pass, cheap when there is
-    /// nothing to start. It stays off while an inhibitor holds, and after it fired until input.
+    /// nothing to start. It waits for the monitor that is idle for `dpms-timeout` first.
     pub fn idle_dpms_tick(&mut self) {
-        if self.config.dpms_timeout().is_none() || self.output_power.idle_armed {
-            return;
+        if !self.output_power.idle_off.is_empty() {
+            self.forget_idle_off_lit();
         }
-        if self.output_power.idle_fired {
-            // Still dark. Lit again by `dpms on` or a client: the idle time counts from now.
-            if !self
-                .outputs
-                .iter()
-                .any(|output| self.output_powered(output))
-            {
-                return;
-            }
-            self.restart_idle_dpms();
-        }
-        if self.idle_inhibited {
+        if self.output_power.idle_armed {
             return;
         }
         let Some(timeout) = self.config.dpms_timeout() else {
+            self.output_power.last_input.clear();
             return;
         };
-        let wait = timeout.saturating_sub(self.output_power.last_input.elapsed());
+        // Count from now for a monitor that just appeared, forget one that is gone.
+        let now = Instant::now();
+        let outputs = &self.outputs;
+        self.output_power
+            .last_input
+            .retain(|name, _| outputs.iter().any(|output| output.name() == *name));
+        for output in &self.outputs {
+            let name = output.name();
+            self.output_power.last_input.entry(name).or_insert(now);
+        }
+        let Some(wait) = self
+            .outputs
+            .iter()
+            .filter(|output| self.idle_eligible(output))
+            .map(|output| timeout.saturating_sub(self.output_power.idle_for(&output.name())))
+            .min()
+        else {
+            return;
+        };
         match self
             .loop_handle
             .insert_source(Timer::from_duration(wait), |_, _, state| {
@@ -199,32 +358,59 @@ impl JffState {
         }
     }
 
-    /// The idle timer went off: switch the monitors off when it has been long enough, wait for
-    /// the rest when input came meanwhile.
+    /// The idle timer went off: switch off the monitors that were idle long enough. The tick
+    /// starts the timer again for the others.
     fn idle_dpms_fired(&mut self) -> TimeoutAction {
-        let timeout = match self.config.dpms_timeout() {
-            Some(timeout) if !self.idle_inhibited => timeout,
-            // Not wanted any more, or an inhibitor holds: the tick starts it again when it can.
-            _ => {
-                self.output_power.idle_armed = false;
-                return TimeoutAction::Drop;
-            }
-        };
-        let idle = self.output_power.last_input.elapsed();
-        if idle < timeout {
-            return TimeoutAction::ToDuration(timeout - idle);
-        }
         self.output_power.idle_armed = false;
-        self.output_power.idle_fired = true;
-        if self
+        let Some(timeout) = self.config.dpms_timeout() else {
+            return TimeoutAction::Drop;
+        };
+        let per_output = self.config.dpms_timeout_per_output();
+        let eligible: Vec<Output> = self
             .outputs
             .iter()
-            .any(|output| self.output_powered(output))
-        {
-            match self.dpms(DpmsOp::Off, None) {
-                Ok(_) => tracing::info!("no input for {}s: monitors switched off", idle.as_secs()),
-                Err(err) => tracing::debug!("idle: {err}"),
+            .filter(|output| self.idle_eligible(output))
+            .cloned()
+            .collect();
+        let any_due = eligible
+            .iter()
+            .any(|output| self.output_power.idle_for(&output.name()) >= timeout);
+        // Without `dpms-timeout-per-output` the monitors go dark together.
+        let due: Vec<Output> = if per_output {
+            eligible
+                .into_iter()
+                .filter(|output| self.output_power.idle_for(&output.name()) >= timeout)
+                .collect()
+        } else if any_due {
+            eligible
+        } else {
+            Vec::new()
+        };
+        let mut switched = false;
+        for output in due {
+            let idle = self.output_power.idle_for(&output.name());
+            if self.set_output_power(&output, false) {
+                self.output_power.notify(&output, false);
+                self.output_power
+                    .idle_off
+                    .push((output.clone(), Instant::now()));
+                tracing::info!(
+                    "no input on {} for {}s: monitor switched off",
+                    output.name(),
+                    idle.as_secs()
+                );
+                switched = true;
+            } else {
+                // jff does not drive it, another VT is in front, no DPMS property: try again
+                // after another timeout, not on every pass
+                tracing::debug!("idle: cannot switch {} off", output.name());
+                self.output_power
+                    .last_input
+                    .insert(output.name(), Instant::now());
             }
+        }
+        if switched {
+            self.queue_redraw_all();
         }
         TimeoutAction::Drop
     }
@@ -241,11 +427,30 @@ impl JffState {
         let Some((_, outputs)) = self.output_power.wake.take() else {
             return;
         };
+        // A monitor that could not be switched on stays on the list, so the next input tries
+        // again (at most once per `WAKE_GRACE`: the time restarts, and the log is not flooded
+        // by pointer motion). Only a monitor that is gone is forgotten.
+        let mut pending = Vec::new();
         for output in outputs {
-            // one a client of the protocol already switched on is nothing to do
-            if !self.output_powered(&output) && self.set_output_power(&output, true) {
-                self.output_power.notify(&output, true);
+            if !self.outputs.contains(&output) {
+                continue;
             }
+            // one a client of the protocol already switched on is nothing to do
+            if self.output_powered(&output) {
+                continue;
+            }
+            if self.set_output_power(&output, true) {
+                self.output_power.notify(&output, true);
+            } else {
+                tracing::warn!(
+                    "monitor {}: could not be switched on by input, trying again with the next",
+                    output.name()
+                );
+                pending.push(output);
+            }
+        }
+        if !pending.is_empty() {
+            self.output_power.wake = Some((Instant::now(), pending));
         }
         self.queue_redraw_all();
     }

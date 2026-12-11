@@ -1545,7 +1545,7 @@ impl JffState {
 
 /// Input that switches the monitors `jff msg dpms off` switched off on again: a key going
 /// down (not its release), a button, scrolling, pointer motion or a touch.
-fn wakes_monitors<B: InputBackend>(event: &InputEvent<B>) -> bool {
+pub(crate) fn wakes_monitors<B: InputBackend>(event: &InputEvent<B>) -> bool {
     match event {
         InputEvent::Keyboard { event } => event.state() == KeyState::Pressed,
         InputEvent::PointerMotion { .. }
