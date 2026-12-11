@@ -23,15 +23,15 @@ pub const DESKTOP_NAME: &str = "jff";
 const MANAGED_MARK: &str = "# managed by jff (portals-conf";
 
 const PORTALS_CONF: &str = "\
-# managed by jff (portals-conf v3)
+# managed by jff (portals-conf v4)
 # Which xdg-desktop-portal backends to use under jff. jff rewrites this file when it changes
 # the defaults, as long as this first line stays. Remove the line to make the file yours.
 [preferred]
 default=gtk
 # Screen sharing and recording read the picture through wlr-screencopy.
 org.freedesktop.impl.portal.ScreenCast=wlr
-# wlr first, gtk if xdg-desktop-portal-wlr does not do screenshots.
-org.freedesktop.impl.portal.Screenshot=wlr;gtk
+# jff's own portal first, then wlr, then gtk.
+org.freedesktop.impl.portal.Screenshot=jff;wlr;gtk
 # Keep-awake requests: jff's own portal first, gtk if jff-portal is not installed.
 org.freedesktop.impl.portal.Inhibit=jff;gtk
 ";
@@ -208,9 +208,9 @@ mod tests {
     }
 
     #[test]
-    fn the_conf_routes_screen_capture_to_wlr() {
+    fn the_conf_routes_screen_capture_to_jff_then_wlr() {
         assert!(PORTALS_CONF.contains("ScreenCast=wlr"));
-        assert!(PORTALS_CONF.contains("Screenshot=wlr;gtk"));
+        assert!(PORTALS_CONF.contains("Screenshot=jff;wlr;gtk"));
         assert!(PORTALS_CONF.starts_with(MANAGED_MARK));
     }
 }
