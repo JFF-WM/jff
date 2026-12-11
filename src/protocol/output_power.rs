@@ -228,6 +228,32 @@ impl JffState {
         }
     }
 
+    /// A gamepad was used (libinput does not see them): idle tools and `dpms-timeout` count it
+    /// like any input. A button press also switches on a monitor `dpms-timeout` switched off.
+    /// A pad belongs to no monitor, so it is the one of the focused window.
+    pub fn note_gamepad_input(&mut self, pressed: bool) {
+        self.idle_notifier_state.notify_activity(&self.seat);
+        if self.config.dpms_timeout().is_none() && self.output_power.idle_off.is_empty() {
+            return;
+        }
+        let targets: Vec<Output> = if self.config.dpms_timeout_per_output() {
+            self.focused_window()
+                .and_then(|window| self.window_monitor(&window))
+                .or_else(|| self.output_at_pointer())
+                .into_iter()
+                .collect()
+        } else {
+            self.outputs.iter().cloned().collect()
+        };
+        let now = Instant::now();
+        for output in targets {
+            self.output_power.last_input.insert(output.name(), now);
+            if pressed && self.output_power.is_idle_off(&output) {
+                self.wake_idle_output(&output);
+            }
+        }
+    }
+
     /// The monitor an input event is for: the one under the pointer for a mouse, touchpad or pen,
     /// the one a touchscreen is mapped to, and for a key the one the focused window is on (the
     /// one under the pointer when no window has the keyboard).

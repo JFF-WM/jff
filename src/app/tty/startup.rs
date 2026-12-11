@@ -158,6 +158,9 @@ pub fn init(
         })
         .map_err(|e| anyhow!("failed to insert the libinput source: {}", e.error))?;
 
+    // libinput skips gamepads: watch them for `dpms-timeout` and idle tools.
+    super::gamepad::start(handle, session.clone());
+
     // ---- events from the session, the display and monitor hotplug ----
     handle
         .insert_source(notifier, |event, _, state| state.on_session_event(event))

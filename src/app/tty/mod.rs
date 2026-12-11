@@ -15,6 +15,7 @@
 mod cross_gpu;
 mod device;
 mod events;
+mod gamepad;
 pub mod render;
 mod startup;
 
