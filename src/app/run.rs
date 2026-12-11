@@ -368,6 +368,7 @@ pub fn run() -> anyhow::Result<()> {
         state.reap_globals();
         state.update_resize();
         state.update_idle_inhibited();
+        state.idle_dpms_tick();
         state.service_session_lock();
         state.auto_open_overview();
         state.share_window_list();

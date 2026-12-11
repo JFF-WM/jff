@@ -433,6 +433,12 @@ impl Config {
         self.restore_apps
     }
 
+    /// How long without input before the monitors are switched off (`dpms-timeout`), `None` for never.
+    pub fn dpms_timeout(&self) -> Option<std::time::Duration> {
+        self.dpms_timeout
+            .map(|seconds| std::time::Duration::from_secs(u64::from(seconds)))
+    }
+
     /// Whether new windows start maximized.
     pub fn maximize_new_windows(&self) -> bool {
         self.maximize_new_windows

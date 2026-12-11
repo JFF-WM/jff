@@ -221,7 +221,10 @@ impl JffState {
             }
             WinitEvent::Redraw => self.render(),
             WinitEvent::CloseRequested => self.loop_signal.stop(),
-            WinitEvent::Input(event) => self.process_input_event(event),
+            WinitEvent::Input(event) => {
+                self.note_physical_input(&event);
+                self.process_input_event(event)
+            }
             _ => {}
         }
     }

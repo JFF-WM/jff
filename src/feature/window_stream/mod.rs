@@ -547,6 +547,8 @@ pub struct WindowStreamManager {
     streams: Vec<ActiveStream>,
     next_id: u64,
     wake_tx: Option<LoopSender<StreamWake>>,
+    /// The timer that sends frame callbacks to streamed windows on monitors that are off runs.
+    dark_pump: bool,
 }
 
 impl WindowStreamManager {
@@ -575,6 +577,7 @@ impl WindowStreamManager {
             streams: Vec::new(),
             next_id: 1,
             wake_tx,
+            dark_pump: false,
         }
     }
 
@@ -1187,6 +1190,80 @@ impl JffState {
             }
         }
         self.window_streams.streams = streams;
+        self.arm_dark_pump();
+    }
+
+    /// Whether the monitor that shows `window` is switched off: no vblank comes for it, so
+    /// nothing sends it frame callbacks. Where the monitor can't be told, all of them being off.
+    fn window_is_dark(&self, window: &Window) -> bool {
+        let geo = window.geometry();
+        let output = self.desk.pos_of(|w| w == window).and_then(|pos| {
+            let on = self.rect_for_window(pos, (geo.size.w, geo.size.h));
+            self.outputs
+                .iter()
+                .find(|output| crate::feature::outputs::output_rect(output) == on)
+        });
+        match output {
+            Some(output) => !self.output_powered(output),
+            None => {
+                !self.outputs.is_empty()
+                    && self
+                        .outputs
+                        .iter()
+                        .all(|output| !self.output_powered(output))
+            }
+        }
+    }
+
+    /// Start the timer that keeps frame callbacks going to the streamed windows on monitors that
+    /// are off, when there is one to serve.
+    fn arm_dark_pump(&mut self) {
+        if self.window_streams.dark_pump {
+            return;
+        }
+        let dark = self
+            .window_streams
+            .streams
+            .iter()
+            .any(|s| self.window_is_dark(&s.window));
+        if !dark {
+            return;
+        }
+        let timer = Timer::from_duration(Duration::ZERO);
+        match self
+            .loop_handle
+            .insert_source(timer, |_, _, state| match state.pump_dark_streams() {
+                Some(every) => TimeoutAction::ToDuration(every),
+                None => {
+                    state.window_streams.dark_pump = false;
+                    TimeoutAction::Drop
+                }
+            }) {
+            Ok(_) => self.window_streams.dark_pump = true,
+            Err(err) => {
+                tracing::warn!("window-stream: no timer for the monitors that are off: {err}")
+            }
+        }
+    }
+
+    /// Send a frame callback to every streamed window on a monitor that is off (through its
+    /// `fps-limit`), at the rate of the stream. `None` when there is none left.
+    fn pump_dark_streams(&mut self) -> Option<Duration> {
+        let mut every: Option<Duration> = None;
+        for s in &self.window_streams.streams {
+            // Nobody is watching: the stream does not draw either.
+            if s.ws_hub.as_ref().is_some_and(|ws| ws.client_count() == 0) {
+                continue;
+            }
+            if !self.window_is_dark(&s.window) {
+                continue;
+            }
+            let fps = if s.opts.fps == 0 { 60 } else { s.opts.fps };
+            let step = Duration::from_micros(1_000_000 / u64::from(fps));
+            every = Some(every.map_or(step, |old| old.min(step)));
+            self.kick_streamed_window(&s.window, true);
+        }
+        every
     }
 
     fn service_one_window_stream(&mut self, s: &mut ActiveStream) -> bool {

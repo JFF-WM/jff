@@ -4,7 +4,9 @@
 
 use std::time::{Duration, Instant};
 
+use smithay::backend::input::{InputBackend, InputEvent};
 use smithay::output::Output;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_protocols_wlr::output_power_management::v1::server::{
     zwlr_output_power_manager_v1::{self, ZwlrOutputPowerManagerV1},
     zwlr_output_power_v1::{self, Mode, ZwlrOutputPowerV1},
@@ -27,6 +29,12 @@ pub struct OutputPower {
     /// again, so a screen that went dark can always be brought back. Monitors that a client
     /// of the protocol switched off are not here, those clients bring them back themselves.
     wake: Option<(Instant, Vec<Output>)>,
+    /// When a real input device (not `jff msg`, not a virtual device) was last used.
+    last_input: Instant,
+    /// The timer that switches the monitors off after `dpms-timeout` is running.
+    idle_armed: bool,
+    /// The monitors were switched off for being idle (or that was tried): nothing more until input.
+    idle_fired: bool,
     _global: Option<GlobalId>,
 }
 
@@ -36,6 +44,9 @@ impl OutputPower {
         Self {
             controls: Vec::new(),
             wake: None,
+            last_input: Instant::now(),
+            idle_armed: false,
+            idle_fired: false,
             _global: supported
                 .then(|| display.create_global::<JffState, ZwlrOutputPowerManagerV1, ()>(1, ())),
         }
@@ -131,6 +142,91 @@ impl JffState {
         if !outputs.contains(output) {
             outputs.push(output.clone());
         }
+    }
+
+    /// A real input device was used: the idle time of `dpms-timeout` starts again. The libinput
+    /// and winit sources call it, `jff msg`, virtual devices and window streams do not.
+    pub fn note_physical_input<B: InputBackend>(&mut self, event: &InputEvent<B>) {
+        if matches!(
+            event,
+            InputEvent::DeviceAdded { .. }
+                | InputEvent::DeviceRemoved { .. }
+                | InputEvent::Special(_)
+        ) {
+            return;
+        }
+        self.output_power.last_input = Instant::now();
+        self.output_power.idle_fired = false;
+    }
+
+    /// Count the idle time of `dpms-timeout` from now (an idle inhibitor let go).
+    pub fn restart_idle_dpms(&mut self) {
+        self.output_power.last_input = Instant::now();
+        self.output_power.idle_fired = false;
+    }
+
+    /// Start the timer that switches the monitors off, once per loop pass, cheap when there is
+    /// nothing to start. It stays off while an inhibitor holds, and after it fired until input.
+    pub fn idle_dpms_tick(&mut self) {
+        if self.config.dpms_timeout().is_none() || self.output_power.idle_armed {
+            return;
+        }
+        if self.output_power.idle_fired {
+            // Still dark. Lit again by `dpms on` or a client: the idle time counts from now.
+            if !self
+                .outputs
+                .iter()
+                .any(|output| self.output_powered(output))
+            {
+                return;
+            }
+            self.restart_idle_dpms();
+        }
+        if self.idle_inhibited {
+            return;
+        }
+        let Some(timeout) = self.config.dpms_timeout() else {
+            return;
+        };
+        let wait = timeout.saturating_sub(self.output_power.last_input.elapsed());
+        match self
+            .loop_handle
+            .insert_source(Timer::from_duration(wait), |_, _, state| {
+                state.idle_dpms_fired()
+            }) {
+            Ok(_) => self.output_power.idle_armed = true,
+            Err(err) => tracing::warn!("no idle timer for dpms-timeout: {err}"),
+        }
+    }
+
+    /// The idle timer went off: switch the monitors off when it has been long enough, wait for
+    /// the rest when input came meanwhile.
+    fn idle_dpms_fired(&mut self) -> TimeoutAction {
+        let timeout = match self.config.dpms_timeout() {
+            Some(timeout) if !self.idle_inhibited => timeout,
+            // Not wanted any more, or an inhibitor holds: the tick starts it again when it can.
+            _ => {
+                self.output_power.idle_armed = false;
+                return TimeoutAction::Drop;
+            }
+        };
+        let idle = self.output_power.last_input.elapsed();
+        if idle < timeout {
+            return TimeoutAction::ToDuration(timeout - idle);
+        }
+        self.output_power.idle_armed = false;
+        self.output_power.idle_fired = true;
+        if self
+            .outputs
+            .iter()
+            .any(|output| self.output_powered(output))
+        {
+            match self.dpms(DpmsOp::Off, None) {
+                Ok(_) => tracing::info!("no input for {}s: monitors switched off", idle.as_secs()),
+                Err(err) => tracing::debug!("idle: {err}"),
+            }
+        }
+        TimeoutAction::Drop
     }
 
     /// A key, button, motion or touch: switch on the monitors `dpms off` switched off. Called

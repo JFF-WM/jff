@@ -140,6 +140,14 @@ warp-mouse-to-focus #true
 // restores. While it is off, jff neither reads nor writes the list.
 // restore-apps #true
 
+// Switch the monitors off (DPMS) after this many seconds without input from the keyboard, mouse,
+// touch or tablet, and on again with the next such input (off by default, 0 is off too, up to
+// 86400). Only real devices count: `jff msg` input, virtual keyboards and pointers and window
+// streams (jfconnect) neither keep the monitors awake nor wake them. A shown window that holds an
+// idle inhibitor (a video player, say) keeps them on, and the time counts again from the moment it
+// lets go. Window streams keep getting frame callbacks while the monitors are off.
+// dpms-timeout 300
+
 // Tiling containers (on by default): groups of windows that tile among themselves. Needed by
 // `open-in-container` in a window-rule, `container-rule`, and the container binds below.
 // Uncomment to turn them off.

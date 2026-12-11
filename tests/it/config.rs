@@ -632,3 +632,20 @@ fn include_is_replaced_by_the_nodes_of_that_file() {
     assert!(jff_wm::config::expand_includes(&main, "include").is_err());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn dpms_timeout_is_off_unless_asked_for() {
+    use std::time::Duration;
+    assert_eq!(Config::parse("").unwrap().dpms_timeout(), None);
+    assert_eq!(
+        Config::parse("dpms-timeout 0").unwrap().dpms_timeout(),
+        None
+    );
+    assert_eq!(
+        Config::parse("dpms-timeout 300").unwrap().dpms_timeout(),
+        Some(Duration::from_secs(300))
+    );
+    assert!(Config::parse("dpms-timeout 86401").is_err());
+    assert!(Config::parse("dpms-timeout -5").is_err());
+    assert!(Config::parse(r#"dpms-timeout "soon""#).is_err());
+}

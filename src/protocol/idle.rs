@@ -55,6 +55,10 @@ impl JffState {
         if inhibited != self.idle_inhibited {
             self.idle_inhibited = inhibited;
             self.idle_notifier_state.set_is_inhibited(inhibited);
+            if !inhibited {
+                // `dpms-timeout` counts again from the moment the inhibitor lets go.
+                self.restart_idle_dpms();
+            }
             tracing::debug!("idle inhibited: {inhibited}");
         }
     }

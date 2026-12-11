@@ -151,6 +151,7 @@ pub fn init(
                 InputEvent::DeviceRemoved { device } => state.input_device_removed(device),
                 _ => {}
             }
+            state.note_physical_input(&event);
             state.process_input_event(event);
             // the pointer moved, a key changed something...
             state.queue_redraw_all();
