@@ -1218,6 +1218,7 @@ impl JffState {
         let sig = window_signature(&s.window);
         let changed = s.last_sig.as_ref() != Some(&sig);
         if !changed && !force_idr && !s.throttled {
+            self.kick_streamed_window(&s.window, false);
             return true;
         }
 
@@ -1332,18 +1333,33 @@ impl JffState {
         s.last_capture = now;
         s.throttled = false;
 
-        // Keep frame callbacks flowing to the streamed window even when hidden, on another
-        // workspace, covered by another window, or with monitors off.
-        if changed {
-            if let Some(output) = self.outputs.first() {
-                let time = self.start_time.elapsed();
-                s.window
-                    .send_frame(output, time, Some(Duration::ZERO), |_, _| {
-                        Some(output.clone())
-                    });
-            }
-        }
+        self.kick_streamed_window(&s.window, changed);
         true
+    }
+
+    /// Keep frame callbacks flowing to a streamed window even when hidden, on another workspace,
+    /// covered by another window, or with monitors off, held to its `fps-limit` like the others.
+    fn kick_streamed_window(&self, window: &smithay::desktop::Window, changed: bool) {
+        let time = self.start_time.elapsed();
+        let held = self
+            .desk
+            .find_by(|w| w == window)
+            .and_then(|entry| entry.fps_limit.map(|hz| (entry, hz)));
+        let send = match held {
+            // A callback turned away earlier is asked again, the content may not change until it comes.
+            Some((entry, hz)) => {
+                (changed || entry.fps_gate.waiting()) && entry.fps_gate.admit(time, hz)
+            }
+            None => changed,
+        };
+        if !send {
+            return;
+        }
+        if let Some(output) = self.outputs.first() {
+            window.send_frame(output, time, Some(Duration::ZERO), |_, _| {
+                Some(output.clone())
+            });
+        }
     }
 
     fn reconfigure_window_stream(&mut self, s: &mut ActiveStream, new_src: (i32, i32)) -> bool {
