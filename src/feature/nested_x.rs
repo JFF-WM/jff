@@ -320,13 +320,25 @@ fn stop(child: &mut Child) {
 #[derive(Default)]
 pub struct NestedX {
     by_pid: HashMap<u32, (ViewScale, Option<u32>)>,
+    /// The X display (`:7`) of each server, to ask who owns the game's window.
+    displays: HashMap<u32, String>,
 }
 
 impl NestedX {
-    pub fn register(&mut self, pid: u32, view: ViewScale, fps: Option<u32>) {
+    pub fn register(&mut self, pid: u32, view: ViewScale, fps: Option<u32>, display: &str) {
         // Servers that are gone, so a recycled pid is never taken for one.
         self.by_pid.retain(|pid, _| is_xwayland(*pid));
+        self.displays.retain(|pid, _| self.by_pid.contains_key(pid));
         self.by_pid.insert(pid, (view, fps));
+        self.displays.insert(pid, display.to_owned());
+    }
+
+    /// The X display of the nested server whose Wayland client is `pid`.
+    pub fn display_for(&self, pid: u32) -> Option<&str> {
+        self.displays
+            .get(&pid)
+            .map(String::as_str)
+            .filter(|_| is_xwayland(pid))
     }
 
     pub fn is_empty(&self) -> bool {

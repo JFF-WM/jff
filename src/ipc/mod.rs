@@ -2132,8 +2132,12 @@ impl JffState {
                 let launched = crate::feature::nested_x::launch(&spec)?;
                 // Same turn of the event loop as the launch: the window cannot show up
                 // before this.
-                self.nested_x
-                    .register(launched.xwayland_pid, spec.view, spec.fps);
+                self.nested_x.register(
+                    launched.xwayland_pid,
+                    spec.view,
+                    spec.fps,
+                    &launched.display,
+                );
                 Ok(format!(
                     "{{\"ok\":true,\"pid\":{},\"display\":{}}}\n",
                     launched.xwayland_pid,

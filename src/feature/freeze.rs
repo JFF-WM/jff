@@ -592,8 +592,19 @@ impl JffState {
             .get_credentials(&self.display_handle)
             .ok()
             .and_then(|creds| u32::try_from(creds.pid).ok());
-        let (pid, fd) = if client_pid.is_some_and(|pid| self.close_watch.is_protected(pid)) {
-            self.x11_target(window, surface)?
+        // A game in its own Xwayland (`nested-x`): the window's Wayland client is that server,
+        // not the game, so the game is found through the server's X display. Freezing the
+        // server would stop the picture and leave the game, and its sound, running.
+        let nested = client_pid.and_then(|pid| self.nested_x.display_for(pid));
+        let (pid, fd) = if let Some(display) = nested {
+            let target = self.x11_target(window, surface, display, false)?;
+            if Some(target.0) == client_pid {
+                return Err("the nested X server shows no game window".to_string());
+            }
+            target
+        } else if client_pid.is_some_and(|pid| self.close_watch.is_protected(pid)) {
+            let display = std::env::var("DISPLAY").map_err(|_| "DISPLAY is not set".to_string())?;
+            self.x11_target(window, surface, &display, true)?
         } else {
             let fd = client
                 .get_data::<ClientState>()
@@ -610,17 +621,31 @@ impl JffState {
         Ok((pid, fd))
     }
 
-    /// The process of an X11 window: the owner of the window the X server gives the keyboard,
-    /// when that is `window`.
-    fn x11_target(&self, window: &Window, surface: &WlSurface) -> Result<(u32, OwnedFd), String> {
+    /// The process behind `window` on the X server of `display`: the focused window, or the game of a nested one.
+    fn x11_target(
+        &self,
+        window: &Window,
+        surface: &WlSurface,
+        display: &str,
+        by_title: bool,
+    ) -> Result<(u32, OwnedFd), String> {
         if self.focused_window().as_ref() != Some(window) {
             return Err("an X11 window can only be frozen while it has the keyboard".to_string());
         }
-        let display = std::env::var("DISPLAY").map_err(|_| "DISPLAY is not set".to_string())?;
         let (_, title) = toplevel_names(surface);
 
-        let first = x11_pid::focused_window(&display)?;
-        if !titles_match(&title, &first.title) {
+        // The bridge's toplevel is the X window itself, so titles must agree. A nested
+        // Xwayland's toplevel is the server's and no window manager sets its X focus: the
+        // game is the biggest window on screen there.
+        let look = |display: &str| {
+            if by_title {
+                x11_pid::focused_window(display)
+            } else {
+                x11_pid::main_window(display)
+            }
+        };
+        let first = look(display)?;
+        if by_title && !titles_match(&title, &first.title) {
             return Err(format!(
                 "the X server has the keyboard on {:?}, not on this window (yet), try again",
                 first.title
@@ -628,7 +653,7 @@ impl JffState {
         }
         let fd = open_pidfd(first.pid).ok_or("the app's process is gone")?;
         // Now that the process is held: the same window must still have the same owner.
-        let second = x11_pid::focused_window(&display)?;
+        let second = look(display)?;
         if second.window != first.window || second.pid != first.pid {
             return Err(
                 "the X11 focus moved while the process was looked up, try again".to_string(),

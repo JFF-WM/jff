@@ -56,6 +56,31 @@ pub fn focused_window(display: &str) -> Result<FocusedX11, String> {
     Ok(FocusedX11 { window, pid, title })
 }
 
+/// Ask a nested X server (no window manager, so nothing sets the focus) for its biggest mapped
+/// top-level window and the process behind it: the game.
+pub fn main_window(display: &str) -> Result<FocusedX11, String> {
+    let mut x = Conn::open(display)?;
+    let xres = x
+        .query_extension("X-Resource")?
+        .ok_or("the X server has no X-Resource extension")?;
+    let mut best: Option<(u64, u32)> = None;
+    for window in x.children_of(x.root)? {
+        // a window that went away in the meantime is skipped
+        let Ok(Some(area)) = x.mapped_area(window) else {
+            continue;
+        };
+        if best.is_none_or(|(most, _)| area > most) {
+            best = Some((area, window));
+        }
+    }
+    let (_, window) = best.ok_or("the nested X server has no window on screen yet")?;
+    let pid = x
+        .client_pid(xres, window)?
+        .ok_or("the X server could not say which process owns the window")?;
+    let title = x.title_of(window)?;
+    Ok(FocusedX11 { window, pid, title })
+}
+
 struct Conn {
     stream: UnixStream,
     root: u32,
@@ -165,6 +190,32 @@ impl Conn {
         request.extend_from_slice(&window.to_le_bytes());
         let (head, _) = self.call(&request)?;
         u32_at(&head, 12).ok_or_else(|| "short X11 reply".to_string())
+    }
+
+    /// `QueryTree`: the children of `window`.
+    fn children_of(&mut self, window: u32) -> Result<Vec<u32>, String> {
+        let mut request = vec![15, 0, 2, 0];
+        request.extend_from_slice(&window.to_le_bytes());
+        let (head, data) = self.call(&request)?;
+        let count = usize::from(u16::from_le_bytes([head[16], head[17]]));
+        Ok((0..count).filter_map(|i| u32_at(&data, i * 4)).collect())
+    }
+
+    /// The area of `window` in pixels when it is mapped (`GetWindowAttributes`, `GetGeometry`).
+    fn mapped_area(&mut self, window: u32) -> Result<Option<u64>, String> {
+        let mut request = vec![3, 0, 2, 0];
+        request.extend_from_slice(&window.to_le_bytes());
+        let (head, _) = self.call(&request)?;
+        // map-state 2 is `Viewable`
+        if head[26] != 2 {
+            return Ok(None);
+        }
+        let mut request = vec![14, 0, 2, 0];
+        request.extend_from_slice(&window.to_le_bytes());
+        let (head, _) = self.call(&request)?;
+        let width = u64::from(u16::from_le_bytes([head[16], head[17]]));
+        let height = u64::from(u16::from_le_bytes([head[18], head[19]]));
+        Ok(Some(width * height))
     }
 
     /// The top-level ancestor of `window`: the one just under the root.
