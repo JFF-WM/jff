@@ -108,6 +108,8 @@ impl CompositorHandler for JffState {
 
         // The stats overlay counts the frames of the window it follows (one bool when off).
         self.stats_commit(surface, &root);
+        // Windows with `content-frame-rate "auto"` time their commits (one bool when none).
+        self.auto_rate_commit(surface, &root);
 
         // A window's first commit is the answer to nothing yet: now it gets its first configure.
         let first_commit = self

@@ -47,6 +47,7 @@
 //! `dpms-timeout-per-output #true` (`#false` by default) counts the time monitor by monitor instead: a monitor is switched off after `dpms-timeout` seconds without input for it, the others stay lit. Input is for the monitor the pointer is on (mouse, touchpad, pen), the one a touchscreen is mapped to, and, for a key, the one the focused window is on (the pointer's when no window has the keyboard). A monitor that went dark this way comes back with the next key, button, scroll, pointer motion or touch for it, input on another monitor does not wake it, and an idle inhibitor keeps only the monitor its window is on lit. Leave it off when a monitor shows an app that never inhibits idle (a dashboard) while you work on another.
 //! `restore-apps` starts the applications that were open when the last session ended (one launch per app, found by the app id of its windows in the installed `.desktop` files, see `feature::app_restore`), puts each of their windows on the monitor and the workspace it was on, and keeps that list up to date while you work. It is off by default, and while it is off jff neither reads nor writes the list. It accepts a bare name or `#true` / `#false`. Turning it on in a running session starts saving, and the next start restores. Its monitor and workspace win over those of a `window-rule`, a monitor that is not connected any more leaves the window where it opens by default.
 //! `window-rule` also holds a window's frame callbacks to a rate with `fps-limit N` (1 to 1000 frames a second: a client that draws when its callback arrives, as vsynced games do, runs at that rate, one that ignores callbacks is not slowed, `jff msg window-fps` does it at runtime, and a rule with only an `fps-limit` does not use up the one rule a window gets), and draws a fullscreen window at a render size of its own and stretches it to the monitor: `scale-resolution W H` (or `scale-factor 0.67`, a part of the monitor's size, 0.1 to 2, not together), `scale-aspect "fit"|"stretch"|"fill"|"integer"` (`"fit"` by default: bars keep the shape, `"fill"` covers the monitor with the shape kept and cuts off the overflow), `scale-filter "linear"|"nearest"|"fsr1"|"cas"` (`"linear"` by default, `"fsr1"` is AMD FSR 1 and `"cas"` AMD CAS, both a shader pass) and `scale-sharpness 0-100` (how hard `fsr1` and `cas` sharpen). The three that follow a size need a `scale-resolution` or a `scale-factor` in the same rule, and a rule with only those does not use up the one rule a window gets. Only a window that follows the size it is told can be scaled this way: a game that picks its own resolution (Hitman, say) ignores the rule, and `jff msg nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [fps=1-1000] [client] -- PROG` runs it on an Xwayland of its own whose only mode is WxH (`client` makes the command itself run the game, so it has the caller's environment). Only a `linear` picture that fills the monitor exactly may be scaled by the primary plane, every other one is composited, and a plane that refuses the scaling is logged at info level.
+//! `window-rule` also takes `content-frame-rate "24"` (a fixed rate, 23.976, 29.97 and 59.94 are the 1000/1001 ones, the monitor gets a mode that is a whole multiple of it while the window is fullscreen and covering it) or `content-frame-rate "auto"`: a fullscreen window covering a monitor that states no rate through wp_content_frame_rate_v1 gets its rate measured from the timing of its commits that carry a new buffer (subsurfaces included), only when a rule asks for it, and only a steady rate close to 23.976, 24, 25, 29.97, 30, 48 or 50 counts: it must hold for about 2 s before the monitor is switched, a different one for about 3 s to replace it, and the rate is released about 4 s after the window leaves fullscreen or its commits stop being regular. A rate the client states always wins, and a rule with only a `content-frame-rate` does not use up the one rule a window gets. A client that redraws at the monitor's rate leaves nothing to measure. `JFF_CONTENT_FRAME_RATE=0` turns it off.
 //! The `fullscreen` bind takes the same words as `jff msg fullscreen`, each in quotes: `Super+Shift+F { fullscreen "1280x720" "fill" "fsr1" "sharp=50", }` (a size or a factor first, no window id). Plain `fullscreen` takes no arguments.
 //! `container-rule { match app-id="…", title="…", tag="…", name "…" }` (any number, the `match` lines all have to hold, the first rule that fits a window gives the container its name): a rule does not create a container, it names the one the user creates, from the first window that fits. `name` and `layout "NAME"` are its actions (`layout` applies the saved container layout NAME, see `save-container-layout`, every time a window that fits the rule joins a container, so tagged windows find their slot as they open), `mode "tabs"|"tiling"` (needs `name`) makes the rule open its windows into the container too: a new window that fits goes to the container called `name` on its workspace and monitor whatever has the keyboard, and starts it, as tabs or tiled, when there is none, like `open-in-container` with a name (a dialog, a restored window and one in a zone stay out, `open-in-container` in a `window-rule` and a `container-template` win over it, and a `layout-rule` `stacked` does not stop it), any other container with that name started by a window-rule or a template is that kind too, and snapping is not touched. `jff check-config` warns about a rule with neither name nor layout, and any other key inside it is an error.
 //! `layout-rule { match output="NAME" workspace=N, mode "auto"|"tiling"|"tabs"|"stacked" }` (any number, needs `tiling-containers` except for `stacked`): how windows that open on that output are laid out. `tiling`: a new window joins the tiling container of that workspace, or starts one that fills the usable area, `tabs`: the same with the container shown as tabs, `stacked`: new windows stay plain windows, and do not join a container that has the keyboard either, `auto` (the default, also where no rule fits): as before, a window joins the container that had the keyboard when it opened. Snapping, dragging to an edge and the container binds are not touched by it. A dialog, a restored window, one a `window-rule` keeps `floating` and one in a zone stay out, and `open-in-container` still wins. `match output` is the output's name, left out the rule is for every output. `match workspace` (from 1) is for that workspace of that output only and needs `match output`, because per-output workspaces share their numbers: without it, workspace 1 of every output would fit. The most specific rule that fits wins (output and workspace, then output, then neither), the first of equals. It is read when a window opens, so a reload applies to the next window and containers that exist keep their kind.
@@ -1667,6 +1668,16 @@ pub struct WindowFacts<'a> {
     pub restored: bool,
 }
 
+/// `content-frame-rate` of a `window-rule` (`"auto"` or a number of frames a second): where the
+/// content frame rate of the window comes from when its client states none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuleFrameRate {
+    /// Measured from the timing of the window's commits.
+    Auto,
+    /// A fixed rate, as if the client had stated it.
+    Fixed(crate::primitives::frame_rate::FrameRate),
+}
+
 /// `content-type` of a `window-rule`: what the window shows, instead of what its client says
 /// through wp_content_type_v1. The cases jff acts on (the connector's `content type`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1734,6 +1745,9 @@ pub struct WindowRule {
     /// `fps-limit N`: the window's frame callbacks are held to N a second (1 to 1000). Its own
     /// step too, see [`Config::fps_limit_for`].
     pub fps_limit: Option<u32>,
+    /// `content-frame-rate "auto"`: the window's content frame rate is measured from its commits
+    /// when its client states none. Its own step too, see [`Config::content_frame_rate_for`].
+    pub content_frame_rate: Option<RuleFrameRate>,
 }
 
 impl WindowRule {
@@ -1772,6 +1786,7 @@ impl WindowRule {
             || self.live_suggest
             || self.view_scale.is_some()
             || self.fps_limit.is_some()
+            || self.content_frame_rate.is_some()
     }
 
     /// Whether the rule says how the window's colors are read: `sdr` or `sdr-white`.
@@ -1787,7 +1802,7 @@ impl WindowRule {
         }
     }
 
-    /// Whether `tag`, `opacity`, `sdr`, `sdr-white`, `content-type`, `always-on-top`, `sticky`, `live-suggest`, `scale-resolution` and `fps-limit` are all the rule does.
+    /// Whether `tag`, `opacity`, `sdr`, `sdr-white`, `content-type`, `always-on-top`, `sticky`, `live-suggest`, `scale-resolution`, `fps-limit` and `content-frame-rate` are all the rule does.
     /// Such a rule only names or dresses windows, so it does not use up the one rule a window
     /// gets for its placement.
     pub fn only_tags(&self) -> bool {
@@ -1799,7 +1814,8 @@ impl WindowRule {
             || self.sticky
             || self.live_suggest
             || self.view_scale.is_some()
-            || self.fps_limit.is_some())
+            || self.fps_limit.is_some()
+            || self.content_frame_rate.is_some())
             && self.output.is_none()
             && self.workspace.is_none()
             && self.container.is_none()

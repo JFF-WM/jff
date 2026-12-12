@@ -39,6 +39,7 @@ pub mod layout_template;
 pub mod overview_grid;
 pub mod pixel_snap;
 pub mod preferred_buffer;
+pub mod rate_detect;
 pub mod region;
 pub mod scroll_steps;
 pub mod spell_dict;

@@ -755,6 +755,30 @@ pub(super) fn parse_window_rule(node: &KdlNode) -> anyhow::Result<WindowRule> {
                 }
                 rule.fps_limit = Some(fps as u32);
             }
+            "content-frame-rate" => {
+                let text = string_arg(child)?;
+                rule.content_frame_rate = Some(if text == "auto" {
+                    RuleFrameRate::Auto
+                } else {
+                    let fps: f64 = text.parse().unwrap_or(0.0);
+                    if !(1.0..=1000.0).contains(&fps) {
+                        bail!("content-frame-rate takes \"auto\" or a rate from 1 to 1000");
+                    }
+                    let (num, den) = [
+                        (23.976, (24000, 1001)),
+                        (29.97, (30000, 1001)),
+                        (59.94, (60000, 1001)),
+                        (119.88, (120000, 1001)),
+                    ]
+                    .into_iter()
+                    .find(|(known, _)| (fps - known).abs() < 0.001)
+                    .map_or(((fps * 1000.0).round() as u32, 1000), |(_, r)| r);
+                    match crate::primitives::frame_rate::FrameRate::new(num, den) {
+                        Some(rate) => RuleFrameRate::Fixed(rate),
+                        None => bail!("content-frame-rate takes \"auto\" or a rate from 1 to 1000"),
+                    }
+                });
+            }
             "sdr-white" => rule.sdr_white = Some(nits_arg(child, &SDR_WHITE_RANGE, 300)?),
             "sdr" => rule.sdr = flag_value(child)?,
             "always-on-top" => rule.always_on_top = flag_value(child)?,

@@ -839,6 +839,15 @@ window-rule {
     open-maximized #true
 }
 
+// A video player's own frame rate, measured from its commits when it states none through
+// wp_content_frame_rate_v1: a fullscreen window covering the monitor, only for windows a rule asks
+// for. A steady 23.976, 24, 25, 29.97, 30, 48 or 50 fps counts after about 2 s, and is released
+// about 4 s after the window leaves fullscreen. Needs a player that commits at the video's rate.
+window-rule {
+    match app-id="^firefox$"
+    content-frame-rate "auto"
+}
+
 // Picture-in-picture: a small floating window on the second monitor.
 window-rule {
     match app-id="firefox-developer-edition"

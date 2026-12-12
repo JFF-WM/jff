@@ -12,7 +12,7 @@
 //! numerator is the `invalid_denominator` error, `0/0` is accepted as unknown, since the
 //! argument text only forbids a zero denominator next to a non-zero numerator.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use smithay::reexports::wayland_server::backend::{ClientId, GlobalId};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -52,6 +52,44 @@ impl Cacheable for FrameRateCachedState {
 struct SurfaceFrameRate {
     /// A `wp_content_frame_rate_v1` object exists for the surface.
     has_object: AtomicBool,
+}
+
+/// The rate jff measured for a window with `content-frame-rate "auto"`, packed `num << 32 | den`,
+/// 0 for none.
+#[derive(Default)]
+struct AutoRateSlot(AtomicU64);
+
+/// The rate jff measured for `surface`, `None` when nothing is published.
+pub fn auto_rate(surface: &WlSurface) -> Option<FrameRate> {
+    with_states(surface, |states| {
+        let packed = states
+            .data_map
+            .get::<AutoRateSlot>()?
+            .0
+            .load(Ordering::Relaxed);
+        FrameRate::new((packed >> 32) as u32, packed as u32)
+    })
+}
+
+/// Publish (or with `None` withdraw) the measured rate of `surface`.
+pub fn set_auto_rate(surface: &WlSurface, rate: Option<FrameRate>) {
+    if !surface.is_alive() {
+        return;
+    }
+    with_states(surface, |states| {
+        states
+            .data_map
+            .insert_if_missing_threadsafe(AutoRateSlot::default);
+        if let Some(slot) = states.data_map.get::<AutoRateSlot>() {
+            let packed = rate.map_or(0, |r| (u64::from(r.num) << 32) | u64::from(r.den));
+            slot.0.store(packed, Ordering::Relaxed);
+        }
+    });
+}
+
+/// The rate to act on: what the client stated, else the one jff measured.
+pub fn effective_frame_rate(surface: &WlSurface) -> Option<FrameRate> {
+    frame_rate(surface).or_else(|| auto_rate(surface))
 }
 
 /// User data of a `wp_content_frame_rate_v1` object.

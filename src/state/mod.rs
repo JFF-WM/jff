@@ -241,6 +241,8 @@ pub struct JffState {
     pub layout_memory: crate::primitives::layout_memory::LayoutMemory<crate::desk::WindowId>,
     /// The stats overlay and its counters (`toggle-stats`, see `feature/stats.rs`).
     pub stats: crate::feature::stats::StatsOverlay,
+    /// Windows with `content-frame-rate "auto"` (see `feature/auto_rate.rs`).
+    pub auto_rate: crate::feature::auto_rate::AutoRate,
     /// The screen magnifier (`zoom-in`, see `feature/zoom.rs`).
     pub zoom: crate::feature::zoom::ZoomState,
     /// Installed applications, for the overview search.
@@ -778,6 +780,7 @@ impl JffState {
             freezer: crate::feature::freeze::Freezer::default(),
             layout_memory: crate::primitives::layout_memory::LayoutMemory::default(),
             stats: crate::feature::stats::StatsOverlay::new(),
+            auto_rate: crate::feature::auto_rate::AutoRate::default(),
             zoom: crate::feature::zoom::ZoomState::new(),
             app_index: crate::feature::app_index::AppIndex::new(),
             app_restore: crate::feature::app_restore::AppRestore::default(),

@@ -385,6 +385,17 @@ impl JffState {
                 .set_view_where(|w| is_window_for(w, root), Some(view));
             self.configure_fullscreen_view(root);
         }
+        match self.config.content_frame_rate_for(&facts) {
+            Some(crate::config::RuleFrameRate::Auto) => {
+                tracing::info!("window rule content-frame-rate auto for app-id={app_id:?}");
+                self.auto_rate_track(root);
+            }
+            Some(crate::config::RuleFrameRate::Fixed(rate)) => {
+                tracing::info!("window rule content-frame-rate {rate:?} for app-id={app_id:?}");
+                crate::protocol::content_frame_rate::set_auto_rate(root, Some(rate));
+            }
+            None => {}
+        }
         if let Some(fps) = self.config.fps_limit_for(&facts) {
             tracing::info!("window rule fps-limit {fps} for app-id={app_id:?}");
             self.desk

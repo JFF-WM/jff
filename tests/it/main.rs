@@ -57,6 +57,7 @@ mod pacing;
 mod pixel_snap;
 mod popup_grab;
 mod preferred_buffer;
+mod rate_detect;
 mod region;
 mod render_device;
 mod screenshot_area;

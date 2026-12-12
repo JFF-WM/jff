@@ -256,6 +256,16 @@ impl Config {
             .find_map(|rule| rule.fps_limit)
     }
 
+    /// Whether the user's rules ask for the content frame rate of a window to be measured: some
+    /// rule with `content-frame-rate` whose `match` lines all hold, whichever rule the window gets
+    /// for its placement.
+    pub fn content_frame_rate_for(&self, window: &WindowFacts<'_>) -> Option<RuleFrameRate> {
+        self.window_rules
+            .iter()
+            .filter(|rule| rule.matches(window))
+            .find_map(|rule| rule.content_frame_rate)
+    }
+
     /// Whether the user's rules keep a window above the others: some rule with `always-on-top` whose `match` lines all hold, whichever rule the window gets for its placement.
     pub fn always_on_top_for(&self, window: &WindowFacts<'_>) -> bool {
         self.window_rules
