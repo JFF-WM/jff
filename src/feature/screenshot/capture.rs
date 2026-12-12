@@ -918,7 +918,7 @@ impl JffState {
         )
     }
 
-    /// The stats overlay of a monitor on another GPU, drawn on the primary with the rest of its frame. `None` when it is off, follows a window of another monitor, or the picture under it is not the window's (the lock screen, the overview, a frozen screenshot).
+    /// The stats overlay of a monitor drawn here: on another GPU, or in a live capture. `None` when it is off, follows a window of another monitor, or the picture under it is not the window's (the lock screen, the overview, a frozen screenshot).
     fn stats_overlay_for(&mut self, output: &Output, locked: bool) -> Option<JffElement> {
         if locked || !self.stats.active() {
             return None;
@@ -1455,12 +1455,20 @@ impl JffState {
             true,
         ));
 
-        Ok(OutputFrame {
+        let mut frame = OutputFrame {
             elements,
             size,
             scale: scale_factor,
             _color_scope: color_scope,
-        })
+        };
+        // A live capture (screencopy, image-copy) shows what the monitor shows, so the stats
+        // overlay is in it too. The screen path adds its own, and a file is the desktop as it is.
+        if show_overview && !screen {
+            if let Some(element) = self.stats_overlay_for(output, false) {
+                frame.elements.insert(0, element);
+            }
+        }
+        Ok(frame)
     }
 
     /// Scale of the monitor `window` is on and the pixel size of a picture of it.
