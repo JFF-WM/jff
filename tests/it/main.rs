@@ -27,6 +27,7 @@ mod edid;
 mod emoji_usage;
 mod frame_clock;
 mod frame_policy;
+mod frame_rate;
 mod gamut;
 mod geom;
 mod grab_move;

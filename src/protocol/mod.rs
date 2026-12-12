@@ -4,6 +4,8 @@ pub mod background_effect;
 pub mod color_management;
 pub mod color_management_bindings;
 pub mod color_representation;
+pub mod content_frame_rate;
+pub mod content_frame_rate_bindings;
 pub mod content_type;
 pub mod drm_lease;
 pub mod ext_desktop_image_capture_source_bindings;

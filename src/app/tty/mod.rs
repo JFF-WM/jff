@@ -543,6 +543,12 @@ struct TtyOutput {
     content_hint: bool,
     /// What the connector's `content type` says right now (`None` is no data).
     content_told: Option<Content>,
+    /// The content frame rate of the covering fullscreen window the mode was last chosen for
+    /// (`render/signalling.rs`), `None` is none or unknown.
+    frame_rate_told: Option<crate::primitives::frame_rate::FrameRate>,
+    /// The mode in use while it is not `mode` (the configured one, which `reconcile_device`
+    /// compares against and so must stay). `None` is `mode`.
+    frame_rate_mode: Option<DrmMode>,
     /// Curves from the ICC profile named in the config, if any.
     gamma: Option<crate::feature::icc::GammaTable>,
     /// Curves a client set with wlr-gamma-control, they win over `gamma`.

@@ -191,6 +191,16 @@ pub fn fullscreen_content(
     crate::protocol::content_type::content(entry.window.toplevel()?.wl_surface())
 }
 
+/// The content frame rate the fullscreen window covering the monitor at `rect` (see
+/// `fullscreen_covers`) stated (wp_content_frame_rate_v1). `None` without a covering window, for
+/// windows that never stated one, like X11 ones, and for an unknown rate.
+pub fn fullscreen_frame_rate(
+    desk: &Desk<Window>,
+    rect: Rect,
+) -> Option<crate::primitives::frame_rate::FrameRate> {
+    crate::protocol::content_frame_rate::frame_rate(&fullscreen_surface(desk, rect)?)
+}
+
 /// Whether the fullscreen window covering the monitor at `rect` (see `fullscreen_covers`) asked
 /// to be shown with tearing (wp_tearing_control_v1). False without a covering window, and for
 /// windows that never asked, like X11 ones. With `force` (`force-tearing`) any covering

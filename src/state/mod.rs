@@ -104,6 +104,7 @@ use crate::primitives::geom;
 use crate::primitives::layout;
 use crate::protocol::color_management::ColorManagement;
 use crate::protocol::color_representation::ColorRepresentationManager;
+use crate::protocol::content_frame_rate::ContentFrameRateState;
 use crate::protocol::ext_foreign_toplevel::ExtForeignToplevel;
 use crate::protocol::ext_foreign_toplevel_pidfd::ExtForeignToplevelPidfd;
 use crate::protocol::ext_transient_output::TransientOutputs;
@@ -293,6 +294,11 @@ pub struct JffState {
     /// other frame is presented in sync with the display.
     #[allow(dead_code)]
     pub tearing_control_state: TearingControlState,
+    /// wp_content_frame_rate_v1: a client states the fixed cadence of a surface's content. The
+    /// TTY backend switches a monitor to a mode that is a multiple of it while the surface is
+    /// the fullscreen window covering the monitor (`protocol/content_frame_rate.rs`).
+    #[allow(dead_code)]
+    pub content_frame_rate_state: ContentFrameRateState,
     /// ext-image-copy-capture-v1 / ext-image-capture-source-v1 (screen capture of monitors).
     pub image_copy: ImageCopy,
     /// wlr-screencopy-unstable-v1: grim, wf-recorder and friends (`protocol/wlr_screencopy.rs`).
@@ -640,6 +646,7 @@ impl JffState {
             FractionalScaleManagerState::new::<Self>(&display_handle);
 
         let tearing_control_state = TearingControlState::new(&display_handle);
+        let content_frame_rate_state = ContentFrameRateState::new(&display_handle);
         let image_copy = ImageCopy::new(&display_handle);
         let wlr_screencopy = WlrScreencopy::new(&display_handle);
         let ext_foreign_toplevel = ExtForeignToplevel::new(&display_handle);
@@ -790,6 +797,7 @@ impl JffState {
             presentation_state,
             fifo_manager_state,
             tearing_control_state,
+            content_frame_rate_state,
             image_copy,
             wlr_screencopy,
             ext_foreign_toplevel,

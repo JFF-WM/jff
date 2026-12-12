@@ -341,3 +341,23 @@ fn descriptor_text(bytes: &[u8]) -> Option<String> {
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_string())
 }
+
+/// The vertical refresh range `(min, max)` in Hz that the Display Range Limits descriptor of the
+/// base block gives (EDID 1.4 offset flags included). For an adaptive-sync panel that is the range
+/// it can follow. `None` without the descriptor or with a range that makes no sense.
+pub fn vertical_range(bytes: &[u8]) -> Option<(u16, u16)> {
+    if bytes.len() < BLOCK || bytes[..8] != HEADER {
+        return None;
+    }
+    [54usize, 72, 90, 108].into_iter().find_map(|start| {
+        let d = &bytes[start..start + 18];
+        if d[..3] != [0, 0, 0] || d[3] != 0xfd {
+            return None;
+        }
+        // bits 1..0: 0b10 adds 255 to the maximum, 0b11 to both
+        let offsets = d[4] & 0b11;
+        let min = u16::from(d[5]) + if offsets == 0b11 { 255 } else { 0 };
+        let max = u16::from(d[6]) + if offsets >= 0b10 { 255 } else { 0 };
+        (min > 0 && max >= min).then_some((min, max))
+    })
+}

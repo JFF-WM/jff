@@ -16,6 +16,7 @@ profile = ["dep:tracy-client"]
 
 [dependencies]
 anyhow = "1"
+drm-ffi = "0.9"
 xcursor = "0.3"
 kdl = { version = "6.7.1" }
 tracing = "0.1"

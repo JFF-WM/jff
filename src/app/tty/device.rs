@@ -588,6 +588,8 @@ impl Tty {
             hdr_formats: hdr_wanted,
             content_hint: false,
             content_told: None,
+            frame_rate_told: None,
+            frame_rate_mode: None,
             compositor,
             output,
             connector: info.handle(),
