@@ -810,6 +810,10 @@ cursor {
 // of whoever started it (Steam's), jff only starts the X server. `fps=60` holds the game's frame
 // callbacks to 60 a second like `fps-limit` does (`jff msg nested-x 1280x720 fill fsr1 fps=60 client -- %command%`),
 // which paces a game that vsyncs through the nested server and does nothing for one that runs uncapped.
+// While such a game is fullscreen and has the keyboard it holds the pointer on its monitor, whatever
+// the game asked for: no other monitor, no edge warp. The overview, a screenshot, the lock screen and
+// moving the keyboard to another window let it go, and Esc is left to the game. `toggle-pointer-hold`
+// frees the pointer by hand, and holds it again.
 
 // Matching: every `match` line (and every key on a line) has to hold, which is AND.
 // `any { }` is OR: one of its `match` lines has to hold (the keys of a line are still ANDed).
@@ -1075,6 +1079,8 @@ window-rule { match app-id="kitty"; opacity 0.9; }
 //                                 Thawed when jff quits, and by the next jff if this one crashed. `jff msg toggle-freeze [ID]`
 //                                 A window's `frozen` field (and the `frozen` event of `jff msg watch`) tells which are frozen,
 //                                 see also `minimize-on-freeze`.
+//   toggle-pointer-hold           let the focused nested-x game go of the pointer, or hold it again (see `nested-x`
+//                                 above). The release stays with that window until toggled back. A toast says which.
 //   forward-key "APP-ID"          hand the key to that app's window without focusing it, for its own global hotkeys
 //   focus-urgent                  focus the window that asked for attention last (urgent), on its workspace, again for the one before
 //   Needing `tiling-containers`:
@@ -1132,6 +1138,7 @@ binds {
     // Super+Ctrl+Down { zoom-pan-down; }
     // Super+Shift+S { toggle-stats; }
     // Super+Shift+F { toggle-freeze; }
+    // Super+Shift+M { toggle-pointer-hold; }
 
     // Tiling containers (need `tiling-containers`)
     // Super+T { focus-container "Terminals"; }

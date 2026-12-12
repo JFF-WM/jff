@@ -434,6 +434,7 @@ impl JffState {
         tracing::info!("nested-x window {view:?} fps {fps:?} (client pid {pid:?})");
         self.desk
             .set_view_where(|w| is_window_for(w, root), Some(view));
+        self.nested_x.note_window(root);
         if fps.is_some() {
             self.desk
                 .set_fps_limit_where(|w| is_window_for(w, root), fps);

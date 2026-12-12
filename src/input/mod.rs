@@ -847,11 +847,15 @@ impl JffState {
             return;
         }
 
-        let rects = self.relative_pointer_bounds();
+        // A nested-x game that has the keyboard keeps the pointer on its monitor, whatever the
+        // game asked for: no other monitor, no edge warp.
+        let held = constraints_apply.then(|| self.nested_hold_area()).flatten();
+        let rects = match held {
+            Some(area) => vec![area],
+            None => self.relative_pointer_bounds(),
+        };
         let pos = cur + delta;
-        let warped = self
-            .config
-            .edge_warp()
+        let warped = (self.config.edge_warp() && held.is_none())
             .then(|| layout::edge_warp((cur.x, cur.y), (pos.x, pos.y), &rects))
             .flatten();
         let pos: Point<f64, Logical> = match warped {
@@ -1213,6 +1217,7 @@ impl JffState {
             Action::ToggleShortcutsInhibit => self.toggle_shortcuts_inhibit(),
             Action::ToggleStats => self.toggle_stats(),
             Action::ToggleFreeze => self.toggle_freeze_focused(),
+            Action::TogglePointerHold => self.toggle_pointer_hold(),
             Action::ZoomIn => self.zoom_in(),
             Action::ZoomOut => self.zoom_out(),
             Action::ZoomReset => self.zoom_reset(),
@@ -1410,6 +1415,48 @@ impl JffState {
         self.output_rects()
             .into_iter()
             .find_map(|area| entry.view_display_on(area).map(|display| (area, display)))
+    }
+
+    /// The monitor a nested-x game holds the pointer on: the game has the keyboard and fills it.
+    pub(crate) fn nested_hold_area(&self) -> Option<layout::Rect> {
+        if self.nested_x.is_empty() || self.session_locked() {
+            return None;
+        }
+        let window = self.focused_window.as_ref()?;
+        let entry = self.desk.find_by(|w| w == window)?;
+        if entry.mode != WindowMode::Fullscreen || !self.desk.is_visible(entry) {
+            return None;
+        }
+        let surface = entry.window.toplevel()?.wl_surface();
+        if !self.nested_x.holds(surface)
+            || !self.surface_has_keyboard(surface)
+            || self.is_frozen(surface)
+        {
+            return None;
+        }
+        self.view_area(entry).map(|(area, _)| area)
+    }
+
+    /// `toggle-pointer-hold`: the nested-x game with the keyboard lets the pointer go, or holds it again.
+    pub(crate) fn toggle_pointer_hold(&mut self) {
+        let surface = self
+            .focused_window
+            .as_ref()
+            .and_then(|window| window.toplevel())
+            .map(|toplevel| toplevel.wl_surface().clone())
+            .filter(|surface| self.nested_x.is_window(surface));
+        let Some(surface) = surface else {
+            self.show_error(
+                "No pointer to release",
+                "The focused window is not a nested-x game.",
+            );
+            return;
+        };
+        if self.nested_x.toggle_release(&surface) {
+            self.show_info("Pointer held", "The game keeps the pointer on its monitor.");
+        } else {
+            self.show_info("Pointer free", "The pointer can leave the game.");
+        }
     }
 
     /// Where `pos` is in the window's own coordinates (what `Window::surface_under` takes),

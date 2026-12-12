@@ -18,6 +18,9 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::IsAlive;
+
 use crate::primitives::view_scale::{Aspect, Filter, ViewScale};
 
 /// How long the new X server gets to create its socket before the game is started anyway
@@ -322,6 +325,10 @@ pub struct NestedX {
     by_pid: HashMap<u32, (ViewScale, Option<u32>)>,
     /// The X display (`:7`) of each server, to ask who owns the game's window.
     displays: HashMap<u32, String>,
+    /// The toplevels of the servers, which hold the pointer while they have the keyboard.
+    windows: Vec<WlSurface>,
+    /// The toplevel whose hold the user let go of with `toggle-pointer-hold`.
+    released: Option<WlSurface>,
 }
 
 impl NestedX {
@@ -343,6 +350,35 @@ impl NestedX {
 
     pub fn is_empty(&self) -> bool {
         self.by_pid.is_empty()
+    }
+
+    /// Remember the toplevel of a nested server, so it can hold the pointer.
+    pub fn note_window(&mut self, surface: &WlSurface) {
+        self.windows.retain(|s| s.alive());
+        if !self.windows.contains(surface) {
+            self.windows.push(surface.clone());
+        }
+    }
+
+    /// Whether `surface` is the toplevel of a nested server.
+    pub fn is_window(&self, surface: &WlSurface) -> bool {
+        self.windows.contains(surface)
+    }
+
+    /// Whether `surface` is a nested server's toplevel that holds the pointer.
+    pub fn holds(&self, surface: &WlSurface) -> bool {
+        self.is_window(surface) && self.released.as_ref() != Some(surface)
+    }
+
+    /// Let go of the pointer hold of `surface`, or take it again. True when it holds now.
+    pub fn toggle_release(&mut self, surface: &WlSurface) -> bool {
+        if self.released.as_ref() == Some(surface) {
+            self.released = None;
+            true
+        } else {
+            self.released = Some(surface.clone());
+            false
+        }
     }
 
     /// The view for a window whose Wayland client is `pid`: only while that process is still

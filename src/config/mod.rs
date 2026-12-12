@@ -374,6 +374,8 @@ pub enum Action {
     /// run again. A cgroup freeze when the app has a cgroup of its own, else `SIGSTOP` for its
     /// process tree. See `feature/freeze.rs`.
     ToggleFreeze,
+    /// Let the focused nested-x game go of the pointer, or hold it again. See `nested_hold_area`.
+    TogglePointerHold,
     /// Focus the first tiling container with this name on the current workspace, or show an
     /// error toast when there is none (`focus-container "Terminals"`).
     FocusContainer(String),
