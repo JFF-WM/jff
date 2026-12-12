@@ -6,7 +6,8 @@
 //! unless we push them into the activation environment. It also needs to know which backend
 //! answers for jff: with no `jff-portals.conf`, the portal frontend doesn't know that
 //! `xdg-desktop-portal-gtk` should handle the file chooser, or that `xdg-desktop-portal-wlr`
-//! (which reads the screen through wlr-screencopy) should handle ScreenCast and Screenshot.
+//! (which reads the screen through wlr-screencopy) should handle ScreenCast and Screenshot, and
+//! that `jff-portal` answers GlobalShortcuts.
 //!
 //! Dialogs also need the `xdg-foreign` protocol, so a chooser can be a child of the window
 //! that asked for it (see `state.rs`).
@@ -23,7 +24,7 @@ pub const DESKTOP_NAME: &str = "jff";
 const MANAGED_MARK: &str = "# managed by jff (portals-conf";
 
 const PORTALS_CONF: &str = "\
-# managed by jff (portals-conf v4)
+# managed by jff (portals-conf v5)
 # Which xdg-desktop-portal backends to use under jff. jff rewrites this file when it changes
 # the defaults, as long as this first line stays. Remove the line to make the file yours.
 [preferred]
@@ -34,6 +35,9 @@ org.freedesktop.impl.portal.ScreenCast=wlr
 org.freedesktop.impl.portal.Screenshot=jff;wlr;gtk
 # Keep-awake requests: jff's own portal first, gtk if jff-portal is not installed.
 org.freedesktop.impl.portal.Inhibit=jff;gtk
+# Global shortcuts (push-to-talk, recording hotkeys): only jff-portal has them, they are bound
+# through xx-hotkey, which needs `global-hotkeys` in config.kdl.
+org.freedesktop.impl.portal.GlobalShortcuts=jff
 ";
 
 /// What jff wrote before the marker existed, byte for byte: still ours to replace.
@@ -205,6 +209,17 @@ mod tests {
     #[test]
     fn the_conf_routes_inhibit_to_jff() {
         assert!(PORTALS_CONF.contains("Inhibit=jff;gtk"));
+    }
+
+    #[test]
+    fn the_conf_routes_global_shortcuts_to_jff() {
+        assert!(PORTALS_CONF.contains("impl.portal.GlobalShortcuts=jff\n"));
+    }
+
+    #[test]
+    fn a_v4_file_is_upgraded_to_get_the_shortcuts_route() {
+        let v4 = PORTALS_CONF.replace("portals-conf v5", "portals-conf v4");
+        assert_eq!(conf_action(Some(&v4)), ConfAction::Write);
     }
 
     #[test]
