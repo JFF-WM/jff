@@ -856,6 +856,30 @@ pub enum Request {
     Watch(Vec<Group>),
 }
 
+impl Request {
+    /// Whether answering changes nothing on screen, so the reply costs no redraw. `cursor-position`
+    /// is not one: it nudges the pointer by zero, and `stats` starts the overlay's counting.
+    fn leaves_screen_alone(&self) -> bool {
+        matches!(
+            self,
+            Request::Ping
+                | Request::Windows
+                | Request::Status
+                | Request::Outputs
+                | Request::Hotkeys
+                | Request::KeyboardLayouts
+                | Request::Focused
+                | Request::Info(_)
+                | Request::Workspaces
+                | Request::Containers
+                | Request::LayoutList
+                | Request::ClipboardHistory
+                | Request::HdrGet(_)
+                | Request::WindowStreams
+        )
+    }
+}
+
 /// What `output on|off|toggle` asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputOp {
@@ -3494,11 +3518,11 @@ fn serve(handle: &LoopHandle<'static, JffState>, stream: UnixStream) {
                             return Ok(PostAction::Remove);
                         }
                         Ok(parsed) => {
-                            let is_ping = matches!(parsed, Request::Ping);
+                            let quiet = parsed.leaves_screen_alone();
                             let reply = state.ipc_reply(parsed);
                             // a command may have moved, focused or changed anything (a ping
-                            // changes nothing: it must not cost a frame)
-                            if !is_ping {
+                            // or a query changes nothing: it must not cost a frame)
+                            if !quiet {
                                 state.queue_redraw_all();
                             }
                             reply
