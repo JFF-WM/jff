@@ -276,6 +276,12 @@ pub struct OutputInfo {
     /// The monitor is running with variable refresh rate (`adaptive-sync`) right now. With
     /// `fullscreen` it follows a fullscreen window on top, always false on winit.
     pub adaptive_sync: bool,
+    /// The monitor is switched on. False while `dpms off`, `dpms-timeout` or a power-management
+    /// client has it off. Always true on winit.
+    pub powered: bool,
+    /// An idle inhibitor or the focused fullscreen window keeps the monitor from being switched
+    /// off by `dpms-timeout` right now.
+    pub idle_held: bool,
     /// How jff takes the monitor's colors to be.
     pub color: OutputColor,
     /// HDR: what is asked for, what the monitor really does, and how.
@@ -285,7 +291,7 @@ pub struct OutputInfo {
 impl OutputInfo {
     fn members(&self) -> String {
         format!(
-            "\"name\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{},\"workspace\":{},\"scanout\":{},\"adaptive_sync\":{},\"color\":{},\"hdr\":{}",
+            "\"name\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{},\"workspace\":{},\"scanout\":{},\"adaptive_sync\":{},\"powered\":{},\"idle_held\":{},\"color\":{},\"hdr\":{}",
             json_str(&self.name),
             self.x,
             self.y,
@@ -294,6 +300,8 @@ impl OutputInfo {
             self.workspace,
             self.scanout,
             self.adaptive_sync,
+            self.powered,
+            self.idle_held,
             self.color.to_json(),
             self.hdr.to_json(),
         )
@@ -908,6 +916,10 @@ pub enum Event {
         name: String,
     },
     OutputChanged(OutputInfo),
+    /// The config was loaded again: `error` is why it was not, `None` when it was.
+    ConfigReload {
+        error: Option<String>,
+    },
     Overview {
         open: bool,
         /// The monitor the overview opened on, or closed on.
@@ -974,7 +986,10 @@ impl Event {
             Event::OutputAdded(_) | Event::OutputRemoved { .. } | Event::OutputChanged(_) => {
                 Group::Outputs
             }
-            Event::Overview { .. } | Event::Screenshot { .. } | Event::Lock { .. } => Group::Modes,
+            Event::Overview { .. }
+            | Event::Screenshot { .. }
+            | Event::Lock { .. }
+            | Event::ConfigReload { .. } => Group::Modes,
             Event::PopupOpened(_) | Event::PopupClosed { .. } => Group::Popups,
             Event::LayerOpened(_) | Event::LayerClosed { .. } => Group::Layers,
             Event::Click(_) => Group::Clicks,
@@ -1076,6 +1091,11 @@ impl Event {
             Event::OutputChanged(output) => {
                 format!("{{\"event\":\"output-changed\",{}}}", output.members())
             }
+            Event::ConfigReload { error } => format!(
+                "{{\"event\":\"config-reload\",\"ok\":{},\"error\":{}}}",
+                error.is_none(),
+                json_opt(error.as_deref())
+            ),
             Event::Overview { open, output } => format!(
                 "{{\"event\":\"overview\",\"open\":{open},\"output\":{}}}",
                 output.as_deref().map_or("null".to_owned(), json_str)

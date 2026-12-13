@@ -44,6 +44,8 @@ fn output(name: &str, x: i32) -> OutputInfo {
         workspace: 1,
         scanout: false,
         adaptive_sync: false,
+        powered: true,
+        idle_held: false,
         color: OutputColor::default(),
         hdr: OutputHdr::default(),
     }
@@ -558,6 +560,8 @@ fn outputs_added_removed_and_changed() {
             workspace: 1,
             scanout: false,
             adaptive_sync: false,
+            powered: true,
+            idle_held: false,
             color: OutputColor::default(),
             hdr: OutputHdr::default(),
         })]
@@ -573,13 +577,15 @@ fn adaptive_sync_changes_are_output_changes() {
         diff(&old, &new),
         vec![Event::OutputChanged(OutputInfo {
             adaptive_sync: true,
+            powered: true,
+            idle_held: false,
             ..output("DP-1", 0)
         })]
     );
     assert_eq!(
         diff(&old, &new)[0].to_json(),
         "{\"event\":\"output-changed\",\"name\":\"DP-1\",\"x\":0,\"y\":0,\"width\":1920,\
-             \"height\":1080,\"workspace\":1,\"scanout\":false,\"adaptive_sync\":true,\"color\":{\"profile\":null,\"primaries\":\"srgb\",\"transfer\":\"srgb\",\"white\":\"d65\",\"gamut\":\"unknown\",\"icc_readable\":false},\"hdr\":{\"requested\":false,\"active\":false,\"reason\":null,\"eotf\":null,\"peak\":null,\"peak_source\":null,\"sdr_white\":203,\"bits\":null,\"night_light\":false,\"content_light\":null,\"scanout\":{\"active\":false,\"reason\":null}}}"
+             \"height\":1080,\"workspace\":1,\"scanout\":false,\"adaptive_sync\":true,\"powered\":true,\"idle_held\":false,\"color\":{\"profile\":null,\"primaries\":\"srgb\",\"transfer\":\"srgb\",\"white\":\"d65\",\"gamut\":\"unknown\",\"icc_readable\":false},\"hdr\":{\"requested\":false,\"active\":false,\"reason\":null,\"eotf\":null,\"peak\":null,\"peak_source\":null,\"sdr_white\":203,\"bits\":null,\"night_light\":false,\"content_light\":null,\"scanout\":{\"active\":false,\"reason\":null}}}"
     );
     assert_eq!(
         diff(&new, &old),
@@ -685,7 +691,7 @@ fn scanout_changes_are_output_changes() {
     assert_eq!(
         diff(&old, &new)[0].to_json(),
         "{\"event\":\"output-changed\",\"name\":\"DP-1\",\"x\":0,\"y\":0,\"width\":1920,\
-             \"height\":1080,\"workspace\":1,\"scanout\":true,\"adaptive_sync\":false,\"color\":{\"profile\":null,\"primaries\":\"srgb\",\"transfer\":\"srgb\",\"white\":\"d65\",\"gamut\":\"unknown\",\"icc_readable\":false},\"hdr\":{\"requested\":false,\"active\":false,\"reason\":null,\"eotf\":null,\"peak\":null,\"peak_source\":null,\"sdr_white\":203,\"bits\":null,\"night_light\":false,\"content_light\":null,\"scanout\":{\"active\":false,\"reason\":null}}}"
+             \"height\":1080,\"workspace\":1,\"scanout\":true,\"adaptive_sync\":false,\"powered\":true,\"idle_held\":false,\"color\":{\"profile\":null,\"primaries\":\"srgb\",\"transfer\":\"srgb\",\"white\":\"d65\",\"gamut\":\"unknown\",\"icc_readable\":false},\"hdr\":{\"requested\":false,\"active\":false,\"reason\":null,\"eotf\":null,\"peak\":null,\"peak_source\":null,\"sdr_white\":203,\"bits\":null,\"night_light\":false,\"content_light\":null,\"scanout\":{\"active\":false,\"reason\":null}}}"
     );
     assert_eq!(
         diff(&new, &old),
@@ -1075,7 +1081,7 @@ fn events_are_written_as_one_json_line_each() {
         (
             Event::OutputAdded(output("DP-1", 0)),
             "{\"event\":\"output-added\",\"name\":\"DP-1\",\"x\":0,\"y\":0,\"width\":1920,\
-                 \"height\":1080,\"workspace\":1,\"scanout\":false,\"adaptive_sync\":false,\"color\":{\"profile\":null,\"primaries\":\"srgb\",\"transfer\":\"srgb\",\"white\":\"d65\",\"gamut\":\"unknown\",\"icc_readable\":false},\
+                 \"height\":1080,\"workspace\":1,\"scanout\":false,\"adaptive_sync\":false,\"powered\":true,\"idle_held\":false,\"color\":{\"profile\":null,\"primaries\":\"srgb\",\"transfer\":\"srgb\",\"white\":\"d65\",\"gamut\":\"unknown\",\"icc_readable\":false},\
                  \"hdr\":{\"requested\":false,\"active\":false,\"reason\":null,\"eotf\":null,\"peak\":null,\"peak_source\":null,\"sdr_white\":203,\"bits\":null,\"night_light\":false,\"content_light\":null,\"scanout\":{\"active\":false,\"reason\":null}}}",
         ),
         (
@@ -1087,7 +1093,7 @@ fn events_are_written_as_one_json_line_each() {
         (
             Event::OutputChanged(output("DP-1", 0)),
             "{\"event\":\"output-changed\",\"name\":\"DP-1\",\"x\":0,\"y\":0,\"width\":1920,\
-                 \"height\":1080,\"workspace\":1,\"scanout\":false,\"adaptive_sync\":false,\"color\":{\"profile\":null,\"primaries\":\"srgb\",\"transfer\":\"srgb\",\"white\":\"d65\",\"gamut\":\"unknown\",\"icc_readable\":false},\
+                 \"height\":1080,\"workspace\":1,\"scanout\":false,\"adaptive_sync\":false,\"powered\":true,\"idle_held\":false,\"color\":{\"profile\":null,\"primaries\":\"srgb\",\"transfer\":\"srgb\",\"white\":\"d65\",\"gamut\":\"unknown\",\"icc_readable\":false},\
                  \"hdr\":{\"requested\":false,\"active\":false,\"reason\":null,\"eotf\":null,\"peak\":null,\"peak_source\":null,\"sdr_white\":203,\"bits\":null,\"night_light\":false,\"content_light\":null,\"scanout\":{\"active\":false,\"reason\":null}}}",
         ),
         (

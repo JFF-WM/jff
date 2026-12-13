@@ -214,7 +214,7 @@
 //! `clipboard-select` and `clipboard-clear` reply `{"ok":true}`, `clipboard-select` with an id that is not there is an error reply.
 //!
 //! `outputs` replies `{"ok":true,"outputs":[OUTPUT,...]}`, each OUTPUT what `watch` describes
-//! below (`name`, `x`, `y`, `width`, `height`, `workspace`, `scanout`, `adaptive_sync`, `color`, `hdr`), as it is
+//! below (`name`, `x`, `y`, `width`, `height`, `workspace`, `scanout`, `adaptive_sync`, `powered`, `idle_held`, `color`, `hdr`), as it is
 //! now, plus `focused`: true on the monitor the user is working on (the one the pointer is on), false on the others, and only here, not in `watch` or the snapshot. A script that wants one answer gets it here, a panel that wants to follow the changes
 //! uses `watch outputs`.
 //!
@@ -258,7 +258,7 @@
 //!  "workspace":2,"count":9,                the shown workspace (from 1) and how many there are
 //!  "focused":3,                            id of the window that has the keyboard, or null
 //!  "outputs":[{"name":"DP-1","x":0,"y":0,"width":1920,"height":1080,"scanout":false,
-//!              "adaptive_sync":false,"color":COLOR,"hdr":HDR},...],
+//!              "adaptive_sync":false,"powered":true,"idle_held":false,"color":COLOR,"hdr":HDR},...],
 //!  "overview":false,"overview_output":null,   overview is open, and on which monitor (null while closed)
 //!  "screenshot":false,                   screenshot selection is open
 //!  "locked":false,                         the session is locked
@@ -293,12 +293,13 @@
 //! frozen           id, on                                    windows
 //! focus            id, previous (window ids, or null)          focus
 //! workspace        workspace, count                          workspaces
-//! output-added     name, x, y, width, height, workspace, scanout, adaptive_sync, color, hdr   outputs
-//! output-changed   name, x, y, width, height, workspace, scanout, adaptive_sync, color, hdr   outputs
+//! output-added     name, x, y, width, height, workspace, scanout, adaptive_sync, powered, idle_held, color, hdr   outputs
+//! output-changed   name, x, y, width, height, workspace, scanout, adaptive_sync, powered, idle_held, color, hdr   outputs
 //! output-removed   name                                      outputs
 //! overview         open, output (the monitor it opened or closed on)   modes
 //! screenshot       open (the area selection)                 modes
 //! lock             on                                        modes
+//! config-reload    ok, error (the reason, or null)           modes
 //! popup-opened     id, window, layer, x, y, width, height      popups
 //! popup-closed     id                                        popups
 //! layer-opened     id, namespace, layer, output, x, y,       layers
@@ -340,6 +341,14 @@
 //! `adaptive_sync` is true while the monitor runs with variable refresh rate, false while it
 //! has a fixed refresh. With `adaptive-sync "fullscreen"` it turns on and off as a fullscreen
 //! window covers the monitor, and each change is an `output-changed` event too.
+//!
+//! `powered` is false while the monitor is switched off (`jff msg dpms off`, `dpms-timeout`, or a
+//! client of wlr-output-power-management), and `idle_held` is true while an idle inhibitor or the
+//! focused fullscreen window keeps `dpms-timeout` from switching it off. Each change is an
+//! `output-changed` event, so a panel can show a monitor going dark without polling `dpms`.
+//!
+//! `config-reload` follows every reload of the config file (the `Modes` group): `ok` is true when
+//! the new config is in use, false with the reason in `error` when it was not.
 //!
 //! `color` is how jff takes the monitor's colors to be, and what `wp_color_management_v1`
 //! clients are told about it. It changes with an `output-changed` event, for instance when
@@ -2810,6 +2819,8 @@ impl JffState {
                         Backend::Tty(tty) => tty.adaptive_sync(output),
                         _ => false,
                     },
+                    powered: self.output_powered(output),
+                    idle_held: self.output_power.is_held(&output.name()),
                     color: self.output_color(&output.name()),
                     hdr: match &self.backend {
                         Backend::Tty(tty) => tty.output_hdr(output, &self.config),
@@ -3294,6 +3305,15 @@ impl JffState {
         }
         self.events_published_at = Some(now);
         true
+    }
+
+    /// Queue a `config-reload` event for watchers. Costs one `is_empty()` check while nobody
+    /// watches.
+    pub fn note_config_reload(&mut self, error: Option<String>) {
+        if self.subscribers.is_empty() {
+            return;
+        }
+        self.pending_events.push(Event::ConfigReload { error });
     }
 
     /// Queue a `click` event for watchers: the button, where the pointer was, and what was

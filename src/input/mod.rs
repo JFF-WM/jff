@@ -1653,10 +1653,12 @@ impl JffState {
                     self.warn_hdr_hidden();
                 }
                 tracing::info!("config reloaded");
+                self.note_config_reload(None);
             }
             Err(err) => {
                 tracing::warn!("config not reloaded: {err:#}");
                 self.show_error("Config error", &format!("{err:#}"));
+                self.note_config_reload(Some(format!("{err:#}")));
             }
         }
         self.queue_redraw_all();

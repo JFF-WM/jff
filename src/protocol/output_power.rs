@@ -88,6 +88,11 @@ impl OutputPower {
         self.idle_off.iter().any(|(other, _)| other == output)
     }
 
+    /// Whether an inhibitor or a fullscreen window keeps the monitor `name` from `dpms-timeout`.
+    pub fn is_held(&self, name: &str) -> bool {
+        self.inhibited.contains(name)
+    }
+
     /// Whether no monitor is held awake by an inhibitor or a fullscreen window.
     pub fn inhibited_is_empty(&self) -> bool {
         self.inhibited.is_empty()
