@@ -3224,6 +3224,11 @@ impl JffState {
             return;
         }
         let new = self.take_snapshot();
+        // The usual pass (a video commits, nothing a watcher reads changed): no diff to build,
+        // the maps and sets of `diff` are only worth it when something differs.
+        if self.pending_events.is_empty() && self.last_snapshot.as_ref() == Some(&new) {
+            return;
+        }
         let mut events: Vec<Event> = match self.last_snapshot.take() {
             Some(old) => events::diff(&old, &new),
             None => Vec::new(),
