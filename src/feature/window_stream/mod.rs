@@ -87,7 +87,8 @@ pub enum StreamMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TokenSpec {
     /// No token: any client that can reach the port and is not a browser page may watch.
-    /// Only ever chosen for a loopback address.
+    /// Only for a loopback address, and only when asked for with `token=none`: a stream with
+    /// `ws=` gets `Auto` otherwise.
     None,
     /// jff makes a random one and reports it (and a ready-made `url`) in the reply.
     Auto,
@@ -142,15 +143,19 @@ pub fn parse_ws_addr(spec: &str) -> Result<SocketAddr, String> {
         .map_err(|_| format!("{spec:?} is not a port or HOST:PORT address"))
 }
 
-/// A `token=` value: 16 to 128 characters that survive a URL query unescaped.
+/// A `token=` value: `auto`, `none` (loopback only, checked by the caller), or 16 to 128
+/// characters that survive a URL query unescaped.
 pub fn parse_ws_token(value: &str) -> Result<TokenSpec, String> {
-    if value == "auto" {
-        return Ok(TokenSpec::Auto);
+    match value {
+        "auto" => return Ok(TokenSpec::Auto),
+        "none" => return Ok(TokenSpec::None),
+        _ => {}
     }
     let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~');
     if !(16..=128).contains(&value.len()) || !value.chars().all(allowed) {
         return Err(
-            "token must be `auto` or 16 to 128 characters from A-Z a-z 0-9 - . _ ~".to_string(),
+            "token must be `auto`, `none` (loopback only) or 16 to 128 characters from A-Z a-z 0-9 - . _ ~"
+                .to_string(),
         );
     }
     Ok(TokenSpec::Fixed(value.to_string()))
@@ -207,7 +212,8 @@ pub fn parse_stream_options(words: &[&str]) -> Result<StreamOptions, String> {
     let mut ws_bind: Option<SocketAddr> = None;
     let mut ipc_format: Option<StreamFormat> = None;
     let mut detach = false;
-    let mut ws_token = TokenSpec::None;
+    // `None` here means `token=` was not given, which is not the same as `token=none`.
+    let mut ws_token: Option<TokenSpec> = None;
 
     for &word in rest {
         if word == "detach" {
@@ -269,7 +275,7 @@ pub fn parse_stream_options(words: &[&str]) -> Result<StreamOptions, String> {
                 ws_bind = Some(parse_ws_addr(value)?);
             }
             "token" => {
-                ws_token = parse_ws_token(value)?;
+                ws_token = Some(parse_ws_token(value)?);
             }
             _ => return Err(format!("unknown window-stream option {key:?}")),
         }
@@ -284,16 +290,22 @@ pub fn parse_stream_options(words: &[&str]) -> Result<StreamOptions, String> {
     if detach && ws_bind.is_none() {
         return Err("detach only applies to ws= streams".to_string());
     }
-    if ws_token != TokenSpec::None && ws_bind.is_none() {
+    if ws_token.is_some() && ws_bind.is_none() {
         return Err("token only applies to ws= streams".to_string());
     }
-    // Reachable from other machines: a token is not optional.
-    if let Some(bind) = ws_bind {
-        if !bind.ip().is_loopback() && ws_token == TokenSpec::None {
-            ws_token = TokenSpec::Auto;
+    // A stream of a window is a picture of the screen, so a WebSocket stream is protected unless
+    // the caller says otherwise, and only a loopback one may say so.
+    opts.ws_token = match (ws_bind, ws_token) {
+        (None, _) => TokenSpec::None,
+        (Some(bind), Some(TokenSpec::None)) if !bind.ip().is_loopback() => {
+            return Err(
+                "a stream reachable from the network needs a token: use token=auto or your own secret"
+                    .to_string(),
+            );
         }
-    }
-    opts.ws_token = ws_token;
+        (Some(_), Some(token)) => token,
+        (Some(_), None) => TokenSpec::Auto,
+    };
     opts.mode = match ws_bind {
         Some(bind) => StreamMode::WebSocket { bind, detach },
         None => StreamMode::Ipc(ipc_format.unwrap_or(StreamFormat::Framed)),
@@ -959,6 +971,11 @@ impl JffState {
                         .map_err(|err| format!("could not bind WebSocket {bind}: {err}"))?,
                 );
                 let local = hub.local_addr();
+                if !local.ip().is_loopback() {
+                    tracing::warn!(
+                        "window-stream {stream_id}: {local} is plain ws:// (no TLS), the video and the token are not encrypted on the network; tunnel it (ssh -L, a VPN) unless this is a network you trust"
+                    );
+                }
                 // The token is URL-safe (see `parse_ws_token`, `random_token`), so it goes into
                 // the query as is. `url` is the one address a client has to be given.
                 let url = match &token {

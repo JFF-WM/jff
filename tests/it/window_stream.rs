@@ -12,7 +12,8 @@ use jff_wm::feature::window_stream::h264::{
     NAL_PPS, NAL_SPS,
 };
 use jff_wm::feature::window_stream::ws::{
-    check_handshake_request, random_token, websocket_accept_key, Reject, WsHub, WsPolicy,
+    check_handshake_request, random_token, websocket_accept_key, AuthLimiter, Reject, WsHub,
+    WsPolicy,
 };
 use jff_wm::feature::window_stream::{
     compute_output_size, parse_stream_options, StreamCodec, StreamFormat, StreamMode,
@@ -56,7 +57,7 @@ fn stream_options_parse_defaults_and_variants() {
                 bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9001),
                 detach: true,
             },
-            ws_token: TokenSpec::None,
+            ws_token: TokenSpec::Auto,
         })
     );
 
@@ -314,10 +315,10 @@ fn upgrade_request(target: &str, extra_headers: &str) -> String {
 }
 
 #[test]
-fn ws_address_defaults_to_loopback_and_remote_binds_get_a_token() {
+fn ws_streams_are_loopback_by_default_and_always_get_a_token() {
     let loopback = |port| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
 
-    // A bare port is loopback-only and needs no token.
+    // A bare port is loopback-only, and gets a token like every other ws= stream.
     let opts = parse_stream_options(&["1", "ws=9001"]).unwrap();
     assert_eq!(
         opts.mode,
@@ -326,7 +327,19 @@ fn ws_address_defaults_to_loopback_and_remote_binds_get_a_token() {
             detach: false
         }
     );
-    assert_eq!(opts.ws_token, TokenSpec::None);
+    assert_eq!(opts.ws_token, TokenSpec::Auto);
+
+    // Turning the token off has to be asked for, and works on loopback only.
+    for spec in ["ws=9001", "ws=127.0.0.1:9001", "ws=[::1]:9001"] {
+        let opts = parse_stream_options(&["1", spec, "token=none"]).unwrap();
+        assert_eq!(opts.ws_token, TokenSpec::None, "{spec}");
+    }
+    for spec in ["ws=0.0.0.0:9001", "ws=192.168.1.5:9001", "ws=[::]:9001"] {
+        assert!(
+            parse_stream_options(&["1", spec, "token=none"]).is_err(),
+            "{spec}"
+        );
+    }
 
     // Naming a non-loopback address is allowed, but only with a token (made if not given).
     for spec in ["ws=0.0.0.0:9001", "ws=192.168.1.5:9001", "ws=[::]:9001"] {
@@ -346,6 +359,10 @@ fn ws_token_option_is_validated() {
     assert!(
         parse_stream_options(&["1", "token=auto"]).is_err(),
         "token needs ws="
+    );
+    assert!(
+        parse_stream_options(&["1", "token=none"]).is_err(),
+        "token=none needs ws= too"
     );
     assert!(parse_stream_options(&["1", "ws=9001", "token=short"]).is_err());
     assert!(parse_stream_options(&["1", "ws=9001", &format!("token={TOKEN}x y")]).is_err());
@@ -528,5 +545,262 @@ fn ws_handshake_has_an_overall_deadline() {
         "a trickling client must be dropped at the handshake deadline"
     );
     assert!(started.elapsed() < Duration::from_secs(8));
+    hub.stop();
+}
+
+#[test]
+fn auth_limiter_locks_a_peer_out_for_a_window_and_forgives_a_good_one() {
+    use std::net::Ipv6Addr;
+    use std::time::Instant;
+
+    let limiter = AuthLimiter::default();
+    let t0 = Instant::now();
+    let a = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20));
+    let b = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 21));
+
+    for _ in 0..4 {
+        limiter.record_failure(a, t0);
+    }
+    assert!(
+        !limiter.is_locked(a, t0),
+        "four wrong tokens are still allowed"
+    );
+    limiter.record_failure(a, t0);
+    assert!(limiter.is_locked(a, t0), "the fifth locks the peer out");
+    assert!(!limiter.is_locked(b, t0), "another peer is not affected");
+
+    // Locked for the rest of the minute, free after it.
+    assert!(limiter.is_locked(a, t0 + Duration::from_secs(59)));
+    assert!(!limiter.is_locked(a, t0 + Duration::from_secs(60)));
+    // And its count starts again after the window rather than carrying over.
+    limiter.record_failure(a, t0 + Duration::from_secs(61));
+    assert!(!limiter.is_locked(a, t0 + Duration::from_secs(61)));
+
+    // A right token wipes the slate.
+    for _ in 0..4 {
+        limiter.record_failure(b, t0);
+    }
+    limiter.clear(b);
+    limiter.record_failure(b, t0);
+    assert!(!limiter.is_locked(b, t0));
+
+    // IPv6: one /64 is one peer, an IPv4-mapped address is its IPv4 self.
+    let v6 = |last: u16| IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 1, 2, 0, 0, 0, last));
+    for i in 0..5 {
+        limiter.record_failure(v6(i + 1), t0);
+    }
+    assert!(limiter.is_locked(v6(0xffff), t0), "same /64");
+    assert!(!limiter.is_locked(
+        IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 1, 3, 0, 0, 0, 1)),
+        t0
+    ));
+    let c = Ipv4Addr::new(10, 0, 0, 5);
+    for _ in 0..5 {
+        limiter.record_failure(IpAddr::V4(c), t0);
+    }
+    assert!(limiter.is_locked(IpAddr::V6(c.to_ipv6_mapped()), t0));
+}
+
+#[test]
+fn auth_limiter_memory_is_bounded() {
+    use std::time::Instant;
+
+    let limiter = AuthLimiter::default();
+    let t0 = Instant::now();
+    // Far more peers than it keeps: must not grow without bound or panic, and the newest peer
+    // must still be counted.
+    for i in 0..5000u32 {
+        let ip = IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + i));
+        limiter.record_failure(ip, t0 + Duration::from_millis(u64::from(i)));
+    }
+    let newest = IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + 4999));
+    for _ in 0..4 {
+        limiter.record_failure(newest, t0 + Duration::from_secs(10));
+    }
+    assert!(limiter.is_locked(newest, t0 + Duration::from_secs(10)));
+}
+
+#[test]
+fn ws_hub_locks_out_a_peer_that_guesses_the_token() {
+    let policy = WsPolicy {
+        token: Some(TOKEN.to_string()),
+        max_clients: 2,
+    };
+    let mut hub = WsHub::bind_with(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        policy,
+        Arc::new(|| {}),
+    )
+    .expect("bind ws hub");
+    let addr = hub.local_addr();
+    let connect = |request: String| {
+        let mut c = TcpStream::connect(addr).expect("connect");
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c.write_all(request.as_bytes()).unwrap();
+        c
+    };
+
+    for guess in 0..5 {
+        let mut c = connect(upgrade_request(&format!("/?token=wrong{guess}"), ""));
+        assert!(read_http_status(&mut c).contains("401"), "guess {guess}");
+    }
+    // Now even the right token is turned away, until the window is over.
+    let mut locked = connect(upgrade_request(&format!("/?token={TOKEN}"), ""));
+    assert!(read_http_status(&mut locked).contains("429"));
+    assert_eq!(hub.client_count(), 0);
+
+    hub.stop();
+}
+
+#[test]
+fn ws_hub_without_a_token_never_locks_anyone_out() {
+    let mut hub = WsHub::bind(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        Arc::new(|| {}),
+    )
+    .expect("bind ws hub");
+    let addr = hub.local_addr();
+    // Malformed requests are not token guesses, so they never add up to a lockout.
+    for _ in 0..8 {
+        let mut c = TcpStream::connect(addr).expect("connect");
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        assert!(read_http_status(&mut c).contains("400"));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut ok = TcpStream::connect(addr).expect("connect");
+    ok.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    ok.write_all(upgrade_request("/", "").as_bytes()).unwrap();
+    assert!(read_http_status(&mut ok).contains("101"));
+    hub.stop();
+}
+
+#[test]
+fn handshake_parser_survives_hostile_input() {
+    // Odd but well-formed-ish requests have a definite answer.
+    let key = Ok("dGhlIHNhbXBsZSBub25jZQ==");
+    for (request, token, want) in [
+        // No colon in a header line: skipped, the key is still found.
+        (
+            "GET / HTTP/1.1\r\nnonsense\r\nSec-WebSocket-Key: k\r\n\r\n".to_string(),
+            None,
+            Ok("k"),
+        ),
+        // Empty Origin is still an Origin.
+        (
+            upgrade_request("/", "Origin:\r\n"),
+            Some(TOKEN),
+            Err(Reject::Forbidden),
+        ),
+        // Bearer with no credential, and a scheme that is not Bearer.
+        (
+            upgrade_request("/", "Authorization: Bearer\r\n"),
+            Some(TOKEN),
+            Err(Reject::Unauthorized),
+        ),
+        (
+            upgrade_request("/", &format!("Authorization: Basic {TOKEN}\r\n")),
+            Some(TOKEN),
+            Err(Reject::Unauthorized),
+        ),
+        // `token=` repeated: the first value is the one that counts.
+        (
+            upgrade_request(&format!("/?token=bad&token={TOKEN}"), ""),
+            Some(TOKEN),
+            Err(Reject::Unauthorized),
+        ),
+        (
+            upgrade_request(&format!("/?token={TOKEN}&token=bad"), ""),
+            Some(TOKEN),
+            key,
+        ),
+        // A token only counts as a query value, not as part of another name.
+        (
+            upgrade_request(&format!("/?xtoken={TOKEN}"), ""),
+            Some(TOKEN),
+            Err(Reject::Unauthorized),
+        ),
+        // Empty request, request line only.
+        (String::new(), None, Err(Reject::BadRequest)),
+        ("GET".to_string(), None, Err(Reject::BadRequest)),
+    ] {
+        assert_eq!(
+            check_handshake_request(&request, token),
+            want,
+            "{request:?}"
+        );
+    }
+
+    // A pile of pseudo-random text (and text that looks like HTTP) must never panic, and
+    // must never be let in without the token.
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let words = [
+        "GET",
+        " ",
+        "/",
+        "?",
+        "token=",
+        "&",
+        "Origin",
+        ":",
+        "\r\n",
+        "\r\n\r\n",
+        "Sec-WebSocket-Key",
+        "Authorization",
+        "Bearer",
+        "é",
+        "\u{0}",
+        "=",
+        TOKEN,
+    ];
+    for _ in 0..20_000 {
+        let mut text = String::new();
+        for _ in 0..(next() % 24) {
+            text.push_str(words[(next() % words.len() as u64) as usize]);
+        }
+        let verdict = check_handshake_request(&text, Some(TOKEN));
+        if verdict.is_ok() {
+            assert!(text.contains(TOKEN), "let in without the token: {text:?}");
+        }
+    }
+}
+
+#[test]
+fn ws_hub_drops_oversized_and_binary_garbage_requests() {
+    let mut hub = WsHub::bind(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        Arc::new(|| {}),
+    )
+    .expect("bind ws hub");
+    let addr = hub.local_addr();
+
+    // A header that never ends is cut off at the size cap.
+    let mut big = TcpStream::connect(addr).expect("connect");
+    big.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    big.write_all(&vec![b'A'; 20_000]).ok();
+    let mut buf = [0u8; 64];
+    assert!(
+        matches!(big.read(&mut buf), Ok(0) | Err(_)),
+        "an endless header must be closed without a reply"
+    );
+
+    // Bytes that are not text at all do not crash the server, and it keeps serving.
+    let mut junk = TcpStream::connect(addr).expect("connect");
+    junk.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    junk.write_all(&[0xff, 0xfe, 0x00, 0x80, b'\r', b'\n', b'\r', b'\n'])
+        .unwrap();
+    assert!(read_http_status(&mut junk).contains("400"));
+
+    let mut ok = TcpStream::connect(addr).expect("connect");
+    ok.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    ok.write_all(upgrade_request("/", "").as_bytes()).unwrap();
+    assert!(read_http_status(&mut ok).contains("101"));
+
     hub.stop();
 }

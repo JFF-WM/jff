@@ -4,10 +4,13 @@
 //! Each connected client runs with a small bounded queue (`MAX_CLIENT_QUEUE` frames) and
 //! `TCP_NODELAY`. New clients wait for their first keyframe (SPS/PPS + IDR), and congested clients
 //! drop stale delta frames and request a fresh IDR instead of building latency.
+//!
+//! The transport is plain `ws://`: there is no TLS, so the video and the token cross the network
+//! in the clear. That is fine on loopback, anywhere else, tunnel it (SSH `-L`, a VPN).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -69,6 +72,78 @@ impl Reject {
                 b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\nConnection: close\r\n\r\n"
             }
         }
+    }
+}
+
+/// Wrong tokens one peer may present within `AUTH_FAILURE_WINDOW` before it is refused (`429`)
+/// for the rest of that window.
+const MAX_AUTH_FAILURES: u32 = 5;
+/// A peer's failures are counted from its first one, the lockout ends when this has passed.
+const AUTH_FAILURE_WINDOW: Duration = Duration::from_secs(60);
+/// Peers remembered at once. When full, expired entries go first, then the oldest.
+const MAX_TRACKED_PEERS: usize = 256;
+
+/// Whom a failure is counted against: the address, with an IPv4-mapped IPv6 address folded
+/// into its IPv4 form and any other IPv6 address reduced to its /64, because one host usually
+/// holds a whole /64 and could otherwise change address on every attempt.
+fn peer_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let mut octets = v6.octets();
+            octets[8..].fill(0);
+            IpAddr::V6(Ipv6Addr::from(octets))
+        }
+        v4 => v4,
+    }
+}
+
+/// Slows down guessing of the token. A short custom `token=SECRET` is the case it is for, a
+/// `token=auto` one (128 bits) cannot be guessed anyway. The clock is a parameter so the
+/// behaviour can be tested without sleeping.
+#[derive(Default)]
+pub struct AuthLimiter {
+    /// Per peer: failures so far and when the first of them happened.
+    peers: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+}
+
+impl AuthLimiter {
+    /// Is this peer shut out right now?
+    pub fn is_locked(&self, peer: IpAddr, now: Instant) -> bool {
+        let peers = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+        peers.get(&peer_key(peer)).is_some_and(|&(count, first)| {
+            count >= MAX_AUTH_FAILURES && now.saturating_duration_since(first) < AUTH_FAILURE_WINDOW
+        })
+    }
+
+    /// Count one wrong token from this peer.
+    pub fn record_failure(&self, peer: IpAddr, now: Instant) {
+        let mut peers = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+        let key = peer_key(peer);
+        if peers.len() >= MAX_TRACKED_PEERS && !peers.contains_key(&key) {
+            peers.retain(|_, (_, first)| {
+                now.saturating_duration_since(*first) < AUTH_FAILURE_WINDOW
+            });
+            if peers.len() >= MAX_TRACKED_PEERS {
+                let oldest = peers
+                    .iter()
+                    .min_by_key(|(_, (_, first))| *first)
+                    .map(|(key, _)| *key);
+                if let Some(oldest) = oldest {
+                    peers.remove(&oldest);
+                }
+            }
+        }
+        let entry = peers.entry(key).or_insert((0, now));
+        if now.saturating_duration_since(entry.1) >= AUTH_FAILURE_WINDOW {
+            *entry = (0, now);
+        }
+        entry.0 = entry.0.saturating_add(1);
+    }
+
+    /// A peer that presented the right token starts again from zero.
+    pub fn clear(&self, peer: IpAddr) {
+        let mut peers = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+        peers.remove(&peer_key(peer));
     }
 }
 
@@ -256,7 +331,12 @@ pub fn websocket_accept_key(client_key: &str) -> String {
     base64_encode(&sha1_digest(combined.as_bytes()))
 }
 
-fn handshake(stream: &mut TcpStream, policy: &WsPolicy) -> io::Result<()> {
+fn handshake(
+    stream: &mut TcpStream,
+    policy: &WsPolicy,
+    limiter: &AuthLimiter,
+    peer: IpAddr,
+) -> io::Result<()> {
     let deadline = Instant::now() + HANDSHAKE_DEADLINE;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
 
@@ -294,6 +374,9 @@ fn handshake(stream: &mut TcpStream, policy: &WsPolicy) -> io::Result<()> {
     let key = match check_handshake_request(&text, policy.token.as_deref()) {
         Ok(key) => key,
         Err(reject) => {
+            if reject == Reject::Unauthorized {
+                limiter.record_failure(peer, Instant::now());
+            }
             let _ = stream.write_all(reject.response());
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -302,6 +385,9 @@ fn handshake(stream: &mut TcpStream, policy: &WsPolicy) -> io::Result<()> {
         }
     };
 
+    if policy.token.is_some() {
+        limiter.clear(peer);
+    }
     let accept = websocket_accept_key(key);
     let response = format!(
         "HTTP/1.1 101 Switching Protocols\r\n\
@@ -473,6 +559,7 @@ impl WsHub {
         let client_count = Arc::new(AtomicUsize::new(0));
         let live = Arc::new(AtomicUsize::new(0));
         let policy = Arc::new(policy);
+        let limiter = Arc::new(AuthLimiter::default());
 
         let stop_bg = Arc::clone(&stop);
         let clients_bg = Arc::clone(&clients);
@@ -480,6 +567,7 @@ impl WsHub {
         let keyframe_cb = Arc::clone(&on_need_keyframe);
         let live_bg = Arc::clone(&live);
         let policy_bg = Arc::clone(&policy);
+        let limiter_bg = Arc::clone(&limiter);
 
         let accept_thread = thread::Builder::new()
             .name(format!("jff-ws-{}", addr.port()))
@@ -498,9 +586,16 @@ impl WsHub {
                             break;
                         }
                         match listener.accept() {
-                            Ok((mut stream, _peer)) => {
-                                // Refuse before spending a thread: streaming slots are full, or
-                                // too many connections are still in the handshake.
+                            Ok((mut stream, peer)) => {
+                                // Refuse before spending a thread: this peer has presented too
+                                // many wrong tokens, streaming slots are full, or too many
+                                // connections are still in the handshake.
+                                if limiter_bg.is_locked(peer.ip(), Instant::now()) {
+                                    let _ = stream.write_all(
+                                        b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nConnection: close\r\n\r\n",
+                                    );
+                                    continue;
+                                }
                                 if count_bg.load(Ordering::Relaxed) >= policy_bg.max_clients
                                     || live_bg.load(Ordering::Relaxed)
                                         >= policy_bg.max_clients + MAX_PENDING_HANDSHAKES
@@ -512,6 +607,8 @@ impl WsHub {
                                 }
                                 spawn_ws_client(
                                     stream,
+                                    peer.ip(),
+                                    &limiter_bg,
                                     &stop_bg,
                                     &clients_bg,
                                     &count_bg,
@@ -610,6 +707,8 @@ impl Drop for WsHub {
 
 fn spawn_ws_client(
     mut stream: TcpStream,
+    peer: IpAddr,
+    limiter: &Arc<AuthLimiter>,
     stop: &Arc<AtomicBool>,
     clients: &Arc<Mutex<Vec<Arc<ClientSlot>>>>,
     count: &Arc<AtomicUsize>,
@@ -628,6 +727,7 @@ fn spawn_ws_client(
     live.fetch_add(1, Ordering::Relaxed);
     let live_guard = LiveGuard(Arc::clone(live));
     let policy = Arc::clone(policy);
+    let limiter = Arc::clone(limiter);
     let stop = Arc::clone(stop);
     let clients = Arc::clone(clients);
     let count = Arc::clone(count);
@@ -637,7 +737,7 @@ fn spawn_ws_client(
         .name("jff-ws-client".to_string())
         .spawn(move || {
             let _live = live_guard;
-            if handshake(&mut stream, &policy).is_err() {
+            if handshake(&mut stream, &policy, &limiter, peer).is_err() {
                 return;
             }
             let Ok(mut reader) = stream.try_clone() else {
