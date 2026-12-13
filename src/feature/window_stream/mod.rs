@@ -41,7 +41,7 @@ use crate::state::JffState;
 
 use self::ffi::Encoder;
 use self::h264::{encode_ipc_header, EncodedAu, HeaderCache, FLAG_EOS, FLAG_KEYFRAME};
-use self::ws::WsHub;
+use self::ws::{WsHub, WsPolicy};
 
 const RING_SLOTS: usize = 3;
 const DEFAULT_FPS: u32 = 60;
@@ -83,6 +83,18 @@ pub enum StreamMode {
     WebSocket { bind: SocketAddr, detach: bool },
 }
 
+/// Where the WebSocket token comes from (`token=` on `window-stream`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TokenSpec {
+    /// No token: any client that can reach the port and is not a browser page may watch.
+    /// Only ever chosen for a loopback address.
+    None,
+    /// jff makes a random one and reports it (and a ready-made `url`) in the reply.
+    Auto,
+    /// The caller's own secret.
+    Fixed(String),
+}
+
 /// Options parsed from `window-stream ID [OPTIONS...]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamOptions {
@@ -100,6 +112,8 @@ pub struct StreamOptions {
     pub codec: StreamCodec,
     /// IPC binary stream or standalone RFC 6455 WebSocket server.
     pub mode: StreamMode,
+    /// Shared secret for a WebSocket stream. Meaningless for IPC streams.
+    pub ws_token: TokenSpec,
 }
 
 impl Default for StreamOptions {
@@ -112,17 +126,34 @@ impl Default for StreamOptions {
             max_size: None,
             codec: StreamCodec::Auto,
             mode: StreamMode::Ipc(StreamFormat::Framed),
+            ws_token: TokenSpec::None,
         }
     }
 }
 
-/// Parse `HOST:PORT` or `PORT` for `ws=...`.
+/// Parse `HOST:PORT` or `PORT` for `ws=...`. A bare port listens on loopback only: a stream of
+/// a window is a picture of the user's screen, so reaching it from the network has to be asked
+/// for by naming the address (`0.0.0.0:PORT`), and then a token is required.
 pub fn parse_ws_addr(spec: &str) -> Result<SocketAddr, String> {
     if let Ok(port) = spec.parse::<u16>() {
-        return Ok(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port));
+        return Ok(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
     }
     spec.parse::<SocketAddr>()
         .map_err(|_| format!("{spec:?} is not a port or HOST:PORT address"))
+}
+
+/// A `token=` value: 16 to 128 characters that survive a URL query unescaped.
+pub fn parse_ws_token(value: &str) -> Result<TokenSpec, String> {
+    if value == "auto" {
+        return Ok(TokenSpec::Auto);
+    }
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~');
+    if !(16..=128).contains(&value.len()) || !value.chars().all(allowed) {
+        return Err(
+            "token must be `auto` or 16 to 128 characters from A-Z a-z 0-9 - . _ ~".to_string(),
+        );
+    }
+    Ok(TokenSpec::Fixed(value.to_string()))
 }
 
 /// Parse `WxH` for `max=WxH`.
@@ -176,6 +207,7 @@ pub fn parse_stream_options(words: &[&str]) -> Result<StreamOptions, String> {
     let mut ws_bind: Option<SocketAddr> = None;
     let mut ipc_format: Option<StreamFormat> = None;
     let mut detach = false;
+    let mut ws_token = TokenSpec::None;
 
     for &word in rest {
         if word == "detach" {
@@ -236,6 +268,9 @@ pub fn parse_stream_options(words: &[&str]) -> Result<StreamOptions, String> {
             "ws" => {
                 ws_bind = Some(parse_ws_addr(value)?);
             }
+            "token" => {
+                ws_token = parse_ws_token(value)?;
+            }
             _ => return Err(format!("unknown window-stream option {key:?}")),
         }
     }
@@ -249,6 +284,16 @@ pub fn parse_stream_options(words: &[&str]) -> Result<StreamOptions, String> {
     if detach && ws_bind.is_none() {
         return Err("detach only applies to ws= streams".to_string());
     }
+    if ws_token != TokenSpec::None && ws_bind.is_none() {
+        return Err("token only applies to ws= streams".to_string());
+    }
+    // Reachable from other machines: a token is not optional.
+    if let Some(bind) = ws_bind {
+        if !bind.ip().is_loopback() && ws_token == TokenSpec::None {
+            ws_token = TokenSpec::Auto;
+        }
+    }
+    opts.ws_token = ws_token;
     opts.mode = match ws_bind {
         Some(bind) => StreamMode::WebSocket { bind, detach },
         None => StreamMode::Ipc(ipc_format.unwrap_or(StreamFormat::Framed)),
@@ -897,20 +942,42 @@ impl JffState {
 
         let (ws_hub, ipc_delivery, json_reply, detach) = match opts.mode {
             StreamMode::WebSocket { bind, detach } => {
+                let token = match &opts.ws_token {
+                    TokenSpec::None => None,
+                    TokenSpec::Auto => Some(
+                        ws::random_token()
+                            .map_err(|err| format!("could not make a WebSocket token: {err}"))?,
+                    ),
+                    TokenSpec::Fixed(token) => Some(token.clone()),
+                };
+                let policy = WsPolicy {
+                    token: token.clone(),
+                    ..WsPolicy::default()
+                };
                 let hub = Arc::new(
-                    WsHub::bind(bind, Arc::clone(&on_need_keyframe))
+                    WsHub::bind_with(bind, policy, Arc::clone(&on_need_keyframe))
                         .map_err(|err| format!("could not bind WebSocket {bind}: {err}"))?,
                 );
                 let local = hub.local_addr();
+                // The token is URL-safe (see `parse_ws_token`, `random_token`), so it goes into
+                // the query as is. `url` is the one address a client has to be given.
+                let url = match &token {
+                    Some(token) => format!("ws://{local}/?token={token}"),
+                    None => format!("ws://{local}"),
+                };
+                let token_json = token
+                    .as_deref()
+                    .map_or_else(|| "null".to_string(), json_str);
                 let reply = format!(
-                    "{{\"ok\":true,\"stream\":\"websocket\",\"stream_id\":{stream_id},\"id\":{window_id},\"listen\":{},\"port\":{},\"url\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{gpu},\"encoder\":{}}}\n",
+                    "{{\"ok\":true,\"stream\":\"websocket\",\"stream_id\":{stream_id},\"id\":{window_id},\"listen\":{},\"port\":{},\"url\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{gpu},\"encoder\":{},\"token\":{}}}\n",
                     json_str(&local.to_string()),
                     local.port(),
-                    json_str(&format!("ws://{local}")),
+                    json_str(&url),
                     out_size.0,
                     out_size.1,
                     opts.fps,
                     json_str(&encoder_name),
+                    token_json,
                 );
                 let mut w = conn
                     .try_clone()

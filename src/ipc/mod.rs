@@ -97,7 +97,7 @@
 //!                            the word `own` follows the size: then it is the window alone
 //!                            at $XDG_RUNTIME_DIR/jff-wm/thumbs/thumb-ID.png, for panel previews,
 //!                            reply {"ok":true,"path":...,"width":...,"height":...}
-//! window-stream ID|focused [fps=N] [bitrate=KBPS] [qp=N] [max=WxH] [codec=auto|vaapi|x264] [format=framed|raw] [ws=[HOST:]PORT] [detach]
+//! window-stream ID|focused [fps=N] [bitrate=KBPS] [qp=N] [max=WxH] [codec=auto|vaapi|x264] [format=framed|raw] [ws=[HOST:]PORT] [token=auto|SECRET] [detach]
 //!                            stream a window as H.264 Annex-B Access Units (SPS/PPS + IDR on keyframes,
 //!                            zero B-frames) using GPU VAAPI dmabuf encoding when available (with CPU
 //!                            libx264 fallback). Without `ws=`, replies with one JSON line and then
@@ -105,7 +105,15 @@
 //!                            each AU with 20 bytes: `[u32 BE len][u32 BE flags][u16 BE w][u16 BE h][u64 BE pts_us]`,
 //!                            `format=raw` writes raw Annex-B bytes). With `ws=`, starts an RFC 6455
 //!                            Binary WebSocket server sending one H.264 AU per binary frame and keeps
-//!                            the connection open until closed (or exits immediately with `detach`)
+//!                            the connection open until closed (or exits immediately with `detach`).
+//!                            A bare `ws=PORT` listens on 127.0.0.1 only. A stream reachable from
+//!                            the network (`ws=0.0.0.0:PORT`, any non-loopback HOST) always needs a
+//!                            token: `token=auto` (the default there) makes a random one, or give
+//!                            your own, 16-128 chars from A-Z a-z 0-9 - . _ ~ (it shows up in `ps`,
+//!                            so prefer `auto`). The reply carries `token` and a `url` that already
+//!                            holds it (`ws://HOST:PORT/?token=...`), clients may instead send
+//!                            `Authorization: Bearer TOKEN`. Requests with an `Origin` header
+//!                            (browser pages) are always refused, at most 4 clients stream at once.
 //! window-streams             list active `window-stream` sessions as JSON
 //! window-stream-stop [ID|all]  stop one active `window-stream` (by stream id or window id), or all
 //! clipboard-history          the copies jff keeps of the clipboard, newest first (see `clipboard { history N }`)

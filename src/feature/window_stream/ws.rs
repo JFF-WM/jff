@@ -11,7 +11,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::event::{poll, PollFd, PollFlags};
 
@@ -20,6 +20,127 @@ use super::h264::EncodedAu;
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_HTTP_HEADER: usize = 8192;
 const MAX_CLIENT_QUEUE: usize = 4;
+
+/// Streaming clients served at once when the caller does not say otherwise.
+pub const DEFAULT_MAX_CLIENTS: usize = 4;
+/// Connections that may sit in the handshake (not yet streaming) on top of `max_clients`. Each
+/// one holds a thread, so without a cap a flood of idle connections would starve the process.
+const MAX_PENDING_HANDSHAKES: usize = 4;
+/// The whole HTTP upgrade must finish within this. It is a deadline for the handshake, not a
+/// per-read timeout: a peer that trickles one byte at a time cannot hold a thread any longer.
+const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
+
+/// Who may connect and how many at once.
+#[derive(Clone, Debug)]
+pub struct WsPolicy {
+    /// Shared secret a client must present (`Authorization: Bearer TOKEN` or `?token=TOKEN` on the
+    /// request path). `None` means no check, which is only sensible on a loopback address.
+    pub token: Option<String>,
+    /// Streaming clients served at once, further connections get `503`.
+    pub max_clients: usize,
+}
+
+impl Default for WsPolicy {
+    fn default() -> Self {
+        Self {
+            token: None,
+            max_clients: DEFAULT_MAX_CLIENTS,
+        }
+    }
+}
+
+/// Why a WebSocket upgrade request was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reject {
+    /// Not a well-formed `GET` upgrade (`400`).
+    BadRequest,
+    /// Sent by a browser page (`Origin` present) (`403`).
+    Forbidden,
+    /// Missing or wrong token (`401`).
+    Unauthorized,
+}
+
+impl Reject {
+    fn response(self) -> &'static [u8] {
+        match self {
+            Reject::BadRequest => b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n",
+            Reject::Forbidden => b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n",
+            Reject::Unauthorized => {
+                b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\nConnection: close\r\n\r\n"
+            }
+        }
+    }
+}
+
+/// Equality that does not stop at the first differing byte, so response time does not leak how
+/// much of a guessed token was right.
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// 128 random bits as 32 hex digits, from the kernel's CSPRNG.
+pub fn random_token() -> io::Result<String> {
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Judge the HTTP request that opens a WebSocket. Pure, so it is testable without a socket.
+/// Returns the `Sec-WebSocket-Key` when the request may proceed.
+///
+/// A request carrying an `Origin` header is refused whatever the token says: browsers always send
+/// one, so this stops a web page the user has open from reading the stream (cross-site WebSocket
+/// hijacking), including through `127.0.0.1`. Native clients such as `jfconnect` send none.
+pub fn check_handshake_request<'a>(text: &'a str, token: Option<&str>) -> Result<&'a str, Reject> {
+    let mut lines = text.split("\r\n");
+    let mut request_line = lines.next().unwrap_or("").split(' ');
+    if request_line.next() != Some("GET") {
+        return Err(Reject::BadRequest);
+    }
+    let target = request_line.next().ok_or(Reject::BadRequest)?;
+
+    let mut key = None;
+    let mut bearer = None;
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let (name, value) = (name.trim(), value.trim());
+        if name.eq_ignore_ascii_case("origin") {
+            return Err(Reject::Forbidden);
+        } else if name.eq_ignore_ascii_case("sec-websocket-key") {
+            key = Some(value);
+        } else if name.eq_ignore_ascii_case("authorization") {
+            bearer = value
+                .split_once(' ')
+                .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+                .map(|(_, credential)| credential.trim());
+        }
+    }
+    let key = key.filter(|k| !k.is_empty()).ok_or(Reject::BadRequest)?;
+
+    if let Some(expected) = token {
+        let from_query = target.split_once('?').and_then(|(_, query)| {
+            query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("token="))
+        });
+        let presented = [bearer, from_query].into_iter().flatten();
+        if !presented
+            .into_iter()
+            .any(|c| ct_eq(c.as_bytes(), expected.as_bytes()))
+        {
+            return Err(Reject::Unauthorized);
+        }
+    }
+    Ok(key)
+}
 
 /// Bytes the kernel may hold unsent per client (`TCP_NOTSENT_LOWAT`). Keeps congestion visible
 /// to `MAX_CLIENT_QUEUE` instead of hiding seconds of video in the socket send buffer.
@@ -135,13 +256,21 @@ pub fn websocket_accept_key(client_key: &str) -> String {
     base64_encode(&sha1_digest(combined.as_bytes()))
 }
 
-fn handshake(stream: &mut TcpStream) -> io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+fn handshake(stream: &mut TcpStream, policy: &WsPolicy) -> io::Result<()> {
+    let deadline = Instant::now() + HANDSHAKE_DEADLINE;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
 
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 512];
     loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "WebSocket handshake took too long",
+            ));
+        }
+        stream.set_read_timeout(Some(remaining))?;
         let n = stream.read(&mut chunk)?;
         if n == 0 {
             return Err(io::Error::new(
@@ -162,21 +291,15 @@ fn handshake(stream: &mut TcpStream) -> io::Result<()> {
     }
 
     let text = String::from_utf8_lossy(&buf);
-    let mut key: Option<&str> = None;
-    for line in text.split("\r\n").skip(1) {
-        if let Some((name, value)) = line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("sec-websocket-key") {
-                key = Some(value.trim());
-                break;
-            }
+    let key = match check_handshake_request(&text, policy.token.as_deref()) {
+        Ok(key) => key,
+        Err(reject) => {
+            let _ = stream.write_all(reject.response());
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("WebSocket request refused: {reject:?}"),
+            ));
         }
-    }
-    let Some(key) = key.filter(|k| !k.is_empty()) else {
-        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "missing Sec-WebSocket-Key",
-        ));
     };
 
     let accept = websocket_accept_key(key);
@@ -327,8 +450,18 @@ pub struct WsHub {
 }
 
 impl WsHub {
+    /// Listen without a token and with `DEFAULT_MAX_CLIENTS`. Only for loopback addresses and
+    /// tests: anything reachable from the network needs `bind_with` and a token.
     pub fn bind(
         bind_addr: SocketAddr,
+        on_need_keyframe: Arc<dyn Fn() + Send + Sync>,
+    ) -> io::Result<Self> {
+        Self::bind_with(bind_addr, WsPolicy::default(), on_need_keyframe)
+    }
+
+    pub fn bind_with(
+        bind_addr: SocketAddr,
+        policy: WsPolicy,
         on_need_keyframe: Arc<dyn Fn() + Send + Sync>,
     ) -> io::Result<Self> {
         let listener = TcpListener::bind(bind_addr)?;
@@ -338,11 +471,15 @@ impl WsHub {
         let stop = Arc::new(AtomicBool::new(false));
         let clients: Arc<Mutex<Vec<Arc<ClientSlot>>>> = Arc::new(Mutex::new(Vec::new()));
         let client_count = Arc::new(AtomicUsize::new(0));
+        let live = Arc::new(AtomicUsize::new(0));
+        let policy = Arc::new(policy);
 
         let stop_bg = Arc::clone(&stop);
         let clients_bg = Arc::clone(&clients);
         let count_bg = Arc::clone(&client_count);
         let keyframe_cb = Arc::clone(&on_need_keyframe);
+        let live_bg = Arc::clone(&live);
+        let policy_bg = Arc::clone(&policy);
 
         let accept_thread = thread::Builder::new()
             .name(format!("jff-ws-{}", addr.port()))
@@ -361,13 +498,26 @@ impl WsHub {
                             break;
                         }
                         match listener.accept() {
-                            Ok((stream, _peer)) => {
+                            Ok((mut stream, _peer)) => {
+                                // Refuse before spending a thread: streaming slots are full, or
+                                // too many connections are still in the handshake.
+                                if count_bg.load(Ordering::Relaxed) >= policy_bg.max_clients
+                                    || live_bg.load(Ordering::Relaxed)
+                                        >= policy_bg.max_clients + MAX_PENDING_HANDSHAKES
+                                {
+                                    let _ = stream.write_all(
+                                        b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n",
+                                    );
+                                    continue;
+                                }
                                 spawn_ws_client(
                                     stream,
                                     &stop_bg,
                                     &clients_bg,
                                     &count_bg,
                                     &keyframe_cb,
+                                    &policy_bg,
+                                    &live_bg,
                                 );
                             }
                             Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
@@ -464,7 +614,20 @@ fn spawn_ws_client(
     clients: &Arc<Mutex<Vec<Arc<ClientSlot>>>>,
     count: &Arc<AtomicUsize>,
     on_need_keyframe: &Arc<dyn Fn() + Send + Sync>,
+    policy: &Arc<WsPolicy>,
+    live: &Arc<AtomicUsize>,
 ) {
+    /// Counts a connection thread for as long as it lives, also when the spawn itself fails
+    /// (the closure and this guard are then dropped together).
+    struct LiveGuard(Arc<AtomicUsize>);
+    impl Drop for LiveGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    live.fetch_add(1, Ordering::Relaxed);
+    let live_guard = LiveGuard(Arc::clone(live));
+    let policy = Arc::clone(policy);
     let stop = Arc::clone(stop);
     let clients = Arc::clone(clients);
     let count = Arc::clone(count);
@@ -473,7 +636,8 @@ fn spawn_ws_client(
     let _ = thread::Builder::new()
         .name("jff-ws-client".to_string())
         .spawn(move || {
-            if handshake(&mut stream).is_err() {
+            let _live = live_guard;
+            if handshake(&mut stream, &policy).is_err() {
                 return;
             }
             let Ok(mut reader) = stream.try_clone() else {
@@ -490,6 +654,12 @@ fn spawn_ws_client(
             });
             {
                 let mut guard = clients.lock().unwrap_or_else(|e| e.into_inner());
+                // Several handshakes can finish together, so the cap is enforced here too.
+                if guard.len() >= policy.max_clients {
+                    drop(guard);
+                    let _ = write_ws_frame(&mut stream, 0x8, &[]);
+                    return;
+                }
                 guard.push(Arc::clone(&slot));
                 count.store(guard.len(), Ordering::Relaxed);
             }
