@@ -120,7 +120,13 @@ impl JffState {
                 continue;
             };
             let before = track.detector.published();
+            let gave_up_before = track.detector.gave_up();
             let after = track.detector.poll(now, live);
+            if track.detector.gave_up() && !gave_up_before {
+                tracing::info!(
+                    "content-frame-rate auto: the rate keeps changing, leaving the monitor at its own rate until the window is out of fullscreen"
+                );
+            }
             tracing::debug!(
                 "content-frame-rate auto: root={id} covering={covering} live={live} measured={:?} published={after:?} surfaces(id,commits,hz)={:?}",
                 track.detector.detect(now),

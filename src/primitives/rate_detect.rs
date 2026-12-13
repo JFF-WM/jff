@@ -9,6 +9,11 @@
 //! standard one. It must hold for [`ACQUIRE`] before it is published, a different one for
 //! [`SWITCH`] before it replaces the published one, and once detection fails or the window leaves
 //! fullscreen the published rate is kept for [`RELEASE`] and then dropped.
+//!
+//! A source whose rate wanders (a stream that goes from 24 to 75 as its encoder and the network
+//! allow) would switch the monitor again and again. After [`FLAP_CHANGES`] changes of the
+//! published rate within [`FLAP_SPAN`] the detector gives up: the monitor goes back to its own
+//! rate and stays there until the window has been out of detection for [`GIVE_UP_RESET`].
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
@@ -50,6 +55,14 @@ pub const SWITCH: Duration = Duration::from_secs(3);
 const HOLD_BAND: f64 = 0.25;
 /// How long the published rate outlives the detection.
 pub const RELEASE: Duration = Duration::from_secs(4);
+/// Changes of the published rate (a rate coming, going or switching) that are let through within
+/// [`FLAP_SPAN`]. The next one makes the detector give up.
+pub const FLAP_CHANGES: usize = 2;
+/// The span the changes are counted over.
+pub const FLAP_SPAN: Duration = Duration::from_secs(180);
+/// How long detection must be off (the window not fullscreen, or stating a rate) before a
+/// detector that gave up, and its count of changes, start over.
+pub const GIVE_UP_RESET: Duration = Duration::from_secs(10);
 /// Commits closer than this are one (a window and its subsurface committing together).
 const SAME_EVENT: Duration = Duration::from_micros(500);
 /// Most commits kept.
@@ -70,6 +83,12 @@ pub struct RateDetector {
     published: Option<FrameRate>,
     candidate: Option<(FrameRate, Duration)>,
     lost_since: Option<Duration>,
+    /// When the published rate last changed, newest last.
+    changes: VecDeque<Duration>,
+    /// Too many changes: nothing is published until the reset.
+    gave_up: bool,
+    /// Since when detection has been off.
+    off_since: Option<Duration>,
 }
 
 impl RateDetector {
@@ -98,6 +117,29 @@ impl RateDetector {
             && self.published.is_none()
             && self.candidate.is_none()
             && self.lost_since.is_none()
+            && self.changes.is_empty()
+            && !self.gave_up
+    }
+
+    /// Whether the rate kept changing and detection stopped for this window.
+    pub fn gave_up(&self) -> bool {
+        self.gave_up
+    }
+
+    /// Change the published rate to `to`, unless it changed too often lately: then it goes back
+    /// to none and detection stops (see [`FLAP_CHANGES`]).
+    fn set_published(&mut self, now: Duration, to: Option<FrameRate>) {
+        self.changes
+            .retain(|at| now.saturating_sub(*at) < FLAP_SPAN);
+        self.candidate = None;
+        self.lost_since = None;
+        if self.changes.len() >= FLAP_CHANGES {
+            self.gave_up = true;
+            self.published = None;
+            return;
+        }
+        self.changes.push_back(now);
+        self.published = to;
     }
 
     /// The lowest steady standard rate among the surfaces over the last [`WINDOW`], `None` when
@@ -155,11 +197,20 @@ impl RateDetector {
         self.times
             .retain(|_, times| times.back().is_some_and(|last| *last > from));
         let detected = if live {
+            self.off_since = None;
             self.detect(now)
         } else {
             self.times.clear();
+            let since = *self.off_since.get_or_insert(now);
+            if now.saturating_sub(since) >= GIVE_UP_RESET {
+                self.gave_up = false;
+                self.changes.clear();
+            }
             None
         };
+        if self.gave_up {
+            return None;
+        }
         // 23.976 and 24 (29.97 and 30) cannot be told apart by timing alone: once one is held,
         // the other reading counts as the same.
         let close = |a: FrameRate, b: FrameRate| {
@@ -193,8 +244,7 @@ impl RateDetector {
                     ACQUIRE
                 };
                 if now.saturating_sub(since) >= hold {
-                    self.published = Some(rate);
-                    self.candidate = None;
+                    self.set_published(now, Some(rate));
                 }
             }
             None => {
@@ -206,8 +256,7 @@ impl RateDetector {
                     }
                     let since = *self.lost_since.get_or_insert(now);
                     if now.saturating_sub(since) >= RELEASE {
-                        self.published = None;
-                        self.lost_since = None;
+                        self.set_published(now, None);
                     }
                 }
             }
