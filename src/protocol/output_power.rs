@@ -88,6 +88,11 @@ impl OutputPower {
         self.idle_off.iter().any(|(other, _)| other == output)
     }
 
+    /// Whether no monitor is held awake by an inhibitor or a fullscreen window.
+    pub fn inhibited_is_empty(&self) -> bool {
+        self.inhibited.is_empty()
+    }
+
     /// The monitors an idle inhibitor keeps awake are now `held`. One that was held and is not
     /// any more counts its idle time again from now.
     pub fn set_inhibited(&mut self, held: HashSet<String>) {

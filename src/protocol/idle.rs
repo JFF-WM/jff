@@ -14,6 +14,7 @@ use smithay::wayland::idle_inhibit::IdleInhibitHandler;
 use smithay::wayland::idle_notify::{IdleNotifierHandler, IdleNotifierState};
 use smithay::wayland::seat::WaylandFocus;
 
+use crate::desk::WindowMode;
 use crate::state::JffState;
 
 impl IdleNotifierHandler for JffState {
@@ -38,9 +39,15 @@ impl JffState {
     /// Tell idle tools whether a shown surface keeps the screen awake, and `dpms-timeout` which
     /// monitors it keeps lit (the ones the surface is on). Runs when an inhibitor comes or
     /// goes, and once per event-loop iteration (a window may have moved to another workspace
-    /// or closed). Cheap while nobody inhibits.
+    /// or closed). A focused fullscreen window keeps its monitor lit for `dpms-timeout` too,
+    /// without telling idle tools. Cheap while nobody inhibits.
     pub fn update_idle_inhibited(&mut self) {
-        if self.idle_inhibitors.is_empty() && !self.idle_inhibited {
+        let fullscreen_held = self.focused_fullscreen_monitor();
+        if self.idle_inhibitors.is_empty()
+            && !self.idle_inhibited
+            && fullscreen_held.is_none()
+            && self.output_power.inhibited_is_empty()
+        {
             return;
         }
         self.idle_inhibitors.retain(|surface| surface.is_alive());
@@ -79,8 +86,15 @@ impl JffState {
                 }
             }
         }
-        // Without `dpms-timeout-per-output` an inhibitor keeps every monitor lit.
-        if inhibited && !self.config.dpms_timeout_per_output() {
+        // The monitor of the focused fullscreen window stays lit, `inhibited` (what idle tools
+        // hear) is left as it is.
+        let mut keeps_lit = inhibited;
+        if let Some(output) = fullscreen_held {
+            keeps_lit = true;
+            held.insert(output.name());
+        }
+        // Without `dpms-timeout-per-output` anything that keeps a monitor lit keeps every one lit.
+        if keeps_lit && !self.config.dpms_timeout_per_output() {
             held = all_outputs().collect();
         }
         // A monitor that is let go counts `dpms-timeout` again from this moment.
@@ -90,5 +104,16 @@ impl JffState {
             self.idle_notifier_state.set_is_inhibited(inhibited);
             tracing::debug!("idle inhibited: {inhibited}");
         }
+    }
+
+    /// The monitor of the window that has the keyboard while it is fullscreen, `None` when
+    /// `dpms-timeout` is off, nothing is focused or the window is not fullscreen.
+    fn focused_fullscreen_monitor(&self) -> Option<smithay::output::Output> {
+        self.config.dpms_timeout()?;
+        let window = self.focused_window.as_ref()?;
+        if self.desk.mode_of(|w| w == window) != WindowMode::Fullscreen {
+            return None;
+        }
+        self.window_monitor(window)
     }
 }
