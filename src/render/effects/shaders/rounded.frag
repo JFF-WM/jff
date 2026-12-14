@@ -57,6 +57,9 @@ uniform float alpha_mode;
 // working space, 1.0 being the output's SDR white, with no gamut map. PQ (kind 2) and HLG (kind 3)
 // decode to a fraction of 10000 cd/m², `cm_scale` turns that into the output's units (1.0 for the
 // others). HLG weighs the colors by `cm_src_luma`, the Y row of the surface's primaries.
+// On an SDR output, PQ and HLG light above the output's white is rolled off by `cm_tone` (content
+// peak in cd/m², its PQ code, the code of SDR white over it, the start of the BT.2390 knee; the peak
+// is 0 for none), on the luminance, so the color keeps its hue.
 uniform vec3 cm_r;
 uniform vec3 cm_g;
 uniform vec3 cm_b;
@@ -68,6 +71,7 @@ uniform float cm_reach;
 uniform vec2 cm_black;
 uniform vec3 cm_luma;
 uniform float cm_scale;
+uniform vec4 cm_tone;
 uniform float cm_working;
 uniform float cm_on;
 
@@ -128,6 +132,36 @@ vec3 cm_from_light(vec3 l, vec2 curve) {
         return mix(high, low, step(l, vec3(0.0031308)));
     }
     return pow(l, vec3(1.0 / curve.y));
+}
+
+// Light to SDR white of the output (203 cd/m²), the same number as HDR_REFERENCE_WHITE in
+// primitives/hdr_output.rs.
+const float CM_SDR_WHITE = 203.0;
+
+// Light, as a fraction of 10000 cd/m², to SMPTE ST 2084 code.
+float cm_pq_from_light(float l) {
+    float p = pow(clamp(l, 0.0, 1.0), 0.1593017578125);
+    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
+}
+
+// The BT.2390 roll-off (bt2390_fit in primitives/hdr_output.rs) on the luminance of `c`, 1.0 being
+// SDR white, with SDR white as the peak. The color is scaled by the change in luminance.
+vec3 cm_tone_map(vec3 c) {
+    if (cm_tone.x <= 0.0)
+        return c;
+    float y = dot(cm_luma, c);
+    if (y <= 0.0)
+        return c;
+    float e = cm_pq_from_light(min(y * CM_SDR_WHITE, cm_tone.x) / 10000.0) / cm_tone.y;
+    if (e <= cm_tone.w)
+        return c;
+    float t = (e - cm_tone.w) / (1.0 - cm_tone.w);
+    float t2 = t * t;
+    float t3 = t2 * t;
+    float shaped = (2.0 * t3 - 3.0 * t2 + 1.0) * cm_tone.w + (t3 - 2.0 * t2 + t) * (1.0 - cm_tone.w)
+        + (-2.0 * t3 + 3.0 * t2) * cm_tone.z;
+    float nits = min(10000.0 * cm_pq_to_light(vec3(shaped * cm_tone.y)).x, CM_SDR_WHITE);
+    return c * (nits / CM_SDR_WHITE / y);
 }
 
 // Where the knee of the target volume starts: the same number as KNEE_START in primitives/gamut.rs.
@@ -208,6 +242,7 @@ void main() {
         if (cm_working > 0.5) {
             color.rgb = max(light, 0.0) * color.a;
         } else {
+            light = cm_tone_map(light);
             light = light * cm_black.x + vec3(cm_black.y);
             light = cm_map_gamut(light);
             color.rgb = cm_from_light(light, cm_encode) * color.a;

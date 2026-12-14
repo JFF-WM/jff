@@ -10,6 +10,11 @@
 //! and encoded with the output's curve. Luminance is not scaled: the white of an SDR surface is
 //! the white of the output.
 //!
+//! PQ and HLG light brighter than SDR white does not fit an SDR output either. It is not clipped
+//! channel by channel: the luminance is rolled off with the BT.2390 curve, with SDR white as the
+//! peak to fit to, and the color is scaled along with it, so highlights keep some gradation and
+//! their hue ([`tone_map_light`]).
+//!
 //! Colors the output cannot show are handled by the rendering intent of the surface:
 //! relative colorimetric clips them to the gamut's edge ([`GamutMap::Clip`]), perceptual
 //! desaturates them toward the grey of the same luminance until they fit ([`GamutMap::Compress`]),
@@ -30,11 +35,12 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use super::color::{
-    Chromaticities, ImageDescription, Luminance, NamedPrimaries, NamedTf, RenderIntent,
-    TransferFunction, CHROMA_SCALE, EXPONENT_SCALE, MIN_LUM_SCALE,
+    Chromaticities, ContentLight, ImageDescription, Luminance, NamedPrimaries, NamedTf,
+    RenderIntent, TransferFunction, CHROMA_SCALE, EXPONENT_SCALE, MIN_LUM_SCALE,
 };
 use super::hdr_output::{
-    hlg_display_nits, pq_decode, pq_encode, BT2020_LUMA, HDR_REFERENCE_WHITE, PQ_PEAK,
+    bt2390_fit, bt2390_source_peak, hlg_display_nits, pq_decode, pq_encode, BT2020_LUMA,
+    HDR_REFERENCE_WHITE, PQ_PEAK,
 };
 
 /// A 3x3 matrix, row by row.
@@ -471,6 +477,26 @@ pub fn target_reach(source: &ImageDescription, matrix: &Mat3, luma: [f32; 3]) ->
     reach.is_finite().then_some(reach)
 }
 
+/// Roll the luminance of `light` (output primaries, 1.0 is SDR white) off with the BT.2390 curve,
+/// for content that goes up to `source_peak` cd/m² on an output whose white is
+/// [`HDR_REFERENCE_WHITE`]. The color is scaled by the ratio of the luminance after and before, so
+/// the channels keep their proportions and a highlight does not change hue the way it would if
+/// each channel were clipped on its own. `luma` is the output's Y row. Light is only ever scaled
+/// down, and a `source_peak` that is not above SDR white leaves everything as it is.
+pub fn tone_map_light(light: [f32; 3], luma: [f32; 3], source_peak: f32) -> [f32; 3] {
+    if source_peak <= HDR_REFERENCE_WHITE {
+        return light;
+    }
+    let y = luma[0] * light[0] + luma[1] * light[1] + luma[2] * light[2];
+    if y <= 0.0 {
+        return light;
+    }
+    let mapped =
+        bt2390_fit(y * HDR_REFERENCE_WHITE, source_peak, HDR_REFERENCE_WHITE) / HDR_REFERENCE_WHITE;
+    let ratio = mapped / y;
+    light.map(|v| v * ratio)
+}
+
 /// No black point compensation: gain 1, lift 0.
 const NO_BLACK: [f32; 2] = [1.0, 0.0];
 
@@ -510,6 +536,8 @@ pub struct Conversion {
     pub reach: f32,
     /// Multiplies linear light after the matrix: turns PQ's or HLG's fraction of 10000 cd/m² into the output's white.
     pub scale: f32,
+    /// Peak of the content in cd/m² that [`tone_map_light`] fits under the output's white, after the matrix and `scale`. 0 for none: SDR surfaces, and PQ or HLG content that does not go above SDR white.
+    pub tone: f32,
     /// The output is a linear working space (see [`Conversion::to_working`]): no gamut map and no encode.
     pub working: bool,
 }
@@ -564,6 +592,22 @@ impl Conversion {
         let luma = rgb_to_xyz(&target.primaries).map_or([0.2126, 0.7152, 0.0722], |m| {
             [m[1][0] as f32, m[1][1] as f32, m[1][2] as f32]
         });
+        // Light above SDR white has nowhere to go on an SDR output. What the surface says about
+        // its own peak is what the roll-off is fitted to, else the peak BT.2390 assumes for a
+        // panel this dim.
+        let tone = if decode.is_absolute() && !encode.is_absolute() {
+            let peak = match source.content_light() {
+                ContentLight::Peak(level) => level,
+                _ => bt2390_source_peak(HDR_REFERENCE_WHITE),
+            };
+            if peak > HDR_REFERENCE_WHITE {
+                peak
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
         // Only a mapping that brings colors in gradually has a use for the target volume: the
         // colorimetric intents clip, and say so.
         let map = GamutMap::of(intent);
@@ -591,6 +635,7 @@ impl Conversion {
             luma,
             reach,
             scale,
+            tone,
             working: false,
         })
     }
@@ -644,8 +689,19 @@ impl Conversion {
                 // The relative curves: 1.0 is the surface's white, which is the output's.
                 window_white.map_or(1.0, |white| white.max(1.0) / sdr_white.max(1.0))
             },
+            tone: 0.0,
             working: true,
         }
+    }
+
+    /// The numbers the shader takes for the tone map: the content peak, the PQ code of it, the code of SDR white relative to that, and where the BT.2390 knee starts. All 0 for none. They are what [`bt2390_fit`] works out for each pixel, done once.
+    pub fn tone_params(&self) -> [f32; 4] {
+        if self.tone <= HDR_REFERENCE_WHITE {
+            return [0.0; 4];
+        }
+        let source = pq_encode(self.tone / PQ_PEAK);
+        let max_lum = pq_encode(HDR_REFERENCE_WHITE / PQ_PEAK) / source;
+        [self.tone, source, max_lum, (1.5 * max_lum - 0.5).max(0.0)]
     }
 
     /// The shader on one color: straight (not premultiplied) values of the surface in, values
@@ -659,6 +715,7 @@ impl Conversion {
         if self.working {
             return mapped.map(|v| v.max(0.0));
         }
+        let mapped = tone_map_light(mapped, self.luma, self.tone);
         let [gain, lift] = self.black;
         let mapped = mapped.map(|v| v * gain + lift);
         let mapped = match self.map {
@@ -681,6 +738,7 @@ impl Conversion {
             value.to_bits().hash(&mut hasher);
         }
         self.scale.to_bits().hash(&mut hasher);
+        self.tone.to_bits().hash(&mut hasher);
         self.working.hash(&mut hasher);
         for value in self
             .decode

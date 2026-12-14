@@ -842,6 +842,22 @@ fn the_shader_has_the_knee_the_rust_has() {
 }
 
 #[test]
+fn the_shader_has_the_tone_map_the_rust_has() {
+    let shader = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/render/effects/shaders/rounded.frag"
+    ));
+    assert!(
+        shader.contains(&format!(
+            "const float CM_SDR_WHITE = {:?};",
+            jff_wm::primitives::hdr_output::HDR_REFERENCE_WHITE
+        )),
+        "rounded.frag and HDR_REFERENCE_WHITE disagree"
+    );
+    assert!(shader.contains("uniform vec4 cm_tone;"));
+}
+
+#[test]
 fn the_gamut_map_names_round_trip() {
     for name in GamutMap::NAMES {
         assert_eq!(GamutMap::from_name(name).unwrap().name(), name);

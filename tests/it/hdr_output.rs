@@ -3,9 +3,9 @@
 use jff_wm::primitives::color::{
     ContentLight, ImageDescription, Luminance, NamedPrimaries, NamedTf, TransferFunction,
 };
-use jff_wm::primitives::gamut::{Conversion, Curve, GamutMap};
+use jff_wm::primitives::gamut::{tone_map_light, Conversion, Curve, GamutMap};
 use jff_wm::primitives::hdr_output::{
-    bt2390_source_peak, bt2390_tone_map, contrast_curve, dither_noise, fitted_tone_map,
+    bt2390_fit, bt2390_source_peak, bt2390_tone_map, contrast_curve, dither_noise, fitted_tone_map,
     frame_content_peak, hlg_display_nits, hlg_inverse_oetf, lift_black, low_headroom, pq_decode,
     pq_encode, saturate, set_black_level, tone_map, FinalPass, SdrTransfer, ToneMap, WindowSdr,
     BT2020_LUMA, BT2390_SOURCE_PEAK, DEFAULT_GAMUT_MAP, DEFAULT_SDR_WHITE, HDR_PEAK_RANGE,
@@ -202,24 +202,186 @@ fn the_conversion_tag_tells_working_and_output_apart() {
     );
 }
 
-#[test]
-fn a_pq_surface_on_an_sdr_output_is_clipped_at_reference_white() {
-    let mut description = ImageDescription::srgb();
-    description.primaries = NamedPrimaries::Bt2020.chromaticities();
-    description.tf = TransferFunction::Named(NamedTf::St2084Pq);
-    description.luminance = Luminance::PQ;
-    let to_srgb = Conversion::to_output(
-        &description,
+fn pq_to_srgb(description: &ImageDescription) -> Conversion {
+    Conversion::to_output(
+        description,
         &ImageDescription::srgb(),
         jff_wm::primitives::color::RenderIntent::Relative,
         false,
     )
-    .unwrap();
-    // 203 cd/m² grey is white on the SDR output, 100 cd/m² is a darker grey
-    close(to_srgb.apply([pq(203.0); 3]), [1.0; 3], 5e-3);
-    let dim = to_srgb.apply([pq(100.0); 3]);
-    assert!(dim[0] > 0.5 && dim[0] < 0.85);
+    .unwrap()
+}
+
+#[test]
+fn a_pq_surface_on_an_sdr_output_is_rolled_off_toward_white() {
+    let to_srgb = pq_to_srgb(&pq_description());
+    // With no peak stated the roll-off is fitted to 1000 cd/m², which ends on the output's white.
+    close(to_srgb.apply([pq(1000.0); 3]), [1.0; 3], 5e-3);
+    close(to_srgb.apply([pq(4000.0); 3]), [1.0; 3], 5e-3);
+    // Below the knee nothing moves: 50 cd/m² is a quarter of SDR white in light.
+    let dim = to_srgb.apply([pq(50.0); 3]);
+    assert!(
+        (dim[0] - Curve::Srgb.encode(50.0 / 203.0)).abs() < 2e-3,
+        "{dim:?}"
+    );
+    // The BT.2390 curve is fitted to SDR white as the peak, so reference white itself lands under
+    // the output's white instead of on it.
+    let reference = to_srgb.apply([pq(203.0); 3]);
+    assert!(reference[0] > 0.85 && reference[0] < 0.95, "{reference:?}");
     assert_eq!(to_srgb.apply([0.0; 3]), [0.0; 3]);
+}
+
+#[test]
+fn highlights_above_sdr_white_keep_their_gradation_on_an_sdr_output() {
+    let to_srgb = pq_to_srgb(&pq_description());
+    let steps = [100.0, 203.0, 300.0, 500.0, 700.0, 900.0];
+    let encoded: Vec<f32> = steps
+        .iter()
+        .map(|&n| to_srgb.apply([pq(n); 3])[0])
+        .collect();
+    for pair in encoded.windows(2) {
+        assert!(pair[1] > pair[0], "{encoded:?}");
+    }
+    // Without the roll-off everything from 203 cd/m² up is the same white.
+    assert!(
+        encoded[3] > encoded[1] + 0.03 && encoded[5] < 1.0,
+        "{encoded:?}"
+    );
+}
+
+#[test]
+fn the_roll_off_keeps_the_hue_of_a_bright_color() {
+    // Linear light of a bright orange in the output's primaries, 1.0 is SDR white: the red channel
+    // is far above white, so clipping each channel would turn it yellow.
+    let light = [3.0, 1.2, 0.3];
+    let luma = [0.2126, 0.7152, 0.0722];
+    let mapped = tone_map_light(light, luma, 1000.0);
+    for channel in 1..3 {
+        assert!(
+            (mapped[channel] / mapped[0] - light[channel] / light[0]).abs() < 1e-5,
+            "{mapped:?}"
+        );
+    }
+    assert!(mapped[0] < light[0]);
+    let y = |c: [f32; 3]| luma[0] * c[0] + luma[1] * c[1] + luma[2] * c[2];
+    let expected = bt2390_fit(y(light) * 203.0, 1000.0, 203.0) / 203.0;
+    assert!(
+        (y(mapped) - expected).abs() < 1e-4,
+        "{} vs {expected}",
+        y(mapped)
+    );
+}
+
+#[test]
+fn the_roll_off_only_ever_scales_light_down_and_leaves_the_dark_alone() {
+    let luma = [0.2126, 0.7152, 0.0722];
+    assert_eq!(
+        tone_map_light([0.1, 0.2, 0.05], luma, 1000.0),
+        [0.1, 0.2, 0.05]
+    );
+    assert_eq!(tone_map_light([0.0; 3], luma, 1000.0), [0.0; 3]);
+    for step in 1..=60 {
+        let light = [step as f32 * 0.1; 3];
+        let mapped = tone_map_light(light, luma, 1000.0);
+        assert!(
+            mapped[0] <= light[0] + 1e-6 && mapped[0] <= 1.0 + 1e-5,
+            "{light:?}"
+        );
+    }
+    // Content that does not go above SDR white has nothing to roll off.
+    assert_eq!(
+        tone_map_light([2.0, 1.0, 0.5], luma, 203.0),
+        [2.0, 1.0, 0.5]
+    );
+}
+
+#[test]
+fn the_roll_off_is_fitted_to_the_peak_the_surface_states() {
+    let mut stated = pq_description();
+    stated.max_cll = Some(400);
+    let conversion = pq_to_srgb(&stated);
+    assert_eq!(conversion.tone, 400.0);
+    // What it says is its brightest ends on white, with less compression below than for 1000.
+    close(conversion.apply([pq(400.0); 3]), [1.0; 3], 5e-3);
+    let unstated = pq_to_srgb(&pq_description());
+    assert_eq!(unstated.tone, bt2390_source_peak(203.0));
+    assert!(conversion.apply([pq(300.0); 3])[0] > unstated.apply([pq(300.0); 3])[0]);
+}
+
+#[test]
+fn pq_that_stays_under_sdr_white_is_not_tone_mapped() {
+    let mut dim = pq_description();
+    dim.max_cll = Some(150);
+    assert_eq!(pq_to_srgb(&dim).tone, 0.0);
+    assert_eq!(pq_to_srgb(&dim).tone_params(), [0.0; 4]);
+}
+
+#[test]
+fn only_pq_and_hlg_on_an_sdr_output_are_tone_mapped() {
+    assert!(pq_to_srgb(&pq_description()).tone > 0.0);
+    let mut hlg = pq_description();
+    hlg.tf = TransferFunction::Named(NamedTf::Hlg);
+    hlg.luminance = Luminance::HLG;
+    assert_eq!(pq_to_srgb(&hlg).tone, bt2390_source_peak(203.0));
+    // The surfaces that are relative to their own white have no light above the output's.
+    let mut p3 = ImageDescription::srgb();
+    p3.primaries = NamedPrimaries::DisplayP3.chromaticities();
+    let to_srgb = Conversion::between(&p3, &ImageDescription::srgb()).unwrap();
+    assert_eq!(to_srgb.tone, 0.0);
+    let mut scrgb = ImageDescription::srgb();
+    scrgb.tf = TransferFunction::Named(NamedTf::ExtLinear);
+    scrgb.luminance = Luminance::SCRGB;
+    assert_eq!(
+        Conversion::between(&scrgb, &ImageDescription::srgb())
+            .unwrap()
+            .tone,
+        0.0
+    );
+    // And an HDR output has its own tone map in the final pass, which this must not do twice.
+    assert_eq!(Conversion::to_working(&pq_description(), 203.0).tone, 0.0);
+}
+
+#[test]
+fn the_shader_gets_the_numbers_bt2390_fit_works_out() {
+    let conversion = pq_to_srgb(&pq_description());
+    let [peak, source, max_lum, knee] = conversion.tone_params();
+    assert_eq!(peak, 1000.0);
+    assert!((source - pq(1000.0)).abs() < 1e-6);
+    assert!((max_lum - pq(203.0) / pq(1000.0)).abs() < 1e-6);
+    assert!((knee - (1.5 * max_lum - 0.5)).abs() < 1e-6);
+    // The shader's arithmetic, written out with those numbers, gives what the Rust gives.
+    for nits in [60.0f32, 120.0, 203.0, 400.0, 800.0, 1000.0, 3000.0] {
+        let e = pq(nits.min(peak)) / source;
+        let shaped = if e <= knee {
+            None
+        } else {
+            let t = (e - knee) / (1.0 - knee);
+            let (t2, t3) = (t * t, t * t * t);
+            Some(
+                (2.0 * t3 - 3.0 * t2 + 1.0) * knee
+                    + (t3 - 2.0 * t2 + t) * (1.0 - knee)
+                    + (-2.0 * t3 + 3.0 * t2) * max_lum,
+            )
+        };
+        let from_params =
+            shaped.map_or(nits, |code| (pq_decode(code * source) * PQ_PEAK).min(203.0));
+        let expected = bt2390_fit(nits, 1000.0, 203.0);
+        assert!(
+            (from_params - expected).abs() < 1e-2 * expected.max(1.0),
+            "{nits}"
+        );
+    }
+}
+
+#[test]
+fn the_tag_follows_the_tone_map() {
+    let with = pq_to_srgb(&pq_description());
+    let mut stated = pq_description();
+    stated.max_cll = Some(4000);
+    assert_ne!(with.tag(), pq_to_srgb(&stated).tag());
+    let mut off = with;
+    off.tone = 0.0;
+    assert_ne!(with.tag(), off.tag());
 }
 
 #[test]
@@ -365,10 +527,16 @@ fn an_hlg_surface_on_an_sdr_output_is_scaled_to_its_white() {
     description.tf = TransferFunction::Named(NamedTf::Hlg);
     description.luminance = Luminance::HLG;
     let conversion = Conversion::between(&description, &ImageDescription::srgb()).unwrap();
-    // reference white is SDR white (203 cd/m² is the white of the output, see PQ)
+    // Reference white (signal 0.75, 203 cd/m²) is just under the output's white, the BT.2390
+    // curve being fitted to SDR white as its peak (see the PQ test), and the top of the signal is
+    // rolled off onto it.
     let out = conversion.apply([0.75; 3]);
-    let white_encoded = Curve::Srgb.encode(1.0);
-    assert!((out[0] - white_encoded).abs() < 0.01, "{out:?}");
+    assert!(out[0] > 0.85 && out[0] < 0.95, "{out:?}");
+    close(
+        conversion.apply([1.0; 3]),
+        [Curve::Srgb.encode(1.0); 3],
+        1e-3,
+    );
 }
 
 #[test]
