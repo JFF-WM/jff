@@ -249,6 +249,8 @@ pub struct HiddenLayer {
 pub enum Under {
     Window(Window, WlSurface, Point<f64, Logical>),
     Layer(LayerSurface, WlSurface, Point<f64, Logical>),
+    /// A picture-in-picture surface (`xdg_pip.rs`): always on top, never takes the focus.
+    Pip(WlSurface, Point<f64, Logical>),
 }
 
 /// [`JffState::layer_under`] over `outputs`, in the space they are placed in.
@@ -842,9 +844,12 @@ impl JffState {
             .collect()
     }
 
-    /// What's at `pos`, front to back: overlay and top layers, windows, bottom and background
-    /// layers.
+    /// What's at `pos`, front to back: picture-in-picture surfaces, overlay and top layers,
+    /// windows, bottom and background layers.
     pub fn under(&self, pos: Point<f64, Logical>) -> Option<Under> {
+        if let Some((surface, loc)) = self.pip_under(pos) {
+            return Some(Under::Pip(surface, loc));
+        }
         // Layers a fullscreen window covers can't take the pointer either.
         let fullscreen = self.fullscreen_rects();
         let above: &[Layer] = match fullscreen
@@ -898,6 +903,7 @@ impl JffState {
                 && !self.is_frozen(&surface))
             .then_some((surface, loc)),
             Under::Layer(_, surface, loc) => (!self.is_frozen(&surface)).then_some((surface, loc)),
+            Under::Pip(surface, loc) => (!self.is_frozen(&surface)).then_some((surface, loc)),
         })?;
         Some((surface, loc))
     }

@@ -3375,7 +3375,7 @@ impl JffState {
                     popup: surface != layer.wl_surface(),
                 }
             }
-            None => ClickTarget::None,
+            Some(Under::Pip(..)) | None => ClickTarget::None,
         };
         self.pending_events.push(Event::Click(ClickInfo {
             button,

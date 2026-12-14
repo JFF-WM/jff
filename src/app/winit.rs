@@ -409,6 +409,14 @@ impl JffState {
                         self.config.blur_layers(),
                         self.config.popup_radius(),
                     ));
+                    // picture-in-picture surfaces, above the windows
+                    elements.extend(crate::protocol::xdg_pip::pip_elements(
+                        &mut *renderer,
+                        &self.xdg_pip,
+                        output_rect(output),
+                        origin,
+                        scale,
+                    ));
                     // popups of layers below the windows still draw above them
                     elements.extend(layer_popup_elements(
                         &mut *renderer,

@@ -29,6 +29,8 @@ pub(super) struct Scene<'a> {
     pub desk: &'a Desk<Window>,
     pub config: &'a Config,
     pub session_lock: &'a crate::protocol::session_lock::SessionLock,
+    /// The picture-in-picture surfaces, drawn above the windows.
+    pub pips: &'a crate::protocol::xdg_pip::XdgPip,
     /// The window the user works in.
     pub focused: Option<&'a Window>,
     /// An area screenshot is open on this monitor.
@@ -89,6 +91,7 @@ pub(super) fn collect_scene_elements(
         desk,
         config,
         session_lock,
+        pips,
         focused,
         frozen,
         overview,
@@ -298,6 +301,16 @@ pub(super) fn collect_scene_elements(
             config.blur_layers(),
             config.popup_radius(),
         ));
+        // picture-in-picture surfaces: above the windows, below the top and overlay layers
+        if !(direct_scanout || hdr_scanout_try.is_some()) {
+            elements.extend(crate::protocol::xdg_pip::pip_elements(
+                &mut *renderer,
+                pips,
+                rect,
+                origin,
+                scale,
+            ));
+        }
         // popups of layers below the windows draw above them, except over a fullscreen
         // window: only the overlay layer is in front of that
         if !(direct_scanout || hdr_scanout_try.is_some()) {

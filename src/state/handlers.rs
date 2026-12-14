@@ -129,6 +129,14 @@ impl CompositorHandler for JffState {
             }
             self.fit_to_output_once(&root);
             self.recenter_settling_dialog(&root);
+        } else if self.xdg_pip.is_pip(&root) {
+            // Picture-in-picture surfaces: only the commit of the surface itself moves them
+            // along, a subsurface commit only re-measures a pip that is on screen.
+            if *surface == root {
+                self.pip_commit(&root);
+            } else {
+                self.pip_tree_commit(&root);
+            }
         } else {
             // Panels, launchers, wallpapers.
             self.layer_commit(&root);

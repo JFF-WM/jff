@@ -1082,7 +1082,16 @@ impl JffState {
         surface: &ToplevelSurface,
         serial: Serial,
     ) -> Option<GrabStartData<JffState>> {
-        let wl_surface = surface.wl_surface();
+        self.interactive_start_for(surface.wl_surface(), serial)
+    }
+
+    /// [`JffState::interactive_start`] for any surface that asks for a move or resize: a
+    /// toplevel, or a picture-in-picture surface.
+    pub(crate) fn interactive_start_for(
+        &self,
+        wl_surface: &WlSurface,
+        serial: Serial,
+    ) -> Option<GrabStartData<JffState>> {
         let from_pointer = self.seat.get_pointer().and_then(|pointer| {
             pointer
                 .with_grab(|grab_serial, grab| {

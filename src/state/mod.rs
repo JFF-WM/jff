@@ -394,6 +394,8 @@ pub struct JffState {
     pub dbus_annotation: DbusAnnotationManager,
     /// KDE appmenu: the older protocol Qt and some browsers use for the same (`protocol/kde_appmenu.rs`).
     pub kde_appmenu: KdeAppmenuManager,
+    /// xx-pip-v1: picture-in-picture windows, always on top (`protocol/xdg_pip.rs`).
+    pub xdg_pip: crate::protocol::xdg_pip::XdgPip,
     /// gtk_shell1: GTK's private extension: menu addresses, modal, focus requests, title bar gestures (`protocol/gtk_shell.rs`).
     pub gtk_shell: GtkShellManager,
     /// wlr-virtual-pointer: clients that move the pointer and click (`protocol/virtual_pointer.rs`).
@@ -690,6 +692,7 @@ impl JffState {
         let toplevel_tag_manager = ToplevelTagManager::new(&display_handle);
         let dbus_annotation = DbusAnnotationManager::new(&display_handle);
         let kde_appmenu = KdeAppmenuManager::new(&display_handle);
+        let xdg_pip = crate::protocol::xdg_pip::XdgPip::new(&display_handle);
         let gtk_shell = GtkShellManager::new(&display_handle);
         let virtual_pointer_manager = VirtualPointerManager::new(&display_handle);
         // A client that can type can do anything the user can: not for sandboxed apps.
@@ -841,6 +844,7 @@ impl JffState {
             toplevel_tag_manager,
             dbus_annotation,
             kde_appmenu,
+            xdg_pip,
             gtk_shell,
             virtual_pointer_manager,
             virtual_keyboard_state,

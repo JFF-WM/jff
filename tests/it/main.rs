@@ -54,6 +54,7 @@ mod outputs;
 mod overview_grid;
 mod overview_mode;
 mod pacing;
+mod pip;
 mod pixel_snap;
 mod popup_grab;
 mod preferred_buffer;

@@ -37,6 +37,7 @@ pub mod layout;
 pub mod layout_memory;
 pub mod layout_template;
 pub mod overview_grid;
+pub mod pip;
 pub mod pixel_snap;
 pub mod preferred_buffer;
 pub mod rate_detect;

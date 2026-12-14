@@ -43,6 +43,16 @@ impl XdgShellHandler for JffState {
         &mut self.xdg_shell_state
     }
 
+    // xx-pip-v1 gives an `xdg_surface` its own role object: Smithay then lets it ack
+    // configures and set a window geometry, and asks us to check the serial.
+    fn is_extension_role(&self, role: &'static str) -> bool {
+        crate::protocol::xdg_pip::is_pip_role(role)
+    }
+
+    fn ack_extension_configure(&mut self, surface: &WlSurface, serial: Serial) -> bool {
+        self.xdg_pip.ack(surface, serial)
+    }
+
     // A window changed its title or app id: `window-rule`s that match them are checked again
     // (see `rules_on_rename`). Nothing happens before the window first showed.
     fn title_changed(&mut self, surface: ToplevelSurface) {

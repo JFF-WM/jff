@@ -1042,14 +1042,15 @@ impl JffState {
                 Some(Under::Window(window, ..)) => Some(window.clone()),
                 _ => None,
             };
-            if self.tab_click(at, button, behind.as_ref(), serial) {
+            let on_pip = matches!(&under, Some(Under::Pip(..)));
+            if !on_pip && self.tab_click(at, button, behind.as_ref(), serial) {
                 // A tab taken to be dragged owns the pointer: its release has to reach the grab.
                 if self.tile_carry.is_none() {
                     self.swallowed_buttons.insert(button);
                 }
                 return;
             }
-            if behind.is_none() {
+            if behind.is_none() && !on_pip {
                 self.border_click(at);
             }
             if let Some(Under::Window(window, surface, _)) = under {

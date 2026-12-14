@@ -73,6 +73,7 @@ impl JffState {
         }
         // Not drawn while the session is locked.
         if !self.session_locked() {
+            surfaces.extend(self.xdg_pip.surfaces_on(rect));
             let placed = crate::protocol::text_input::place_input_popups(
                 &self.text_input,
                 &self.desk,
