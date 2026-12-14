@@ -253,6 +253,57 @@ pub fn overview_ripple_elements(
         .collect()
 }
 
+/// What belongs to the containers' cells, front to back: the windows under the tabs of the
+/// strips on a side, the strips of tabbed containers, then the cells themselves. While a
+/// container is carried over the workspace wall all of this must go in front of the wall, like
+/// the carried windows do, or the wall's squares hide the strip and the cell and only the
+/// window shows.
+fn container_cell_elements(
+    renderer: &mut GlesRenderer,
+    plan: &OverviewPlan,
+    origin: Point<i32, Logical>,
+    blur: Option<config::Blur>,
+    snapshot: Option<&WallpaperSnapshot>,
+    out: &mut Vec<JffElement>,
+) {
+    // The windows under the tabs of the strips on a side, in front of their strips.
+    for (window, thumb) in &plan.tab_thumbs {
+        thumb_elements(
+            renderer,
+            window,
+            thumb,
+            origin,
+            None,
+            plan.radius,
+            out,
+            snapshot,
+        );
+    }
+    // The strips of tabbed containers, in front of their cells and behind the windows' labels.
+    for (buffer, (x, y, _, _), zoom) in &plan.tab_strips {
+        // The picture is drawn at its own size and shrunk or grown by a rescale element: a
+        // memory element given a size has its damage in picture pixels, so only a part of the
+        // strip got redrawn and its bottom was cut off.
+        let corner = Point::<i32, Physical>::from((x - origin.x, y - origin.y));
+        match MemoryRenderBufferRenderElement::from_buffer(
+            &mut *renderer,
+            corner.to_f64(),
+            buffer,
+            Some(plan.cell_alpha),
+            None,
+            None,
+            Kind::Unspecified,
+        ) {
+            Ok(element) => out.push(JffElement::ScaledMemory(
+                RescaleRenderElement::from_element(element, corner, *zoom),
+            )),
+            Err(err) => tracing::warn!("error drawing a tab strip in the overview: {err:?}"),
+        }
+    }
+
+    cell_elements(renderer, plan, origin, blur, snapshot, out);
+}
+
 /// Thumbnails and highlight, front to back. `origin` is the monitor's top-left in the shared
 /// space, elements are placed relative to it.
 ///
@@ -319,8 +370,13 @@ pub fn overview_elements(
         .chain((0..plan.thumbs.len()).filter(|i| !carrying && !front.contains(i)));
     let behind = plan.wall.as_ref().is_some_and(|wall| wall.behind);
     let wall_at = if behind { usize::MAX } else { front.len() };
+    let mut cells_drawn = false;
     for (n, i) in order.enumerate() {
         if n == wall_at {
+            if carrying && !behind {
+                container_cell_elements(renderer, plan, origin, blur, snapshot, &mut out);
+                cells_drawn = true;
+            }
             wall_elements(renderer, plan, origin, blur, snapshot, &mut out);
         }
         if plan.hidden_tabs.contains(&i) {
@@ -343,45 +399,18 @@ pub fn overview_elements(
     }
     // Nothing came after the dragged thumbnail (or there are no thumbnails): the wall goes last.
     if !behind && (carrying || plan.thumbs.len() <= wall_at) {
+        if carrying && !cells_drawn {
+            container_cell_elements(renderer, plan, origin, blur, snapshot, &mut out);
+            cells_drawn = true;
+        }
         wall_elements(renderer, plan, origin, blur, snapshot, &mut out);
     }
 
-    // The windows under the tabs of the strips on a side, in front of their strips.
-    for (window, thumb) in &plan.tab_thumbs {
-        thumb_elements(
-            renderer,
-            window,
-            thumb,
-            origin,
-            None,
-            plan.radius,
-            &mut out,
-            snapshot,
-        );
+    // Behind the thumbnails, unless a container is carried in front of the wall: then these
+    // went in front of it already.
+    if !cells_drawn {
+        container_cell_elements(renderer, plan, origin, blur, snapshot, &mut out);
     }
-    // The strips of tabbed containers, in front of their cells and behind the windows' labels.
-    for (buffer, (x, y, _, _), zoom) in &plan.tab_strips {
-        // The picture is drawn at its own size and shrunk or grown by a rescale element: a
-        // memory element given a size has its damage in picture pixels, so only a part of the
-        // strip got redrawn and its bottom was cut off.
-        let corner = Point::<i32, Physical>::from((x - origin.x, y - origin.y));
-        match MemoryRenderBufferRenderElement::from_buffer(
-            &mut *renderer,
-            corner.to_f64(),
-            buffer,
-            Some(plan.cell_alpha),
-            None,
-            None,
-            Kind::Unspecified,
-        ) {
-            Ok(element) => out.push(JffElement::ScaledMemory(
-                RescaleRenderElement::from_element(element, corner, *zoom),
-            )),
-            Err(err) => tracing::warn!("error drawing a tab strip in the overview: {err:?}"),
-        }
-    }
-
-    cell_elements(renderer, plan, origin, blur, snapshot, &mut out);
 
     // The highlight is pushed last so it's drawn behind: only its rim shows. It is a rounded
     // outline following the thumbnail's corners (`radius` shrunk with the thumbnail, fullscreen
@@ -606,6 +635,38 @@ pub(super) fn wall_elements(
         ) {
             Ok(element) => out.push(JffElement::Memory(element)),
             Err(err) => tracing::warn!("error drawing a workspace number: {err:?}"),
+        }
+    }
+    // The tabbed containers of the squares: the pictures under the tabs of a strip on a side,
+    // then the strips, in front of the windows like on the desk.
+    for (window, thumb) in &wall.tab_thumbs {
+        thumb_elements(
+            renderer,
+            window,
+            thumb,
+            origin,
+            None,
+            plan.radius,
+            out,
+            None,
+        );
+    }
+    for (buffer, (x, y, _, _), zoom) in &wall.strips {
+        // Drawn at its own size and rescaled, see `container_cell_elements`.
+        let corner = Point::<i32, Physical>::from((x - origin.x, y - origin.y));
+        match MemoryRenderBufferRenderElement::from_buffer(
+            &mut *renderer,
+            corner.to_f64(),
+            buffer,
+            Some(1.0),
+            None,
+            None,
+            Kind::Unspecified,
+        ) {
+            Ok(element) => out.push(JffElement::ScaledMemory(
+                RescaleRenderElement::from_element(element, corner, *zoom),
+            )),
+            Err(err) => tracing::warn!("error drawing a tab strip on the wall: {err:?}"),
         }
     }
     for (window, thumb) in wall.thumbs.iter().flatten() {

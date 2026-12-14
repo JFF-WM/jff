@@ -26,6 +26,7 @@ impl JffState {
             self.wall_labels(&wall_cells)
         };
         let wall_thumbs = self.wall_thumbs(&wall_cells);
+        let (wall_strips, wall_tab_thumbs) = self.wall_tabs(&wall_cells);
         let wallpaper: Vec<(WlSurface, Point<i32, Logical>)> = match self.overview.as_ref() {
             Some(ov) if !wall_cells.is_empty() => {
                 let map = layer_map_for_output(&ov.output);
@@ -388,6 +389,8 @@ impl JffState {
                 ids: ov.wall_ids.clone(),
                 labels: wall_labels,
                 thumbs: wall_thumbs,
+                strips: wall_strips,
+                tab_thumbs: wall_tab_thumbs,
                 wallpaper,
                 current: self.desk.current_on(&output.name()),
                 hover: overview::wall_hit(&wall_cells, (at.x, at.y)),
@@ -678,7 +681,7 @@ impl JffState {
 
 /// The windows under the tabs of a strip on a side, as thumbnails in the overview. `strip` is
 /// where the strip is on the desk, `shown` where its picture goes in the overview and how wide.
-fn side_tab_thumbs(
+pub(super) fn side_tab_thumbs(
     members: &[&crate::desk::Entry<Window>],
     tabs: crate::primitives::tab_strip::Tabs,
     area: Rect,

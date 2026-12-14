@@ -619,6 +619,11 @@ pub struct WallPlan {
     /// The wallpaper of the overview's monitor (its background layer surfaces and where each
     /// sits on the monitor), drawn shrunk behind the windows of every square.
     wallpaper: Vec<(WlSurface, Point<i32, Logical>)>,
+    /// The strips of the tabbed containers in the squares, each with where it goes (shared
+    /// space) and how much its picture is shrunk to fit.
+    strips: Vec<(MemoryRenderBuffer, Rect, f64)>,
+    /// The windows under the tabs of the strips on a side, shrunk and placed with their strip.
+    tab_thumbs: Vec<(Window, Thumb)>,
     /// The workspace shown on the overview's monitor.
     current: usize,
     /// The square the pointer is over.
@@ -826,8 +831,9 @@ impl JffState {
         cells.extend(peeks.iter().map(|(_, _, cell)| shift(*cell)));
         let mut thumbs: Vec<Vec<(Window, Thumb)>> = cells.iter().map(|_| Vec::new()).collect();
         for entry in self.desk.all_top_down() {
-            // A minimized window (or one in the scratchpad) is out of sight, also in a frame.
-            if entry.hidden.is_some() {
+            // A minimized window (or one in the scratchpad) is out of sight, also in a frame, and
+            // so is a tab that is not shown.
+            if entry.hidden.is_some() || self.desk.inactive_tab(entry) {
                 continue;
             }
             let Some(i) = peeks
@@ -846,6 +852,18 @@ impl JffState {
             }
             let thumb = overview::wall_thumb(cells[i + 1], monitor, entry.pos, (size.w, size.h));
             thumbs[i + 1].push((entry.window.clone(), thumb));
+        }
+        // The strips of the tabbed containers of the neighbours, with the windows' pictures.
+        let mut strips = Vec::new();
+        let mut tab_thumbs = Vec::new();
+        for (i, (_, workspace, _)) in peeks.iter().enumerate() {
+            self.wall_tab_parts(
+                *workspace,
+                cells[i + 1],
+                monitor,
+                &mut strips,
+                &mut tab_thumbs,
+            );
         }
         let wallpaper: Vec<(WlSurface, Point<i32, Logical>)> = {
             let map = layer_map_for_output(&output);
@@ -882,6 +900,8 @@ impl JffState {
             ids: ov.wall_ids.clone(),
             labels: Vec::new(),
             thumbs,
+            strips,
+            tab_thumbs,
             wallpaper,
             current: usize::MAX,
             hover: None,
@@ -1013,7 +1033,9 @@ impl JffState {
         }
         let monitor = output_rect(&ov.output);
         for entry in self.desk.all_top_down() {
-            if entry.hidden.is_some() {
+            // A tab that is not shown is not on the desk: leaving it out keeps the windows of a
+            // tabbed container from piling up in one place of the square.
+            if entry.hidden.is_some() || self.desk.inactive_tab(entry) {
                 continue;
             }
             let Some(list) = out.get_mut(entry.workspace) else {
@@ -1032,6 +1054,78 @@ impl JffState {
             list.push((entry.window.clone(), thumb));
         }
         out
+    }
+
+    /// The strips of the tabbed containers of every workspace and the pictures under their tabs
+    /// (strips on a side), shrunk into the squares of the wall like the windows are. Empty with
+    /// `thumbnails` off.
+    fn wall_tabs(
+        &self,
+        cells: &[Rect],
+    ) -> (Vec<(MemoryRenderBuffer, Rect, f64)>, Vec<(Window, Thumb)>) {
+        let mut strips = Vec::new();
+        let mut tab_thumbs = Vec::new();
+        let Some(ov) = self.overview.as_ref() else {
+            return (strips, tab_thumbs);
+        };
+        if !self
+            .config
+            .workspace_wall()
+            .is_some_and(|wall| wall.thumbnails)
+        {
+            return (strips, tab_thumbs);
+        }
+        let monitor = output_rect(&ov.output);
+        for (workspace, cell) in cells.iter().enumerate() {
+            self.wall_tab_parts(workspace, *cell, monitor, &mut strips, &mut tab_thumbs);
+        }
+        (strips, tab_thumbs)
+    }
+
+    /// The strips of the tabbed containers on `workspace` and the pictures under their tabs,
+    /// placed in the square `cell`, which shows the whole of the monitor at `monitor`. The
+    /// windows of the shown tab are drawn with the other windows of the square.
+    fn wall_tab_parts(
+        &self,
+        workspace: usize,
+        cell: Rect,
+        monitor: Rect,
+        strips: &mut Vec<(MemoryRenderBuffer, Rect, f64)>,
+        tab_thumbs: &mut Vec<(Window, Thumb)>,
+    ) {
+        for container in self.desk.containers_on(workspace) {
+            let (Some(tabs), Some(area)) = (container.tabs(), container.area()) else {
+                continue;
+            };
+            let Some((buffer, at, pixels)) = self.tab_strips.painted(container.id()) else {
+                continue;
+            };
+            // Only the containers on the overview's monitor.
+            if !crate::primitives::tab_strip::contains(monitor, (f64::from(at.0), f64::from(at.1)))
+            {
+                continue;
+            }
+            let members = self.desk.tab_members(container.id());
+            // A container whose windows are all minimized shows nothing.
+            if members.is_empty() || members.iter().all(|member| member.hidden.is_some()) {
+                continue;
+            }
+            let thumb = overview::wall_thumb(cell, monitor, (at.0, at.1), (at.2, at.3));
+            // The picture is drawn at its own size and rescaled by this much.
+            let zoom = f64::from(thumb.size.0) / f64::from(pixels.0.max(1));
+            strips.push((
+                buffer.clone(),
+                (thumb.pos.0, thumb.pos.1, thumb.size.0, thumb.size.1),
+                zoom,
+            ));
+            tab_thumbs.extend(plan::side_tab_thumbs(
+                &members,
+                tabs,
+                area,
+                at,
+                (thumb.pos.0, thumb.pos.1, thumb.size.0),
+            ));
+        }
     }
 
     /// The tiling containers the overview shows as one cell each: those with all their windows
