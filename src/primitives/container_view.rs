@@ -52,6 +52,18 @@ pub fn cell_size(area: Size, labelled: bool) -> Size {
     )
 }
 
+/// The cell of a container as it is on the desk, at scale 1.0: its rectangle `area` and the room
+/// around it (see [`cell_size`]). This is where the overview's open animation starts the cell
+/// from and where closing ends it, so the cell grows out of the container itself and its
+/// windows stay inside it all the way, instead of the cell popping up at its final place.
+pub fn real_cell(area: Rect, labelled: bool) -> Thumb {
+    Thumb {
+        pos: (area.0 - CELL_PAD, area.1 - top_room(labelled)),
+        size: cell_size((area.2, area.3), labelled),
+        scale: 1.0,
+    }
+}
+
 /// `value` real pixels at the scale of `cell`.
 fn scaled(value: i32, cell: &Thumb) -> i32 {
     (f64::from(value) * cell.scale).round() as i32

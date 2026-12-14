@@ -52,7 +52,21 @@ impl JffState {
         // The containers' cells. A container being carried moves as a whole, by as much as the
         // pointer moved the cell it holds it by.
         let groups = self.overview_groups();
-        let cells = self.overview_cells(&groups);
+        // Every cell runs between the container as it is on the desk and its place in the grid,
+        // like its windows do (`lerp_thumb` is linear and the windows sit in the cell by an
+        // affine map, so they stay put inside it the whole way). Without this the cell would
+        // sit at its final place from the first frame and only fade in, with the windows
+        // flying in from outside it.
+        let open = self.overview.as_ref()?.progress();
+        let cells: Vec<(usize, Thumb)> = self
+            .overview_cells(&groups)
+            .into_iter()
+            .map(|(g, grid)| {
+                let group = &groups[g];
+                let real = container_view::real_cell(group.area, !group.label.is_empty());
+                (g, overview::lerp_thumb(real, grid, open))
+            })
+            .collect();
         let pointer_at = self
             .seat
             .get_pointer()
