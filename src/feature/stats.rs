@@ -40,6 +40,7 @@ use crate::desk::Desk;
 use crate::feature::osd::{
     draw_text, elide, half_line, over, sd_round_box, text_width, Fonts, Picture, Pixel,
 };
+use crate::primitives::gpu_load::Sampler as GpuSampler;
 use crate::primitives::layout::{self, Rect};
 use crate::primitives::stats::{
     budget_of, commit_latency, drift_ms, missed_vblank, Costs, FrameCost, Latencies, Presented,
@@ -117,6 +118,8 @@ pub struct StatsOverlay {
     latencies: Latencies,
     /// Which flips of `output` came off the vblank grid (a tearing flip does).
     tearing: Tearings,
+    /// The readings of the GPU load. It belongs to the GPU, not to the window followed.
+    gpu: GpuSampler,
     /// The vblank the frame in flight was drawn for and the refresh interval it is counted
     /// with. `None` when it can not be told (VRR, tearing, no fresh frame clock).
     predicted: Option<(Duration, Duration)>,
@@ -157,6 +160,7 @@ impl StatsOverlay {
             syncs: Syncs::default(),
             latencies: Latencies::default(),
             tearing: Tearings::default(),
+            gpu: GpuSampler::default(),
             predicted: None,
             seen_total: 0,
             in_flight: None,
@@ -228,6 +232,7 @@ impl StatsOverlay {
         self.syncs.clear();
         self.latencies.clear();
         self.tearing.clear();
+        self.gpu.clear();
         self.predicted = None;
         self.seen_total = 0;
         self.in_flight = None;
@@ -357,6 +362,7 @@ impl StatsOverlay {
         snapshot.sync = self.syncs.summary(mono);
         snapshot.latency = self.latencies.summary(mono, budget);
         snapshot.tearing = self.tearing.summary(mono);
+        snapshot.gpu = self.gpu.push(mono, crate::feature::gpu_load::read());
         self.built = Some(now);
         self.last = Some(snapshot);
         self.dirty = true;

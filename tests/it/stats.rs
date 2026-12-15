@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use jff_wm::primitives::color::{ImageDescription, NamedPrimaries, NamedTf, TransferFunction};
+use jff_wm::primitives::gpu_load::GpuLoad;
 use jff_wm::primitives::stats::{
     blame, budget_of, commit_latency, countable_prediction, drift_ms, flip_off_grid, fourcc,
     missed_vblank, modifier_name, primaries_name, sections, tf_name, to_json, Blame, BufferKind,
@@ -127,6 +128,7 @@ fn snapshot() -> Snapshot {
         shown: None,
         display_hz: 144.0,
         cost: None,
+        gpu: Vec::new(),
         sync: None,
         latency: None,
         tearing: None,
@@ -1223,4 +1225,111 @@ fn the_json_carries_the_cursor_plane() {
     assert!(to_json(&s).contains("\"plane\":\"elsewhere\""));
     s.cursor = None;
     assert!(to_json(&s).contains("\"cursor\":null"));
+}
+
+fn gpu(busy: Option<u8>, engines: Option<Vec<(&str, f64)>>) -> GpuLoad {
+    GpuLoad {
+        pdev: "0000:03:00.0".into(),
+        driver: "amdgpu".into(),
+        busy,
+        engines: engines.map(|list| list.into_iter().map(|(n, s)| (n.to_owned(), s)).collect()),
+        memory: vec![
+            ("cpu".into(), 0),
+            ("doorbell".into(), 8),
+            ("gds".into(), 0),
+            ("gtt".into(), 512),
+            ("gws".into(), 0),
+            ("oa".into(), 0),
+            ("vram".into(), 412 * 1024),
+        ],
+    }
+}
+
+#[test]
+fn the_gpu_section_is_only_there_with_a_gpu() {
+    let titles = |s: &Snapshot| sections(s).iter().map(|x| x.title).collect::<Vec<_>>();
+    assert!(!titles(&snapshot()).contains(&"GPU"));
+    let mut s = snapshot();
+    s.gpu = vec![gpu(Some(42), Some(vec![("gfx", 0.073)]))];
+    let titles = titles(&s);
+    let at = titles.iter().position(|t| *t == "GPU").unwrap();
+    assert_eq!(titles[at - 1], "Compositor cost");
+}
+
+#[test]
+fn the_gpu_rows_say_how_busy_it_is_and_how_much_of_it_is_jff() {
+    let mut s = snapshot();
+    s.gpu = vec![gpu(
+        Some(42),
+        Some(vec![("compute", 0.0), ("enc", 0.0123), ("gfx", 0.073)]),
+    )];
+    assert_eq!(find(&s, "GPU").value, "42% busy");
+    assert_eq!(find(&s, "GPU").tone, Tone::Neutral);
+    // what is not used is left out, under 10 percent has a decimal
+    assert_eq!(find(&s, "jff uses").value, "enc 1.2%  gfx 7.3%");
+    // only the two regions that say something, in the overlay
+    assert_eq!(find(&s, "jff holds").value, "GTT 512 KiB  VRAM 412 MiB");
+    s.gpu[0].busy = Some(99);
+    assert_eq!(find(&s, "GPU").tone, Tone::Warn);
+    s.gpu[0].engines = Some(vec![("gfx".into(), 0.5)]);
+    assert_eq!(find(&s, "jff uses").value, "gfx 50%");
+}
+
+#[test]
+fn a_gpu_without_a_busy_figure_or_a_measurement_yet_still_has_rows() {
+    let mut s = snapshot();
+    s.gpu = vec![gpu(None, None)];
+    assert_eq!(find(&s, "GPU").value, "amdgpu 0000:03:00.0");
+    assert_eq!(find(&s, "jff uses").value, "measuring");
+    s.gpu[0].engines = Some(vec![("gfx".into(), 0.0)]);
+    assert_eq!(find(&s, "jff uses").value, "idle");
+    // a GPU whose regions are all other ones has no memory row
+    s.gpu[0]
+        .memory
+        .retain(|(region, _)| region != "vram" && region != "gtt");
+    let labels: Vec<_> = sections(&s)
+        .into_iter()
+        .flat_map(|x| x.rows)
+        .map(|r| r.label)
+        .collect();
+    assert!(!labels.contains(&"jff holds"));
+}
+
+#[test]
+fn with_two_gpus_every_row_says_which() {
+    let mut s = snapshot();
+    let mut second = gpu(Some(3), Some(vec![("gfx", 0.0)]));
+    second.pdev = "0000:0a:00.0".into();
+    s.gpu = vec![gpu(Some(42), Some(vec![("gfx", 0.1)])), second];
+    let rows: Vec<Row> = sections(&s)
+        .into_iter()
+        .filter(|x| x.title == "GPU")
+        .flat_map(|x| x.rows)
+        .collect();
+    assert_eq!(rows.len(), 6);
+    assert!(rows[0].value.starts_with("amdgpu 0000:03:00.0: "));
+    assert!(rows[3].value.starts_with("amdgpu 0000:0a:00.0: "));
+}
+
+#[test]
+fn the_gpu_is_in_the_json() {
+    let mut s = snapshot();
+    assert!(to_json(&s).contains("\"gpu\":[]"));
+    s.gpu = vec![gpu(Some(42), Some(vec![("gfx", 0.073)]))];
+    let json = to_json(&s);
+    assert!(json.contains("\"busy_percent\":42"), "{json}");
+    assert!(
+        json.contains("\"jff_engine_share\":{\"gfx\":0.0730}"),
+        "{json}"
+    );
+    // `jff msg stats` keeps every region the driver lists
+    assert!(
+        json.contains("\"jff_memory_kib\":{\"cpu\":0,\"doorbell\":8,\"gds\":0,\"gtt\":512,\"gws\":0,\"oa\":0,\"vram\":421888}"),
+        "{json}"
+    );
+    assert!(json.contains("\"pci\":\"0000:03:00.0\""), "{json}");
+    s.gpu[0].busy = None;
+    s.gpu[0].engines = None;
+    let json = to_json(&s);
+    assert!(json.contains("\"busy_percent\":null") && json.contains("\"jff_engine_share\":null"));
 }

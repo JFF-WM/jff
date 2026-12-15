@@ -30,6 +30,7 @@ mod frame_policy;
 mod frame_rate;
 mod gamut;
 mod geom;
+mod gpu_load;
 mod grab_move;
 mod hdr;
 mod hdr_capture;

@@ -447,6 +447,7 @@ fn stats_snapshot(
         shown: None,
         display_hz: 0.0,
         cost: None,
+        gpu: Vec::new(),
         sync: None,
         latency: None,
         tearing: None,

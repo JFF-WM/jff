@@ -22,6 +22,7 @@ pub mod frame_clock;
 pub mod frame_rate;
 pub mod gamut;
 pub mod geom;
+pub mod gpu_load;
 pub mod hdr;
 pub mod hdr_capture;
 pub mod hdr_output;

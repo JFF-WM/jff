@@ -23,6 +23,9 @@
 //! for it (the drift). The flip time is the one jff reports to the client in `wp_presentation`'s
 //! `presented`, so the delay here is the one a video player or a game is told about.
 //!
+//! How busy the GPU is comes from the kernel ([`GpuLoad`], read in `feature/gpu_load.rs`): the
+//! busy percentage of the whole GPU and the share of it jff's own clients use.
+//!
 //! Tearing is observed, not only requested ([`flip_off_grid`], [`Tearings`]): a flip that waits
 //! for the vblank lands a whole number of refreshes after the one before it, a tearing flip
 //! lands wherever the game committed.
@@ -35,6 +38,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use super::color::{ImageDescription, NamedPrimaries, NamedTf, TransferFunction};
+use super::gpu_load::GpuLoad;
 
 /// The span rates are counted over.
 pub const RATE_SPAN: Duration = Duration::from_secs(1);
@@ -758,6 +762,9 @@ pub struct Snapshot {
     pub display_hz: f64,
     /// What the frames cost jff over [`TIMING_SPAN`].
     pub cost: Option<CostSummary>,
+    /// How busy each GPU jff has a client on is, and how much of it jff uses. Empty when there
+    /// is none, as in a nested session.
+    pub gpu: Vec<GpuLoad>,
     /// How many flips landed on the vblank predicted for them. `None` before the first one
     /// that can be told.
     pub sync: Option<SyncSummary>,
@@ -930,6 +937,94 @@ fn ms_text(ms: f64) -> String {
 }
 
 /// The lines about what frames cost jff, and whether that explains a lost sync.
+/// The whole GPU going over this is called out: frames start to wait for it.
+const GPU_BUSY_WARN: u8 = 95;
+
+/// The memory regions the overlay shows: the card's own and the system memory it maps.
+const OVERLAY_MEMORY: [&str; 2] = ["vram", "gtt"];
+
+/// A share of the time as a percent: one decimal up to 10, then whole.
+fn share_text(share: f64) -> String {
+    let percent = share * 100.0;
+    if percent < 10.0 {
+        format!("{percent:.1}%")
+    } else {
+        format!("{percent:.0}%")
+    }
+}
+
+fn size_text(kib: u64) -> String {
+    if kib >= 1024 {
+        format!("{} MiB", kib / 1024)
+    } else {
+        format!("{kib} KiB")
+    }
+}
+
+/// Three rows for each GPU: how busy it is, how much of that is jff, what jff holds of its
+/// memory. With more than one GPU each row says which one it is.
+fn gpu_rows(gpus: &[GpuLoad]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for gpu in gpus {
+        let name = if gpu.pdev.is_empty() {
+            gpu.driver.clone()
+        } else {
+            format!("{} {}", gpu.driver, gpu.pdev)
+        };
+        let tag = |text: String| {
+            if gpus.len() > 1 {
+                format!("{name}: {text}")
+            } else {
+                text
+            }
+        };
+        rows.push(match gpu.busy {
+            Some(busy) => row(
+                "GPU",
+                tag(format!("{busy}% busy")),
+                if busy >= GPU_BUSY_WARN {
+                    Tone::Warn
+                } else {
+                    Tone::Neutral
+                },
+            ),
+            None => row("GPU", tag(name.clone()), Tone::Neutral),
+        });
+        rows.push(match &gpu.engines {
+            None => row("jff uses", tag("measuring".to_owned()), Tone::Neutral),
+            Some(engines) => {
+                let busy: Vec<String> = engines
+                    .iter()
+                    .filter(|(_, share)| *share >= 0.001)
+                    .map(|(engine, share)| format!("{engine} {}", share_text(*share)))
+                    .collect();
+                row(
+                    "jff uses",
+                    tag(if busy.is_empty() {
+                        "idle".to_owned()
+                    } else {
+                        busy.join("  ")
+                    }),
+                    Tone::Neutral,
+                )
+            }
+        });
+        // The driver lists more regions (amdgpu has gds, gws, oa and doorbell too), nearly
+        // always empty for a compositor. `jff msg stats` has all of them, the overlay only the
+        // two that say something.
+        let held: Vec<String> = gpu
+            .memory
+            .iter()
+            .filter(|(region, _)| OVERLAY_MEMORY.contains(&region.as_str()))
+            .map(|(region, kib)| format!("{} {}", region.to_uppercase(), size_text(*kib)))
+            .collect();
+        if !held.is_empty() {
+            rows.push(row("jff holds", tag(held.join("  ")), Tone::Neutral));
+        }
+    }
+    rows
+}
+
 fn cost_rows(s: &Snapshot) -> Vec<Row> {
     let Some(c) = &s.cost else {
         return vec![row("Frame cost", "no frames drawn yet", Tone::Neutral)];
@@ -1218,6 +1313,14 @@ pub fn sections(s: &Snapshot) -> Vec<Section> {
         rows: cost_rows(s),
     });
 
+    // ---- how busy the GPU is ------------------------------------------------------------
+    if !s.gpu.is_empty() {
+        out.push(Section {
+            title: "GPU",
+            rows: gpu_rows(&s.gpu),
+        });
+    }
+
     // ---- what the client asked for ------------------------------------------------------
     let mut asked = Vec::new();
     asked.push(row(
@@ -1494,6 +1597,35 @@ fn json_timing(timing: &Option<Timing>) -> String {
     }
 }
 
+fn json_gpu(gpus: &[GpuLoad]) -> String {
+    let items: Vec<String> = gpus
+        .iter()
+        .map(|gpu| {
+            let engines = gpu.engines.as_ref().map_or("null".to_owned(), |engines| {
+                let fields: Vec<String> = engines
+                    .iter()
+                    .map(|(name, share)| format!("{}:{share:.4}", json_str(name)))
+                    .collect();
+                format!("{{{}}}", fields.join(","))
+            });
+            let memory: Vec<String> = gpu
+                .memory
+                .iter()
+                .map(|(region, kib)| format!("{}:{kib}", json_str(region)))
+                .collect();
+            format!(
+                "{{\"driver\":{},\"pci\":{},\"busy_percent\":{},\"jff_engine_share\":{},\"jff_memory_kib\":{{{}}}}}",
+                json_str(&gpu.driver),
+                json_str(&gpu.pdev),
+                gpu.busy.map_or("null".to_owned(), |b| b.to_string()),
+                engines,
+                memory.join(",")
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
 fn json_cost(cost: &Option<CostSummary>) -> String {
     let opt = |v: Option<f64>| v.map_or("null".to_owned(), |v| format!("{v:.3}"));
     match cost {
@@ -1611,7 +1743,7 @@ pub fn to_json(s: &Snapshot) -> String {
         )
     });
     format!(
-        "{{\"app_id\":{},\"output\":{},\"client\":{},\"shown\":{},\"display_hz\":{:.2},\"cost\":{},\"sync\":{},\"latency\":{},\"blame\":{},\
+        "{{\"app_id\":{},\"output\":{},\"client\":{},\"shown\":{},\"display_hz\":{:.2},\"cost\":{},\"gpu\":{},\"sync\":{},\"latency\":{},\"blame\":{},\
          \"client_asked\":{{\"fullscreen\":{},\"tearing\":{},\"game\":{},\"content\":{},\"buffer\":{},\"buffer_modifier\":{},\"sync_protocols\":{},\"buffer_size\":{},\"window_size\":{},\"colors\":{}}},\
          \"compositor\":{{\"path\":\"{}\",\"reason\":{},\"scanout_without_overlay\":{},\"allow_tearing\":{},\"adaptive_sync_policy\":{},\"cursor\":{}}},\
          \"hardware\":{{\"vrr\":\"{}\",\"hdr\":{},\"async_flip\":{},\"tearing_observed\":{},\"content_type_game\":{},\"content_type\":{}}}}}",
@@ -1621,6 +1753,7 @@ pub fn to_json(s: &Snapshot) -> String {
         json_timing(&s.shown),
         s.display_hz,
         json_cost(&s.cost),
+        json_gpu(&s.gpu),
         json_sync(&s.sync),
         json_latency(&s.latency),
         match blame(s) {

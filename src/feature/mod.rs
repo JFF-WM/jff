@@ -14,6 +14,7 @@ pub mod dnd;
 pub mod emoji_art;
 pub mod emoji_usage;
 pub mod freeze;
+pub mod gpu_load;
 pub mod hdr_control;
 pub mod icc;
 pub mod key_popup;
