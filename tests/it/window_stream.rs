@@ -804,3 +804,123 @@ fn ws_hub_drops_oversized_and_binary_garbage_requests() {
 
     hub.stop();
 }
+
+/// Connect to `hub` as a streaming client that has passed the handshake.
+fn ws_client(hub: &WsHub) -> TcpStream {
+    let mut c = TcpStream::connect(hub.local_addr()).expect("connect");
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    c.write_all(upgrade_request("/", "").as_bytes()).unwrap();
+    assert!(read_http_status(&mut c).contains("101"));
+    c
+}
+
+fn test_au(is_key: bool) -> Arc<EncodedAu> {
+    Arc::new(EncodedAu {
+        data: vec![0, 0, 0, 1, 0x65, 1, 2, 3],
+        is_key,
+        width: 16,
+        height: 16,
+        pts_us: 0,
+    })
+}
+
+#[test]
+fn ws_slow_client_frame_does_not_stall_broadcast_and_is_dropped() {
+    let mut hub = WsHub::bind(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        Arc::new(|| {}),
+    )
+    .expect("bind ws hub");
+    let mut slow = ws_client(&hub);
+
+    // A masked binary frame that announces 64 KiB, then one byte every 100 ms. Every `read`
+    // would succeed within its timeout, so only an overall frame deadline can end this.
+    slow.write_all(&[0x82, 0x80 | 126, 0xFF, 0xFF, 1, 2, 3, 4])
+        .unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let dripper = {
+        let stop = Arc::clone(&stop);
+        let mut slow = slow.try_clone().unwrap();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                if slow.write_all(&[0]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+    };
+
+    // The encoder thread calls `broadcast` for every frame: it must never wait on that client.
+    let started = std::time::Instant::now();
+    let mut worst = Duration::ZERO;
+    while started.elapsed() < Duration::from_millis(2500) {
+        let t = std::time::Instant::now();
+        hub.broadcast(&test_au(true));
+        worst = worst.max(t.elapsed());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        worst < Duration::from_millis(250),
+        "broadcast blocked for {worst:?} behind a client that was still sending a frame"
+    );
+
+    // The trickling client is cut off at the frame deadline, which closes the socket.
+    slow.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut buf = [0u8; 4096];
+    let mut closed = false;
+    while started.elapsed() < Duration::from_secs(6) {
+        match slow.read(&mut buf) {
+            Ok(0) | Err(_) => {
+                closed = true;
+                break;
+            }
+            Ok(_) => {} // video or the close frame
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    let _ = dripper.join();
+    assert!(closed, "a client trickling one frame must be dropped");
+    hub.stop();
+}
+
+#[test]
+fn ws_control_frames_over_125_bytes_are_a_protocol_error() {
+    let mut hub = WsHub::bind(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        Arc::new(|| {}),
+    )
+    .expect("bind ws hub");
+
+    // A ping that announces 126 bytes is refused (RFC 6455 section 5.5) and the client dropped.
+    let mut bad = ws_client(&hub);
+    let mut frame = vec![0x89, 0x80 | 126, 0, 126, 1, 2, 3, 4];
+    frame.extend(std::iter::repeat(0u8).take(126));
+    bad.write_all(&frame).unwrap();
+    let mut buf = [0u8; 64];
+    let mut closed = false;
+    for _ in 0..8 {
+        match bad.read(&mut buf) {
+            Ok(0) | Err(_) => {
+                closed = true;
+                break;
+            }
+            Ok(_) => {}
+        }
+    }
+    assert!(closed, "an oversized ping must close the connection");
+
+    // A ping of exactly 125 bytes is still answered with a pong carrying the same payload.
+    let mut good = ws_client(&hub);
+    let mut frame = vec![0x89, 0x80 | 125, 1, 2, 3, 4];
+    frame.extend((0..125u8).map(|i| i ^ [1, 2, 3, 4][(i % 4) as usize]));
+    good.write_all(&frame).unwrap();
+    let mut hdr = [0u8; 2];
+    good.read_exact(&mut hdr).unwrap();
+    assert_eq!(hdr, [0x8A, 125], "expected a pong of 125 bytes");
+    let mut payload = [0u8; 125];
+    good.read_exact(&mut payload).unwrap();
+    assert!(payload.iter().enumerate().all(|(i, &b)| b == i as u8));
+
+    hub.stop();
+}

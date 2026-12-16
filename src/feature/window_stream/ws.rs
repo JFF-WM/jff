@@ -220,8 +220,15 @@ pub fn check_handshake_request<'a>(text: &'a str, token: Option<&str>) -> Result
 /// Bytes the kernel may hold unsent per client (`TCP_NOTSENT_LOWAT`). Keeps congestion visible
 /// to `MAX_CLIENT_QUEUE` instead of hiding seconds of video in the socket send buffer.
 const NOTSENT_LOWAT_BYTES: libc::c_int = 64 * 1024;
-/// How long a started client control frame may take to arrive before the client is dropped.
-const CONTROL_READ_TIMEOUT: Duration = Duration::from_millis(250);
+/// How long a client frame may take to arrive, from its first byte to its last, before the client
+/// is dropped. It is a deadline for the whole frame, not a per-`read` timeout: a peer that
+/// trickles one byte at a time cannot hold the reader any longer than this.
+const CLIENT_FRAME_DEADLINE: Duration = Duration::from_secs(1);
+/// RFC 6455 section 5.5: the payload of a control frame (close, ping, pong) is at most 125 bytes.
+const MAX_CONTROL_PAYLOAD: usize = 125;
+/// Largest data frame a client may send (it only ever sends a short `idr`), the rest is read and
+/// discarded.
+const MAX_DATA_PAYLOAD: usize = 64 * 1024;
 
 /// Linux `TCP_NOTSENT_LOWAT` (not exported by every `libc` version).
 #[cfg(target_os = "linux")]
@@ -399,10 +406,10 @@ fn handshake(
     stream.flush()?;
     let _ = stream.set_nodelay(true);
     set_notsent_lowat(stream, NOTSENT_LOWAT_BYTES);
-    // Control frames are only read once `poll` says data is waiting, the timeout bounds a
-    // half-delivered frame. The socket stays blocking so writes apply back-pressure (see
+    // Client frames are only read once `poll` says data is waiting, and `poll_incoming_control`
+    // sets the read timeout itself so that a half-delivered frame is bounded by
+    // `CLIENT_FRAME_DEADLINE`. The socket stays blocking so writes apply back-pressure (see
     // `set_notsent_lowat`) instead of failing with `WouldBlock`.
-    let _ = stream.set_read_timeout(Some(CONTROL_READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     Ok(())
 }
@@ -431,13 +438,43 @@ pub fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io:
     stream.write_all(&frame)
 }
 
-/// Drain any incoming client WebSocket frames without blocking. Returns `false` when the client
-/// closed or errored.
+/// Fill `buf` from `stream`, giving up once `deadline` has passed. Unlike `read_exact` on a socket
+/// with a read timeout, the time limit covers the whole buffer and not each `read`, so a peer that
+/// sends one byte just before every timeout cannot keep the caller waiting.
+fn read_exact_by(stream: &mut TcpStream, mut buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+    while !buf.is_empty() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "WebSocket frame took too long",
+            ));
+        }
+        stream.set_read_timeout(Some(remaining))?;
+        match stream.read(buf) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "client closed in the middle of a frame",
+                ))
+            }
+            Ok(n) => buf = &mut buf[n..],
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+/// Drain any incoming client WebSocket frames. Returns `false` when the client closed, errored
+/// or broke the protocol.
 ///
 /// Readiness is checked with `poll` rather than `O_NONBLOCK`: `try_clone` shares the open file
 /// description with the writer, so a non-blocking reader would make writes fail with
-/// `WouldBlock` whenever the kernel send buffer filled. A data frame whose payload starts with
-/// `idr` asks for a fresh keyframe (decoder error recovery).
+/// `WouldBlock` whenever the kernel send buffer filled. A frame that has started is then read
+/// under one `CLIENT_FRAME_DEADLINE`, so this blocks for at most that long per frame. Callers must
+/// not hold a lock that `WsHub::broadcast` takes. A data frame whose payload starts with `idr`
+/// asks for a fresh keyframe (decoder error recovery).
 fn poll_incoming_control(stream: &mut TcpStream, on_need_keyframe: &dyn Fn()) -> bool {
     loop {
         let mut pfd = [PollFd::new(&*stream, PollFlags::IN)];
@@ -454,35 +491,44 @@ fn poll_incoming_control(stream: &mut TcpStream, on_need_keyframe: &dyn Fn()) ->
             Err(_) => return false,
         }
 
+        let deadline = Instant::now() + CLIENT_FRAME_DEADLINE;
         let mut hdr = [0u8; 2];
-        if stream.read_exact(&mut hdr).is_err() {
+        if read_exact_by(stream, &mut hdr, deadline).is_err() {
             return false;
         }
+        let fin = (hdr[0] & 0x80) != 0;
         let opcode = hdr[0] & 0x0F;
+        let is_control = opcode & 0x8 != 0;
         let masked = (hdr[1] & 0x80) != 0;
         let mut len = (hdr[1] & 0x7F) as usize;
         if len == 126 {
             let mut ext = [0u8; 2];
-            if stream.read_exact(&mut ext).is_err() {
+            if read_exact_by(stream, &mut ext, deadline).is_err() {
                 return false;
             }
             len = u16::from_be_bytes(ext) as usize;
         } else if len == 127 {
             let mut ext = [0u8; 8];
-            if stream.read_exact(&mut ext).is_err() {
+            if read_exact_by(stream, &mut ext, deadline).is_err() {
                 return false;
             }
-            len = u64::from_be_bytes(ext) as usize;
+            len = usize::try_from(u64::from_be_bytes(ext)).unwrap_or(usize::MAX);
         }
-        if len > 64 * 1024 {
+        // RFC 6455 section 5.5: control frames carry at most 125 bytes and are never fragmented.
+        let limit = if is_control {
+            MAX_CONTROL_PAYLOAD
+        } else {
+            MAX_DATA_PAYLOAD
+        };
+        if len > limit || (is_control && !fin) {
             return false;
         }
         let mut mask = [0u8; 4];
-        if masked && stream.read_exact(&mut mask).is_err() {
+        if masked && read_exact_by(stream, &mut mask, deadline).is_err() {
             return false;
         }
         let mut payload = vec![0u8; len];
-        if len > 0 && stream.read_exact(&mut payload).is_err() {
+        if read_exact_by(stream, &mut payload, deadline).is_err() {
             return false;
         }
         if masked {
@@ -768,21 +814,20 @@ fn spawn_ws_client(
 
             let mut dropped = false;
             loop {
+                // Never with the slot lock held: reading a client frame can take up to
+                // `CLIENT_FRAME_DEADLINE` and may write a pong, and `WsHub::broadcast`, which
+                // runs on the encoder thread, needs that same lock.
                 if !poll_incoming_control(&mut reader, &*keyframe_cb) {
                     break;
                 }
                 let next = {
                     let mut s = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-                    while s.queue.is_empty() && !s.closed && !stop.load(Ordering::Relaxed) {
-                        let (guard, _) = slot
+                    if s.queue.is_empty() && !s.closed && !stop.load(Ordering::Relaxed) {
+                        s = slot
                             .wake
                             .wait_timeout(s, Duration::from_millis(100))
-                            .unwrap_or_else(|e| e.into_inner());
-                        s = guard;
-                        if !poll_incoming_control(&mut reader, &*keyframe_cb) {
-                            s.closed = true;
-                            break;
-                        }
+                            .unwrap_or_else(|e| e.into_inner())
+                            .0;
                     }
                     if s.closed || stop.load(Ordering::Relaxed) {
                         break;
