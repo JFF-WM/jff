@@ -463,6 +463,8 @@ pub struct JffState {
     pub screenshot: Option<crate::feature::screenshot::ScreenshotUi>,
     /// Active H.264 window streams (`window-stream`).
     pub window_streams: crate::feature::window_stream::WindowStreamManager,
+    /// The phone cast, if one runs (`phone-cast`).
+    pub phone_casts: crate::feature::phone_cast::PhoneCastManager,
     /// Mouse buttons whose press ran a compositor binding: their release isn't forwarded.
     pub swallowed_buttons: std::collections::HashSet<u32>,
     /// Buttons `jff msg click-hold` holds down right now, so one is not pressed twice, each with
@@ -736,6 +738,7 @@ impl JffState {
         };
 
         let window_streams = crate::feature::window_stream::WindowStreamManager::new(&loop_handle);
+        let phone_casts = crate::feature::phone_cast::PhoneCastManager::new(&loop_handle);
 
         let key_engine_config = config.keyboard().engine.clone();
         let mut state = Self {
@@ -874,6 +877,7 @@ impl JffState {
             closing: Vec::new(),
             screenshot: None,
             window_streams,
+            phone_casts,
             swallowed_buttons: Default::default(),
             held_buttons: Default::default(),
             held_keys: Vec::new(),
@@ -943,7 +947,7 @@ enum SingleOutput {
 }
 
 /// The pid of the process at the other end of `stream` (`SO_PEERCRED`).
-fn peer_pid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+pub(crate) fn peer_pid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
     use std::os::fd::AsRawFd;
     let mut cred = libc::ucred {
         pid: 0,

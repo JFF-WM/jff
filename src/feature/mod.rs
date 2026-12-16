@@ -25,6 +25,7 @@ pub mod osd;
 pub mod outputs;
 pub mod overview_mode;
 pub mod overview_search;
+pub mod phone_cast;
 pub mod portals;
 pub mod power;
 pub mod screenshot;

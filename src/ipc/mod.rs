@@ -121,6 +121,16 @@
 //!                            tunnel (`ssh -L`) or a VPN
 //! window-streams             list active `window-stream` sessions as JSON
 //! window-stream-stop [ID|all]  stop one active `window-stream` (by stream id or window id), or all
+//! phone-cast [fullscreen] [title=TEXT]  show the phone's screen as a window (app id `jff.phone-cast`).
+//!                            Replies with one JSON line, then the connection is a binary stream the
+//!                            other way round: the sender writes frames `[u32 BE len][u32 BE flags]
+//!                            [u16 BE w][u16 BE h][u64 BE pts_us]` + one H.264 Annex-B access unit
+//!                            (flag 1 = keyframe, 2 = end; every keyframe starts with SPS + PPS) and
+//!                            reads `idr` lines ("send a keyframe"). One cast at a time. jff closes
+//!                            the connection when the window is closed or the cast fails. Needs
+//!                            FFmpeg at build time. `title=` takes the rest of the line
+//! phone-casts                list the running phone cast (peer, size, fps, decoder) as JSON
+//! phone-cast-stop [ID|all]   end the phone cast
 //! clipboard-history          the copies jff keeps of the clipboard, newest first (see `clipboard { history N }`)
 //! clipboard-select ID        make one of them the clipboard again, it moves to the front
 //! clipboard-clear            forget every copy (and empty the clipboard when jff is the one holding it)
@@ -795,6 +805,13 @@ pub enum Request {
     WindowStreams,
     /// `window-stream-stop [ID|all]`: stop one or all active window streams.
     WindowStreamStop(Option<u64>),
+    /// `phone-cast [fullscreen] [title=TEXT]`: the connection becomes a binary stream from the
+    /// phone, shown as a window.
+    PhoneCast(crate::feature::phone_cast::CastOptions),
+    /// `phone-casts`: list the running phone cast.
+    PhoneCasts,
+    /// `phone-cast-stop [ID|all]`: end the phone cast.
+    PhoneCastStop(Option<u64>),
     /// `move-cursor X Y`: put the pointer there (clamped to the monitors).
     MoveCursor(i32, i32),
     /// `move-cursor-rel DX DY`: move the pointer by that many pixels from where it is now
@@ -885,6 +902,7 @@ impl Request {
                 | Request::ClipboardHistory
                 | Request::HdrGet(_)
                 | Request::WindowStreams
+                | Request::PhoneCasts
         )
     }
 }
@@ -1107,7 +1125,7 @@ pub(crate) fn parse_window_fps(words: &[&str]) -> Result<Request, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1479,6 +1497,25 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("window-stream-stop", _) => {
             return Err("window-stream-stop takes a stream/window ID or `all`".to_string());
         }
+        ("phone-cast", rest) => {
+            return Ok(Request::PhoneCast(
+                crate::feature::phone_cast::parse_cast_options(rest)?,
+            ));
+        }
+        ("phone-casts", []) => return Ok(Request::PhoneCasts),
+        ("phone-casts", _) => return Err("phone-casts takes no arguments".to_string()),
+        ("phone-cast-stop", []) | ("phone-cast-stop", ["all"]) => {
+            return Ok(Request::PhoneCastStop(None));
+        }
+        ("phone-cast-stop", [id]) => {
+            let id = id
+                .parse::<u64>()
+                .map_err(|_| format!("{id:?} is not a cast id"))?;
+            return Ok(Request::PhoneCastStop(Some(id)));
+        }
+        ("phone-cast-stop", _) => {
+            return Err("phone-cast-stop takes a cast ID or `all`".to_string());
+        }
         ("screenshot-area", []) => return Ok(Request::ScreenshotArea),
         ("screenshot-fullscreen", []) => return Ok(Request::ScreenshotFullscreen),
         ("screenshot-window", []) => return Ok(Request::ScreenshotWindow),
@@ -1723,7 +1760,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
     }
 }
 
-fn error_reply(message: &str) -> String {
+pub(crate) fn error_reply(message: &str) -> String {
     format!("{{\"ok\":false,\"error\":{}}}\n", json_str(message))
 }
 
@@ -2223,6 +2260,11 @@ impl JffState {
                 let stopped = self.stop_window_streams_matching(id);
                 Ok(format!("{{\"ok\":true,\"stopped\":{stopped}}}\n"))
             }
+            Request::PhoneCasts => Ok(self.phone_casts.list_json()),
+            Request::PhoneCastStop(id) => {
+                let stopped = self.stop_phone_casts_matching(id);
+                Ok(format!("{{\"ok\":true,\"stopped\":{stopped}}}\n"))
+            }
             Request::ToggleOverview => {
                 // Same as the key binding. It can decline (a move or resize is going on), so the
                 // reply says what state it ended in.
@@ -2488,6 +2530,9 @@ impl JffState {
             }
             Request::WindowStream(_) => {
                 Err("window-stream keeps the connection open, it has no single reply".to_string())
+            }
+            Request::PhoneCast(_) => {
+                Err("phone-cast keeps the connection open, it has no single reply".to_string())
             }
         }
     }
@@ -3540,6 +3585,21 @@ fn serve(handle: &LoopHandle<'static, JffState>, stream: UnixStream) {
                         }
                         Ok(Request::WindowStream(opts)) => {
                             start_window_stream_ipc(&loop_handle, state, conn, opts);
+                            return Ok(PostAction::Remove);
+                        }
+                        Ok(Request::PhoneCast(opts)) => {
+                            // Frames may already follow the request line.
+                            let rest = request
+                                .iter()
+                                .position(|&b| b == b'\n')
+                                .map_or_else(Vec::new, |i| request[i + 1..].to_vec());
+                            crate::feature::phone_cast::start_phone_cast_ipc(
+                                &loop_handle,
+                                state,
+                                conn,
+                                opts,
+                                rest,
+                            );
                             return Ok(PostAction::Remove);
                         }
                         Ok(parsed) => {
