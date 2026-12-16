@@ -5,6 +5,10 @@
 //! is sent and attaches the pictures as `wl_shm` buffers. To the rest of jff it is an ordinary
 //! window, so tiling, fullscreen, rules, workspaces, the overview and screenshots all apply.
 //!
+//! The window opens maximized and always takes the size it is given. Its own surface is black
+//! (one pixel, stretched by the viewport) and the picture is a subsurface centred on it, scaled
+//! to fit.
+//!
 //! This file knows nothing of `JffState`: it only gets a socket, a channel of access units, an
 //! eventfd that wakes it and a few shared counters. It never touches the compositor's state.
 //!
@@ -28,6 +32,8 @@ use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::protocol::wl_shm::{self, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
+use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
+use wayland_client::protocol::wl_subsurface::WlSubsurface;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
@@ -197,14 +203,32 @@ impl Drop for Pool {
     }
 }
 
+/// The one black pixel behind the picture.
+fn black_pixel(shm: &WlShm, qh: &QueueHandle<Win>) -> Result<WlBuffer, String> {
+    let fd = rustix::fs::memfd_create("jff-phone-cast-black", rustix::fs::MemfdFlags::CLOEXEC)
+        .map_err(|e| format!("memfd_create: {e}"))?;
+    // A new memfd is all zeroes, which is black in Xrgb8888: nothing to write.
+    rustix::fs::ftruncate(&fd, 4).map_err(|e| format!("ftruncate: {e}"))?;
+    let pool = shm.create_pool(fd.as_fd(), 4, qh, ());
+    let buffer = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Xrgb8888, qh, ());
+    pool.destroy();
+    Ok(buffer)
+}
+
 // ---- the window -------------------------------------------------------------------------------
 
 struct Win {
     shm: WlShm,
+    /// The window itself: black, as large as jff says.
     surface: WlSurface,
     xdg_surface: XdgSurface,
     toplevel: XdgToplevel,
-    viewport: Option<WpViewport>,
+    viewport: WpViewport,
+    black: WlBuffer,
+    /// The picture, a subsurface centred in the window.
+    video: WlSurface,
+    video_sub: WlSubsurface,
+    video_viewport: WpViewport,
     qh: QueueHandle<Win>,
     configured: bool,
     closed: bool,
@@ -225,27 +249,21 @@ struct Win {
 }
 
 impl Win {
-    /// Window geometry and viewport for the picture size and the size jff asked for: the picture
-    /// is scaled to fit, keeping its aspect (a fullscreen window on another aspect, a resized one).
+    /// The window takes the size jff asked for (the picture's own when it asked for none) and
+    /// the picture is centred in it, scaled to fit and keeping its aspect. All of it takes
+    /// effect with the next commit of `video`, then of `surface`.
     fn apply_geometry(&mut self) {
         let (bw, bh) = self.buf_size;
         if bw <= 0 || bh <= 0 {
             return;
         }
         let (cw, ch) = self.win_size;
-        let (dw, dh) = match &self.viewport {
-            Some(viewport) if cw > 0 && ch > 0 => {
-                let (_, _, w, h) = fit((bw, bh), (cw, ch));
-                viewport.set_destination(w, h);
-                (w, h)
-            }
-            Some(viewport) => {
-                viewport.set_destination(-1, -1);
-                (bw, bh)
-            }
-            None => (bw, bh),
-        };
-        self.xdg_surface.set_window_geometry(0, 0, dw, dh);
+        let (ww, wh) = if cw > 0 && ch > 0 { (cw, ch) } else { (bw, bh) };
+        let (x, y, w, h) = fit((bw, bh), (ww, wh));
+        self.viewport.set_destination(ww, wh);
+        self.video_viewport.set_destination(w, h);
+        self.video_sub.set_position(x, y);
+        self.xdg_surface.set_window_geometry(0, 0, ww, wh);
     }
 
     /// Show the pending picture if the window can take one now.
@@ -265,9 +283,16 @@ impl Win {
         let Some(pool) = self.pool.as_ref() else {
             return;
         };
-        self.surface.attach(Some(&pool.slots[index].buffer), 0, 0);
-        self.surface.damage_buffer(0, 0, w, h);
-        self.surface.frame(&self.qh, ());
+        self.video.attach(Some(&pool.slots[index].buffer), 0, 0);
+        self.video.damage_buffer(0, 0, w, h);
+        self.video.frame(&self.qh, ());
+        self.video.commit();
+        if !self.has_buffer {
+            // The first picture maps the window.
+            self.surface.attach(Some(&self.black), 0, 0);
+            self.surface.damage_buffer(0, 0, 1, 1);
+        }
+        // The position of the picture and the size of the window are the window's state.
         self.surface.commit();
         self.frame_wait = true;
         self.has_buffer = true;
@@ -349,9 +374,24 @@ no_events!(
     WlShm,
     WlShmPool,
     WlSurface,
+    WlSubcompositor,
+    WlSubsurface,
     WpViewporter,
     WpViewport
 );
+
+// The black pixel: never written again, so its release does not matter.
+impl Dispatch<WlBuffer, ()> for Win {
+    fn event(
+        _: &mut Self,
+        _: &WlBuffer,
+        _: wl_buffer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
 
 impl Dispatch<XdgWmBase, ()> for Win {
     fn event(
@@ -383,6 +423,7 @@ impl Dispatch<XdgSurface, ()> for Win {
             if win.has_buffer {
                 // A new size: the viewport follows, with the buffer that is there.
                 win.apply_geometry();
+                win.video.commit();
                 win.surface.commit();
             } else {
                 win.try_commit();
@@ -482,17 +523,30 @@ fn run_inner(params: Params, socket: UnixStream, link: &Link) -> Result<Exit, St
     let wm_base: XdgWmBase = globals
         .bind(&qh, 1..=6, ())
         .map_err(|e| format!("xdg_wm_base: {e}"))?;
-    let viewport_global: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
+    let subcompositor: WlSubcompositor = globals
+        .bind(&qh, 1..=1, ())
+        .map_err(|e| format!("wl_subcompositor: {e}"))?;
+    let viewporter: WpViewporter = globals
+        .bind(&qh, 1..=1, ())
+        .map_err(|e| format!("wp_viewporter: {e}"))?;
 
     let surface = compositor.create_surface(&qh, ());
     let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
     let toplevel = xdg_surface.get_toplevel(&qh, ());
     toplevel.set_app_id(APP_ID.to_string());
     toplevel.set_title(params.title.clone());
+    // Also before fullscreen: leaving it goes back to maximized.
+    toplevel.set_maximized();
     if params.fullscreen {
         toplevel.set_fullscreen(None);
     }
-    let viewport = viewport_global.map(|v| v.get_viewport(&surface, &qh, ()));
+    let viewport = viewporter.get_viewport(&surface, &qh, ());
+    let black = black_pixel(&shm, &qh)?;
+    let video = compositor.create_surface(&qh, ());
+    let video_sub = subcompositor.get_subsurface(&video, &surface, &qh, ());
+    // A new picture shows with its own commit, it does not wait for one of the window.
+    video_sub.set_desync();
+    let video_viewport = viewporter.get_viewport(&video, &qh, ());
     // The first commit has no buffer: it asks jff for the configure.
     surface.commit();
 
@@ -502,6 +556,10 @@ fn run_inner(params: Params, socket: UnixStream, link: &Link) -> Result<Exit, St
         xdg_surface,
         toplevel,
         viewport,
+        black,
+        video,
+        video_sub,
+        video_viewport,
         qh: qh.clone(),
         configured: false,
         closed: false,
@@ -629,6 +687,8 @@ fn run_inner(params: Params, socket: UnixStream, link: &Link) -> Result<Exit, St
     };
 
     // Tear the window down in order, so jff sees a clean close and not a dead client.
+    win.video_sub.destroy();
+    win.video.destroy();
     win.toplevel.destroy();
     win.xdg_surface.destroy();
     win.surface.destroy();
