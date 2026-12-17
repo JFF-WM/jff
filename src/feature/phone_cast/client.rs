@@ -7,7 +7,8 @@
 //!
 //! The window opens maximized and always takes the size it is given. Its own surface is black
 //! (one pixel, stretched by the viewport) and the picture is a subsurface centred on it, scaled
-//! to fit.
+//! to fit. While the picture is landscape the window is fullscreen, a portrait one goes back to
+//! maximized.
 //!
 //! This file knows nothing of `JffState`: it only gets a socket, a channel of access units, an
 //! eventfd that wakes it and a few shared counters. It never touches the compositor's state.
@@ -242,6 +243,10 @@ struct Win {
     pending: Option<usize>,
     frame_wait: bool,
     buf_size: (i32, i32),
+    /// Whether the last picture was wider than tall, `None` before the first.
+    landscape: Option<bool>,
+    /// `phone-cast fullscreen`: fullscreen whichever way the phone is held.
+    keep_fullscreen: bool,
     /// The size of the last `xdg_toplevel.configure` (0 x 0: the client chooses).
     win_size: (i32, i32),
     shared: Arc<Shared>,
@@ -264,6 +269,21 @@ impl Win {
         self.video_viewport.set_destination(w, h);
         self.video_sub.set_position(x, y);
         self.xdg_surface.set_window_geometry(0, 0, ww, wh);
+    }
+
+    /// Fullscreen for a landscape picture, back to maximized for a portrait one. Asked only
+    /// when the phone turns, so leaving fullscreen by hand lasts until the next turn.
+    fn follow_orientation(&mut self, width: i32, height: i32) {
+        let landscape = width > height;
+        let before = self.landscape.replace(landscape);
+        if self.keep_fullscreen || before == Some(landscape) {
+            return;
+        }
+        if landscape {
+            self.toplevel.set_fullscreen(None);
+        } else if before.is_some() {
+            self.toplevel.unset_fullscreen();
+        }
     }
 
     /// Show the pending picture if the window can take one now.
@@ -309,6 +329,7 @@ impl PictureSink for Win {
         if !same {
             // A new size (the phone rotated). Everything of the old pool goes, the compositor
             // keeps what it still reads.
+            self.follow_orientation(width, height);
             self.pending = None;
             self.acquired = None;
             self.pool = None;
@@ -570,6 +591,8 @@ fn run_inner(params: Params, socket: UnixStream, link: &Link) -> Result<Exit, St
         pending: None,
         frame_wait: false,
         buf_size: (0, 0),
+        landscape: None,
+        keep_fullscreen: params.fullscreen,
         win_size: (0, 0),
         shared: link.shared.clone(),
         fail: None,

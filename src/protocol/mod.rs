@@ -46,6 +46,8 @@ pub mod wlr_screencopy_bindings;
 pub mod workspace;
 pub mod xdg_dbus_annotation;
 pub mod xdg_dbus_annotation_bindings;
+pub mod xdg_overlay;
+pub mod xdg_overlay_bindings;
 pub mod xdg_pip;
 pub mod xdg_session_bindings;
 pub mod xx_hotkey;

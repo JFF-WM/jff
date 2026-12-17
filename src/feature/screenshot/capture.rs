@@ -1397,6 +1397,14 @@ impl JffState {
                     );
                     continue;
                 }
+                self.xdg_overlays.elements(
+                    &mut *renderer,
+                    &entry.window,
+                    Point::from(drawn) - origin,
+                    scale,
+                    entry.opacity,
+                    &mut elements,
+                );
                 window_elements(
                     &mut *renderer,
                     &entry.window,

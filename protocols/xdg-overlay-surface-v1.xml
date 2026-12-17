@@ -1,0 +1,259 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="xdg_overlay_surface_v1">
+  <copyright>
+    Copyright © 2026 Sebastian Wick
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <interface name="xdg_overlay_surface_manager_v1" version="1">
+    <description summary="manager for overlay surfaces">
+      This interface allows clients to create overlay surfaces that are
+      displayed on top of an existing toplevel window owned by another
+      client. The overlay logically belongs to the target window: it
+      follows the window's stacking order, workspace, and visibility.
+
+      The target window is identified by a foreign toplevel handle
+      obtained through the xdg-foreign protocol.
+    </description>
+
+    <enum name="error">
+      <entry name="role" value="0"
+             summary="wl_surface already has a role"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the manager">
+        Destroy the manager object. This does not affect any overlay
+        surfaces created through this manager.
+      </description>
+    </request>
+
+    <request name="get_overlay_surface">
+      <description summary="create an overlay surface">
+        Create an overlay surface for the given wl_surface, targeting
+        the toplevel identified by the foreign handle string.
+
+        The wl_surface must not already have a role assigned, otherwise
+        the role error is raised.
+
+        The handle must be a valid foreign toplevel handle as obtained
+        through the xdg-foreign protocol. If the handle is invalid or
+        the referenced toplevel no longer exists, the compositor will
+        send a closed event on the overlay surface.
+      </description>
+      <arg name="id" type="new_id" interface="xdg_overlay_surface_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="handle" type="string"/>
+    </request>
+  </interface>
+
+  <interface name="xdg_overlay_surface_v1" version="1">
+    <description summary="an overlay surface">
+      An overlay surface is displayed on top of an existing toplevel
+      window. It follows the target window's stacking order, workspace
+      assignment, and visibility state.
+
+      The client must wait for the first configure event before
+      committing a buffer to the surface. After receiving a configure
+      event, the client must acknowledge it using ack_configure before
+      or at the time of the next surface commit.
+
+      Content updates on the overlay surface are normally applied
+      independently of the target surface.
+
+      When the target surface commits a content update with a
+      different content size than the previously committed one, the
+      compositor sends a configure event to each overlay targeting
+      that surface and adds a configure match constraint to the
+      target's content update for each overlay, all identified by the
+      same configure serial.
+
+      When an overlay surface commits a content update that
+      acknowledges a configure serial sent in response to a target
+      content size change, the compositor adds a configure match
+      constraint to the overlay's content update with the same serial.
+
+      The configure match constraints for a given serial are satisfied
+      when every overlay that received a configure event with that
+      serial has committed a content update acknowledging it, and all
+      of those content updates as well as the target's content update
+      can be applied atomically, disregarding all configure match
+      constraints. When satisfied, the target's content update and all
+      acknowledging overlay content updates are applied atomically.
+      All earlier configure match constraints on the same surfaces are
+      implicitly satisfied when a later one is satisfied.
+
+      If an overlay client becomes unresponsive, the compositor may
+      unilaterally satisfy the constraints and close the overlay.
+
+      The overlay's position is set relative to the top-left corner of
+      the target window's content area using set_offset. The coordinate
+      space matches the content size reported in configure events.
+      The overlay's size is determined by the attached buffer.
+
+      Overlays on the same target window form a stack. The stack
+      determines the order in which pointer events and keyboard input
+      are dispatched when multiple overlays overlap. The compositor
+      is free to choose the initial ordering. Each overlay's position
+      in the stack is controlled implicitly through input activation:
+      enabling pointer input or keyboard capture on an overlay moves
+      it to the top of the stack.
+
+      Pointer events are delivered to the topmost overlay in the stack
+      whose input region contains the pointer position. Overlays with
+      input disabled (see set_input_enabled) are skipped; events pass
+      through to the next overlay or the target window.
+
+      Keyboard input is delivered to the topmost overlay in the stack
+      that has keyboard capture enabled (see set_keyboard_capture).
+      If no overlay captures the keyboard, input is delivered to the
+      target window normally.
+
+      All state set through requests on this object is double-buffered
+      and applied on the next wl_surface.commit.
+    </description>
+
+    <enum name="error">
+      <entry name="unconfigured_buffer" value="0"
+             summary="buffer committed before first configure ack"/>
+      <entry name="invalid_serial" value="1"
+             summary="ack_configure called with unknown serial"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the overlay surface">
+        Destroy the overlay surface role. This does not affect the
+        underlying wl_surface.
+      </description>
+    </request>
+
+    <request name="ack_configure">
+      <description summary="acknowledge a configure event">
+        Acknowledge a configure event. The client must acknowledge the
+        most recent configure serial before or at the time of the next
+        wl_surface.commit. Acknowledging a serial also implicitly
+        acknowledges all prior serials.
+      </description>
+      <arg name="serial" type="uint" summary="serial from the configure event"/>
+    </request>
+
+    <request name="set_offset">
+      <description summary="set the surface offset">
+        Set the offset of the overlay surface relative to the top-left
+        corner of the target window's content area. The coordinate
+        space matches the content size reported in configure events.
+
+        If not set, the offset defaults to (0, 0).
+
+        This state is double-buffered.
+      </description>
+      <arg name="x" type="int" summary="x offset"/>
+      <arg name="y" type="int" summary="y offset"/>
+    </request>
+
+    <request name="set_input_enabled">
+      <description summary="enable or disable pointer input">
+        When input is enabled, pointer events within the surface's
+        input region are delivered to the overlay. Events outside the
+        input region pass through to the next overlay in the stack or
+        the target window.
+
+        When input is disabled, all pointer events pass through as if
+        the overlay surface were not there.
+
+        Enabling input moves this overlay to the top of the stack.
+
+        Input is disabled by default.
+
+        This state is double-buffered.
+      </description>
+      <arg name="enabled" type="uint" summary="whether input is enabled"/>
+    </request>
+
+    <request name="set_keyboard_capture">
+      <description summary="enable or disable keyboard capture">
+        When keyboard capture is enabled, keyboard input that would
+        normally be delivered to the target window is re-routed to the
+        overlay surface instead.
+
+        When keyboard capture is disabled, keyboard input is delivered
+        normally.
+
+        Enabling keyboard capture moves this overlay to the top of the
+        stack.
+
+        Keyboard capture is disabled by default.
+
+        This state is double-buffered.
+      </description>
+      <arg name="enabled" type="uint" summary="whether keyboard capture is enabled"/>
+    </request>
+
+    <event name="configure">
+      <description summary="configure the overlay surface">
+        The compositor sends this event to inform the client of the
+        target window's content size. The client may use this to
+        size and position its overlay appropriately.
+
+        This event is sent immediately after the overlay surface is
+        created with the target's current content size. It is also
+        sent whenever the target surface commits a content update
+        with a different content size than the previously committed
+        one.
+
+        The content size is the window geometry as set by
+        xdg_surface.set_window_geometry on the target, or the
+        target surface's own dimensions if no geometry has been set.
+
+        Note that this is not the same as the xdg_surface geometry
+        as defined by the xdg-shell protocol. The xdg_surface
+        geometry defaults to the bounding box of the surface and all
+        its subsurfaces, but subsurface state can change independently
+        of the target's content updates, making it unavailable at the
+        time the configure event must be sent. The content size
+        reported here uses the target surface's own dimensions as
+        the fallback instead.
+
+        The offset coordinates from set_offset are relative to the
+        content area.
+
+        The client must acknowledge this serial using ack_configure
+        before or at the time of the next wl_surface.commit.
+      </description>
+      <arg name="serial" type="uint" summary="serial for ack_configure"/>
+      <arg name="content_width" type="int" summary="target window content width"/>
+      <arg name="content_height" type="int" summary="target window content height"/>
+    </event>
+
+    <event name="closed">
+      <description summary="the overlay surface should be destroyed">
+        The compositor sends this event when the overlay surface should
+        be destroyed. This happens when the target window is closed,
+        when the foreign handle becomes invalid, or at the compositor's
+        discretion.
+
+        After receiving this event, the client should destroy the
+        overlay surface and the underlying wl_surface.
+      </description>
+    </event>
+  </interface>
+
+</protocol>

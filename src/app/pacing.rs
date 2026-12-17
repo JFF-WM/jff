@@ -74,6 +74,17 @@ impl JffState {
         // Not drawn while the session is locked.
         if !self.session_locked() {
             surfaces.extend(self.xdg_pip.surfaces_on(rect));
+            for entry in self.desk.top_down() {
+                let (Some(toplevel), size) =
+                    (entry.window.toplevel(), entry.window.geometry().size)
+                else {
+                    continue;
+                };
+                let area = (entry.pos.0, entry.pos.1, size.w.max(1), size.h.max(1));
+                if layout::intersects(area, rect) {
+                    surfaces.extend(self.xdg_overlays.surfaces_of(toplevel.wl_surface()));
+                }
+            }
             let placed = crate::protocol::text_input::place_input_popups(
                 &self.text_input,
                 &self.desk,

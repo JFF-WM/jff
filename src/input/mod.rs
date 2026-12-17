@@ -1577,6 +1577,10 @@ impl JffState {
             // Same origin the renderer uses: where the window's root surface is drawn.
             let origin: Point<i32, Logical> = Point::from(entry.pos) - geo.loc;
             let local = pos - origin.to_f64();
+            let content = crate::feature::containers::drawn_pos(&self.desk, entry);
+            if let Some((surface, loc)) = self.xdg_overlays.under(&entry.window, content, pos) {
+                return Some((entry.window.clone(), surface, loc));
+            }
             if let Some((surface, surface_loc)) =
                 entry.window.surface_under(local, WindowSurfaceType::ALL)
             {

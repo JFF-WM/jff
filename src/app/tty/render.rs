@@ -283,6 +283,7 @@ impl JffState {
                 config: &self.config,
                 session_lock: &self.session_lock,
                 pips: &self.xdg_pip,
+                overlays: &self.xdg_overlays,
                 focused: self.focused_window.as_ref(),
                 frozen,
                 overview: overview.as_ref(),

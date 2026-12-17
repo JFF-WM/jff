@@ -306,7 +306,8 @@ impl XdgShellHandler for JffState {
         let window_root = self.is_window_root(&root);
         if window_root {
             self.update_keyboard_focus();
-            if self.keyboard_focus != KeyboardFocus::Window(root.clone()) {
+            let captured = self.xdg_overlays.keyboard_capture(&root);
+            if self.keyboard_focus != KeyboardFocus::Window(captured.unwrap_or(root.clone())) {
                 tracing::debug!("popup grab refused: its window does not have the keyboard");
                 let _ = PopupManager::dismiss_popup(&root, &popup);
                 return;

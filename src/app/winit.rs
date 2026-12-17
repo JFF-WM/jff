@@ -499,6 +499,14 @@ impl JffState {
                                 &mut elements,
                             );
                         } else {
+                            self.xdg_overlays.elements(
+                                &mut *renderer,
+                                &entry.window,
+                                Point::from(drawn) - origin,
+                                scale,
+                                entry.opacity,
+                                &mut elements,
+                            );
                             // Popups and the window, each with its blur right behind it.
                             window_elements(
                                 &mut *renderer,

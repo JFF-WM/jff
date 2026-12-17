@@ -396,6 +396,8 @@ pub struct JffState {
     pub kde_appmenu: KdeAppmenuManager,
     /// xx-pip-v1: picture-in-picture windows, always on top (`protocol/xdg_pip.rs`).
     pub xdg_pip: crate::protocol::xdg_pip::XdgPip,
+    /// xdg-overlay-surface-v1 (`protocol/xdg_overlay.rs`).
+    pub xdg_overlays: crate::protocol::xdg_overlay::XdgOverlays,
     /// gtk_shell1: GTK's private extension: menu addresses, modal, focus requests, title bar gestures (`protocol/gtk_shell.rs`).
     pub gtk_shell: GtkShellManager,
     /// wlr-virtual-pointer: clients that move the pointer and click (`protocol/virtual_pointer.rs`).
@@ -695,6 +697,7 @@ impl JffState {
         let dbus_annotation = DbusAnnotationManager::new(&display_handle);
         let kde_appmenu = KdeAppmenuManager::new(&display_handle);
         let xdg_pip = crate::protocol::xdg_pip::XdgPip::new(&display_handle);
+        let xdg_overlays = crate::protocol::xdg_overlay::XdgOverlays::new(&display_handle);
         let gtk_shell = GtkShellManager::new(&display_handle);
         let virtual_pointer_manager = VirtualPointerManager::new(&display_handle);
         // A client that can type can do anything the user can: not for sandboxed apps.
@@ -848,6 +851,7 @@ impl JffState {
             dbus_annotation,
             kde_appmenu,
             xdg_pip,
+            xdg_overlays,
             gtk_shell,
             virtual_pointer_manager,
             virtual_keyboard_state,

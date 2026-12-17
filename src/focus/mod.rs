@@ -423,7 +423,15 @@ impl JffState {
         }
         layout
             .and_then(|window| window.toplevel())
-            .map(|toplevel| KeyboardFocus::Window(toplevel.wl_surface().clone()))
+            .map(|toplevel| {
+                let window = toplevel.wl_surface();
+                // An open menu of the window keeps the keys.
+                let menu = self.popup_grab.as_ref().is_some_and(|g| g.root == *window);
+                let overlay = (!menu)
+                    .then(|| self.xdg_overlays.keyboard_capture(window))
+                    .flatten();
+                KeyboardFocus::Window(overlay.unwrap_or_else(|| window.clone()))
+            })
             .unwrap_or(KeyboardFocus::Nobody)
     }
 

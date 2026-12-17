@@ -31,6 +31,7 @@ pub(super) struct Scene<'a> {
     pub session_lock: &'a crate::protocol::session_lock::SessionLock,
     /// The picture-in-picture surfaces, drawn above the windows.
     pub pips: &'a crate::protocol::xdg_pip::XdgPip,
+    pub overlays: &'a crate::protocol::xdg_overlay::XdgOverlays,
     /// The window the user works in.
     pub focused: Option<&'a Window>,
     /// An area screenshot is open on this monitor.
@@ -92,6 +93,7 @@ pub(super) fn collect_scene_elements(
         config,
         session_lock,
         pips,
+        overlays,
         focused,
         frozen,
         overview,
@@ -163,11 +165,14 @@ pub(super) fn collect_scene_elements(
             None
         };
         let scaled_cover = scaled_view.is_some();
+        // An overlay has to be composited over its window.
+        let overlaid = fullscreen_surface(desk, rect).is_some_and(|s| overlays.covers(&s));
         let plane_scaled = scaled_view.is_some_and(|(view, display)| {
             view.filter == crate::primitives::view_scale::Filter::Linear && display == rect
         });
         direct_scanout = hdr_space.is_none()
             && covering
+            && !overlaid
             && (!scaled_cover || plane_scaled)
             && !nerd.overlay
             && !zoomed;
@@ -180,6 +185,7 @@ pub(super) fn collect_scene_elements(
         flush_scanout = hdr_space.is_none()
             && !direct_scanout
             && flush_cover
+            && !overlaid
             && !scaled_cover
             && !nerd.overlay
             && !zoomed;
@@ -192,7 +198,7 @@ pub(super) fn collect_scene_elements(
         let mut scanout_blocked = None;
         // The light levels the connector should state: the client's while its buffer goes to the plane.
         let mut content = (None, None);
-        if hdr_space.is_some() && hdr_pq && covering {
+        if hdr_space.is_some() && hdr_pq && covering && !overlaid {
             if let Some(surface) = fullscreen_surface(desk, rect) {
                 let (tag, buffer_format) = surface_scanout_facts(&surface);
                 let current = lit.compositor.current_color_state();
@@ -384,6 +390,16 @@ pub(super) fn collect_scene_elements(
                 }
                 let size = entry.window.geometry().size;
                 let is_covering = (drawn.0, drawn.1, size.w, size.h) == rect;
+                if entry.view_display(rect).is_none() {
+                    overlays.elements(
+                        &mut *renderer,
+                        &entry.window,
+                        Point::from(drawn) - origin,
+                        scale,
+                        entry.opacity,
+                        elements,
+                    );
+                }
                 let first_of_window = elements.len();
                 // A fullscreen window with a `scale-resolution` draws at a render size of its
                 // own, stretched to the monitor.

@@ -362,6 +362,7 @@ pub fn run() -> anyhow::Result<()> {
         crate::zone!("event loop tick");
         // Settle the state first (popups, focus, resize...), then publish it to clients.
         state.popups.cleanup();
+        state.refresh_overlays();
         state.update_keyboard_focus();
         // After the focus settled: a half-done accent, emoji or tap-hold ends cleanly.
         state.key_engine_tick();
