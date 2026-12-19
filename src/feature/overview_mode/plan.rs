@@ -412,6 +412,33 @@ impl JffState {
             })
             .map(|(i, _)| i)
             .collect();
+        // The windows the desk leaves out behind the focused container, as `scene.rs` does.
+        let behind_container: Vec<usize> = {
+            let mut backdrop = crate::feature::containers::Backdrop::of_focused(
+                &self.config,
+                &self.desk,
+                self.focused_window.as_ref(),
+            );
+            let mut hidden = Vec::new();
+            if let Some(backdrop) = backdrop.as_mut() {
+                for entry in self.desk.top_down() {
+                    if self.desk.inactive_tab(entry) {
+                        continue;
+                    }
+                    let drawn = crate::feature::containers::drawn_pos(&self.desk, entry);
+                    let size = entry.window.geometry().size;
+                    if backdrop.hides(entry, drawn, (size.w, size.h)) {
+                        hidden.push(entry.window.clone());
+                    }
+                }
+            }
+            thumbs
+                .iter()
+                .enumerate()
+                .filter(|(_, (window, _))| hidden.contains(window))
+                .map(|(i, _)| i)
+                .collect()
+        };
         // The strip of a tabbed container goes where it is in the container, in its cell.
         let carried_id = group_drag.map(|(id, ..)| id);
         let mut tab_strips = Vec::new();
@@ -466,6 +493,7 @@ impl JffState {
             urgent,
             thumbs,
             hidden_tabs,
+            behind_container,
             tab_strips,
             tab_thumbs,
             selected,

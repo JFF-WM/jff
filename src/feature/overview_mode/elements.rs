@@ -165,6 +165,24 @@ pub(crate) fn thumb_elements(
     out: &mut Vec<JffElement>,
     snapshot: Option<&WallpaperSnapshot>,
 ) {
+    thumb_elements_faded(
+        renderer, window, thumb, origin, blur, radius, 1.0, out, snapshot,
+    );
+}
+
+/// [`thumb_elements`] drawn at `alpha` (1.0 is the thumbnail as it is), for a window that fades
+/// in and out with the overview. Its blur is left out while it is not fully there.
+pub(crate) fn thumb_elements_faded(
+    renderer: &mut GlesRenderer,
+    window: &Window,
+    thumb: &Thumb,
+    origin: Point<i32, Logical>,
+    blur: Option<config::Blur>,
+    radius: i32,
+    alpha: f32,
+    out: &mut Vec<JffElement>,
+    snapshot: Option<&WallpaperSnapshot>,
+) {
     let scale = Scale::from(crate::render::effects::frame_scale::get());
     // Draw the window at (0, 0) with its geometry corner, shrink it around that corner, then
     // move the result to its slot.
@@ -200,7 +218,7 @@ pub(crate) fn thumb_elements(
         .map(|toplevel| crate::render::effects::pixel_alpha::modes(toplevel.wl_surface()))
         .unwrap_or_default();
     let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-        window.render_elements(&mut *renderer, loc, scale, 1.0);
+        window.render_elements(&mut *renderer, loc, scale, alpha);
     for surface in surfaces {
         let conversion = gamut::find(&conversions, surface.id());
         let alpha_mode = crate::render::effects::pixel_alpha::find(&alpha_modes, surface.id());
@@ -219,7 +237,7 @@ pub(crate) fn thumb_elements(
     }
     // The blur goes right behind the thumbnail: after its elements in the list. The window's
     // origin sits at the slot minus its geometry offset, both shrunk with the thumbnail.
-    if let (Some(blur), Some(toplevel)) = (blur, window.toplevel()) {
+    if let (Some(blur), Some(toplevel)) = (blur.filter(|_| alpha >= 1.0), window.toplevel()) {
         let surface_loc = Point::<f64, Logical>::from((
             (thumb.pos.0 - origin.x) as f64 - geo.loc.x as f64 * thumb.scale,
             (thumb.pos.1 - origin.y) as f64 - geo.loc.y as f64 * thumb.scale,
@@ -386,13 +404,20 @@ pub fn overview_elements(
         close_elements(renderer, plan, i, origin, &mut out);
         urgent_elements(renderer, plan, i, origin, &mut out);
         badge_elements(renderer, plan, i, origin, &mut out);
-        thumb_elements(
+        // A window the desk leaves out behind the focused container fades with the overview.
+        let alpha = if plan.behind_container.contains(&i) {
+            plan.cell_alpha.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        thumb_elements_faded(
             renderer,
             window,
             thumb,
             origin,
             plan.blur_windows.apply(blur, &app_id_of(window)),
             plan.radius,
+            alpha,
             &mut out,
             snapshot,
         );

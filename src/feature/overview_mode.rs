@@ -550,6 +550,11 @@ pub struct OverviewPlan {
     cells: Vec<CellPlan>,
     /// Indexes into `thumbs` of the windows that are hidden tabs of a container: not drawn.
     hidden_tabs: Vec<usize>,
+    /// Indexes into `thumbs` of the windows the desk does not draw because the focused
+    /// container is in front of them (`hide-behind-containers`). They fade in with the overview
+    /// and out with it, or they would show through the container's translucent parts for the
+    /// whole animation and vanish when it ends.
+    behind_container: Vec<usize>,
     /// The strips of the tabbed containers, each with where it goes in its cell and how much
     /// the picture is shrunk or grown to fit it.
     tab_strips: Vec<(MemoryRenderBuffer, Rect, f64)>,
