@@ -154,6 +154,7 @@ impl JffState {
         if let Some(row) = self.overview_app_at(p) {
             if let Some(ov) = self.overview.as_mut() {
                 ov.search.app_selected = Some(row);
+                ov.search.picked = true;
             }
             return;
         }
@@ -161,6 +162,7 @@ impl JffState {
             if let Some(ov) = self.overview.as_mut() {
                 ov.selected = Some(window);
                 ov.search.app_selected = None;
+                ov.search.picked = true;
             }
         }
     }
@@ -387,6 +389,7 @@ impl JffState {
                     if let Some(window) = &hit {
                         ov.selected = Some(window.clone());
                         ov.search.app_selected = None;
+                        ov.search.picked = true;
                     }
                     ov.press_origin = hit.map(|window| (window, at));
                 }
@@ -534,8 +537,10 @@ impl JffState {
     /// Bring the results up to date: the matching windows and apps, and the selection.
     ///
     /// `reset`: select the first result (the query just changed), else only fix a selection
-    /// that points at something gone. `recompute_apps`: look the apps up again (the query or
-    /// the app list changed).
+    /// that points at something gone. With text typed the first result stays selected anyway,
+    /// until the user picks another on purpose (`Search::picked`), so a scan of the apps that
+    /// finishes or a title that changes does not move it. `recompute_apps`: look the apps up
+    /// again (the query or the app list changed).
     pub(super) fn refresh_search(&mut self, reset: bool, recompute_apps: bool) {
         let (entries, version) = if recompute_apps {
             self.app_index.snapshot()
@@ -566,7 +571,10 @@ impl JffState {
             return;
         }
         let (windows, apps_len) = (ov.visible.len(), ov.search.apps.len());
-        let pick = if reset {
+        if reset {
+            ov.search.picked = false;
+        }
+        let pick = if reset || !ov.search.picked {
             apps::first_pick(windows, apps_len)
         } else {
             apps::valid_pick(current_pick(ov), windows, apps_len)
@@ -578,6 +586,7 @@ impl JffState {
     pub(super) fn set_pick(&mut self, pick: Pick) {
         if let Some(ov) = self.overview.as_mut() {
             apply_pick(ov, Some(pick));
+            ov.search.picked = true;
         }
     }
 
@@ -706,6 +715,7 @@ impl JffState {
         };
         if let (Some(next), Some(ov)) = (next, self.overview.as_mut()) {
             ov.selected = Some(slots[next].0.clone());
+            ov.search.picked = true;
         }
     }
 }

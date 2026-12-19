@@ -216,6 +216,10 @@ struct Search {
     /// Row of `apps` that is selected. While it is set the selected window is not shown as
     /// selected and Enter starts the app.
     app_selected: Option<usize>,
+    /// The user picked a result on purpose since the text last changed (arrows, Tab, the
+    /// pointer). Until then the first result stays selected whatever refreshes the results,
+    /// so Enter always opens the first one.
+    picked: bool,
     /// Where the app list is drawn (shared space), for the pointer. Set when drawing.
     list_rect: Option<Rect>,
     /// The painted search box and app list, and what they were painted for.
@@ -231,6 +235,7 @@ impl Search {
             version,
             apps: Vec::new(),
             app_selected: None,
+            picked: false,
             list_rect: None,
             box_paint: None,
             list_paint: None,
