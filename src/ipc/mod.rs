@@ -125,7 +125,7 @@
 //!                            Replies with one JSON line, then the connection is a binary stream the
 //!                            other way round: the sender writes frames `[u32 BE len][u32 BE flags]
 //!                            [u16 BE w][u16 BE h][u64 BE pts_us]` + one H.264 Annex-B access unit
-//!                            (flag 1 = keyframe, 2 = end; every keyframe starts with SPS + PPS) and
+//!                            (flag 1 = keyframe, 2 = end, every keyframe starts with SPS + PPS) and
 //!                            reads `idr` lines ("send a keyframe"). One cast at a time. jff closes
 //!                            the connection when the window is closed or the cast fails. Needs
 //!                            FFmpeg at build time. `title=` takes the rest of the line
@@ -2791,7 +2791,9 @@ impl JffState {
     /// badge. Returns whether it changed.
     pub fn mark_urgent(&mut self, window: &Window) -> bool {
         let changed = self.set_urgent(window, true);
-        if changed && self.overview_active() {
+        // The overview draws a badge, a tab strip a dot.
+        if changed && (self.overview_active() || self.desk.container_of(|w| w == window).is_some())
+        {
             self.queue_redraw_all();
         }
         changed

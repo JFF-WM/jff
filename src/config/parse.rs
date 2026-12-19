@@ -1248,6 +1248,7 @@ pub(super) fn parse_tabs(node: &KdlNode) -> anyhow::Result<TabsConfig> {
             "inactive" => config.inactive = color(child)?,
             "text" => config.text = color(child)?,
             "inactive-text" => config.inactive_text = color(child)?,
+            "urgent" => config.urgent = color(child)?,
             other => bail!("unknown tabs setting {other:?}"),
         }
     }

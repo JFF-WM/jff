@@ -38,6 +38,7 @@ use crate::feature::osd::{
 use crate::feature::overview_mode::thumb_elements;
 use crate::input::grabs::tile_move::TileMoveEnd;
 use crate::input::{BTN_LEFT, BTN_MIDDLE};
+use crate::ipc::window_is_urgent;
 use crate::primitives::overview_grid::Thumb;
 use crate::primitives::tab_strip::{self, Tabs};
 use crate::primitives::tile_tree::Rect;
@@ -53,6 +54,10 @@ const PAD: f32 = 8.0;
 const GAP: f32 = 8.0;
 /// Room between a tab and the edge of its cell.
 const INSET: f32 = 2.0;
+/// The dot of a tab that asks for attention: its radius (px at scale 1), and how strongly its
+/// colour tints the whole tab.
+const DOT_RADIUS: f32 = 4.0;
+const URGENT_TINT: f32 = 0.22;
 
 /// The strips painted, one per tabbed container.
 #[derive(Default)]
@@ -79,6 +84,9 @@ struct Label {
     active: bool,
     /// Being carried away: the tab is left empty.
     hidden: bool,
+    /// A window of the tab asks for attention (a chat message, a finished build): the tab shows
+    /// a dot, which goes when the window gets the keyboard, so it is seen in a hidden tab.
+    urgent: bool,
 }
 
 impl TabStrips {
@@ -113,10 +121,17 @@ impl TabStrips {
                 continue;
             }
             let members = desk.tab_members(container.id());
+            let tab_windows = desk.tab_windows(container.id());
             let labels: Vec<Label> = members
                 .iter()
                 .zip(container.tab_views())
-                .map(|(entry, tab)| {
+                .enumerate()
+                .map(|(i, (entry, tab))| {
+                    // A group is urgent when any window in it is, not only the one it names.
+                    let urgent = tab_windows.get(i).map_or_else(
+                        || window_is_urgent(&entry.window),
+                        |windows| windows.iter().any(|e| window_is_urgent(&e.window)),
+                    );
                     let (app_id, mut title) = names_of(entry);
                     // A group says how many windows it holds, after the title of the focused one.
                     if tab.count > 1 {
@@ -128,12 +143,14 @@ impl TabStrips {
                         title,
                         active: tab.active,
                         hidden: carried == Some(&entry.window),
+                        urgent,
                     }
                 })
                 .collect();
             let mut hasher = DefaultHasher::new();
             (strip, tabs, scale.to_bits(), fonts.is_some(), style.radius).hash(&mut hasher);
             for color in [
+                style.urgent,
                 style.background,
                 style.active,
                 style.inactive,
@@ -143,7 +160,14 @@ impl TabStrips {
                 color.map(f32::to_bits).hash(&mut hasher);
             }
             for label in &labels {
-                (&label.app_id, &label.title, label.active, label.hidden).hash(&mut hasher);
+                (
+                    &label.app_id,
+                    &label.title,
+                    label.active,
+                    label.hidden,
+                    label.urgent,
+                )
+                    .hash(&mut hasher);
             }
             let key = hasher.finish();
             if self
@@ -433,7 +457,38 @@ fn paint(
             }
         }
 
+        // A window that asks for attention tints its tab, and a dot at the end of the label row
+        // says so where a hidden tab would not.
+        if label.urgent {
+            let tint = style.urgent;
+            for py in (y0.floor() as i32 - 1).max(0)..(y1.ceil() as i32 + 1).min(ch) {
+                for px in (x0.floor() as i32 - 1).max(0)..(x1.ceil() as i32 + 1).min(cw) {
+                    let d = sd_round_box(
+                        px as f32 + 0.5,
+                        py as f32 + 0.5,
+                        cx,
+                        cy,
+                        half_w,
+                        half_h,
+                        radius,
+                    );
+                    let cover = 1.0 - smoothstep(-0.5, 0.5, d);
+                    if cover > 0.0 {
+                        over(
+                            &mut canvas[(py * cw + px) as usize],
+                            [tint[0], tint[1], tint[2]],
+                            URGENT_TINT * tint[3] * cover,
+                        );
+                    }
+                }
+            }
+        }
         let pad = PAD * scale;
+        let dot = if label.urgent {
+            DOT_RADIUS * scale
+        } else {
+            0.0
+        };
         let side = ((ICON_SIDE * scale).round() as u32).max(8);
         let mut text_x = x0 + pad;
         if let Some(icon) = icon {
@@ -472,7 +527,15 @@ fn paint(
                 &fonts.regular
             };
             let px = TEXT_PX * scale;
-            let room = x1 - pad - text_x;
+            // The dot takes the end of the row, the title is cut short before it.
+            let room = x1
+                - pad
+                - text_x
+                - if dot > 0.0 {
+                    2.0 * dot + GAP * scale
+                } else {
+                    0.0
+                };
             let title = if label.title.is_empty() {
                 &label.app_id
             } else {
@@ -496,6 +559,35 @@ fn paint(
                     label_cy + half_line(font, px),
                     [color[0], color[1], color[2]],
                 );
+            }
+        }
+        if label.urgent {
+            let dot_x = x1 - pad - dot;
+            let dot_color = style.urgent;
+            let (rows, cols) = (
+                (label_cy - dot).floor() as i32 - 1..(label_cy + dot).ceil() as i32 + 1,
+                (dot_x - dot).floor() as i32 - 1..(dot_x + dot).ceil() as i32 + 1,
+            );
+            for py in rows.start.max(0)..rows.end.min(ch) {
+                for px in cols.start.max(0)..cols.end.min(cw) {
+                    let d = sd_round_box(
+                        px as f32 + 0.5,
+                        py as f32 + 0.5,
+                        dot_x,
+                        label_cy,
+                        dot,
+                        dot,
+                        dot,
+                    );
+                    let cover = 1.0 - smoothstep(-0.5, 0.5, d);
+                    if cover > 0.0 {
+                        over(
+                            &mut canvas[(py * cw + px) as usize],
+                            [dot_color[0], dot_color[1], dot_color[2]],
+                            dot_color[3] * cover,
+                        );
+                    }
+                }
             }
         }
     }

@@ -192,6 +192,7 @@ tabs {
     //inactive "#ffffff0d"       // the other tabs
     //text "#e6e6f0"             // the title on the active tab
     //inactive-text "#9aa0b8"    // the title on the others
+    //urgent "#ff6b35"           // the dot and tint of a tab whose window asks for attention
 }
 
 // Hold this key and drag with the mouse to move/resize windows. Alt (the default), Super, Ctrl
