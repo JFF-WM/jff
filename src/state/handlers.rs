@@ -127,7 +127,12 @@ impl CompositorHandler for JffState {
             if self.zones.has_pending() && *surface == root {
                 self.zones_commit(&root);
             }
+            let was_fitted = self
+                .desk
+                .find_by(|w| is_window_for(w, &root))
+                .is_some_and(|entry| entry.fitted);
             self.fit_to_output_once(&root);
+            self.hold_tiled_open(&root, was_fitted);
             self.recenter_settling_dialog(&root);
         } else if self.xdg_overlays.is_overlay(&root) {
             self.overlay_commit(&root);

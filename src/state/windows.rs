@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// How long a window that opened into a container waits for the size of its tile.
+const OPEN_HOLD: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// What the `window-rule`s last saw of a window. One per surface, in its data map, so it goes
 /// away with the surface. Only kept when some rule matches `app-id` or `title`.
 #[derive(Default)]
@@ -92,6 +95,47 @@ impl JffState {
 
     /// Some apps open bigger than the screen (gedit asks for ~900x700). The first time a window
     /// shows real content, shrink it with a configure so its buttons and edges are reachable.
+    /// A window that opens into a container first shows with the size its client picked, and
+    /// only a commit later with the size of its tile: drawn in between it flashes at the wrong
+    /// size and jumps. So its open animation waits (it is drawn fully transparent) until the
+    /// client commits the size it was asked for, or [`OPEN_HOLD`] has passed. `was_fitted` is
+    /// whether the window had been fitted before this commit.
+    pub(super) fn hold_tiled_open(&mut self, root: &WlSurface, was_fitted: bool) {
+        let now = std::time::Instant::now();
+        let Some(entry) = self.desk.find_by(|w| is_window_for(w, root)) else {
+            return;
+        };
+        let id = entry.id;
+        let Some(toplevel) = entry.window.toplevel().cloned() else {
+            return;
+        };
+        let size = entry.window.geometry().size;
+        let in_container = entry.container.is_some();
+        let asked = toplevel.with_pending_state(|state| state.size);
+        let matches = asked.map_or(true, |asked| asked == size);
+        if !was_fitted
+            && entry.fitted
+            && in_container
+            && !matches
+            && self.config.window_animations()
+        {
+            self.open_hold.retain(|_, until| *until + OPEN_HOLD > now);
+            self.open_hold.insert(id, now + OPEN_HOLD);
+            self.desk
+                .set_shown_where(|w| is_window_for(w, root), Some(now + OPEN_HOLD));
+            return;
+        }
+        if let Some(until) = self.open_hold.get(&id).copied() {
+            if matches || now >= until {
+                self.open_hold.remove(&id);
+                if matches && now < until {
+                    self.desk
+                        .set_shown_where(|w| is_window_for(w, root), Some(now));
+                }
+            }
+        }
+    }
+
     pub(super) fn fit_to_output_once(&mut self, root: &WlSurface) {
         let Some(entry) = self.desk.find_by(|w| is_window_for(w, root)) else {
             return;

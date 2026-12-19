@@ -191,6 +191,10 @@ pub struct JffState {
     /// `join_container_on_map`). Only there when a window had it, and not when the overview was
     /// open or the session locked.
     pub focus_before_open: HashMap<WlSurface, Window>,
+    /// Windows that opened into a container and wait for their client to commit the size of
+    /// their tile before the open animation starts, with the time they stop waiting. See
+    /// `hold_tiled_open`.
+    pub open_hold: HashMap<crate::desk::WindowId, std::time::Instant>,
     /// With `tiling-containers`: the saved layout a container was laid out as by a
     /// `container-rule` `layout`. The container is saved under that name again when the user
     /// changes it, see `autosave_container_layout`.
@@ -773,6 +777,7 @@ impl JffState {
             dialog_toplevels: HashSet::new(),
             settling_dialogs: HashMap::new(),
             focus_before_open: HashMap::new(),
+            open_hold: HashMap::new(),
             layout_autosave: HashMap::new(),
             xdg_decoration_state,
             shm_state,

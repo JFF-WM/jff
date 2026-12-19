@@ -752,6 +752,18 @@ impl<W> Desk<W> {
     }
 
     /// Position of the first window matching `pred`.
+    /// Set when the open animation of the first window matching `pred` starts (an instant in
+    /// the future holds it back: the window is drawn fully transparent until then).
+    pub fn set_shown_where(
+        &mut self,
+        pred: impl Fn(&W) -> bool,
+        shown: Option<std::time::Instant>,
+    ) {
+        if let Some(e) = self.entries.iter_mut().find(|e| pred(&e.window)) {
+            e.shown = shown;
+        }
+    }
+
     pub fn pos_of(&self, pred: impl Fn(&W) -> bool) -> Option<Pos> {
         self.entries.iter().find(|e| pred(&e.window)).map(|e| e.pos)
     }
