@@ -307,7 +307,10 @@ fn container_cell_elements(
             &mut *renderer,
             corner.to_f64(),
             buffer,
-            Some(plan.cell_alpha),
+            // Not faded with the overview: the pictures under its tabs are not either, and the
+            // strip on the desk is there at full strength, so a fading one showed bare
+            // pictures through the animation and popped in when it ended.
+            Some(1.0),
             None,
             None,
             Kind::Unspecified,
