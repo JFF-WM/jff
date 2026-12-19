@@ -515,7 +515,13 @@ impl JffState {
     }
 
     pub(super) fn launch_app(&mut self, entry: &DesktopEntry) {
-        if let Err(why) = self.app_index.launch(entry) {
+        // What is typed is what the app is learned for.
+        let typed = self
+            .overview
+            .as_ref()
+            .map(|ov| ov.search.query.as_str().to_owned())
+            .unwrap_or_default();
+        if let Err(why) = self.app_index.launch(entry, &typed) {
             tracing::warn!("could not start {}: {why}", entry.name);
             self.show_error(&format!("Could not start {}", entry.name), &why);
         }
@@ -553,10 +559,11 @@ impl JffState {
         if recompute_apps {
             ov.search.entries = entries;
             ov.search.version = version;
-            ov.search.apps = apps::search_apps(
+            ov.search.apps = apps::search_apps_learned(
                 &ov.search.entries,
                 ov.search.query.as_str(),
                 self.app_index.launches(),
+                self.app_index.picks(),
                 apps::MAX_RESULTS,
             );
         }

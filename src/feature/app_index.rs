@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+use crate::primitives::app_picks::Picks;
 use crate::primitives::app_search::{launch_plan, parse_desktop_entry, DesktopEntry, Env};
 
 /// Files bigger than this aren't desktop files.
@@ -48,6 +49,8 @@ struct Shared {
 pub struct AppIndex {
     shared: Arc<Shared>,
     launches: HashMap<String, u32>,
+    /// What was typed when each app was picked, see `primitives/app_picks.rs`.
+    picks: Picks,
     launches_loaded: bool,
 }
 
@@ -70,6 +73,7 @@ impl AppIndex {
                 scanning: AtomicBool::new(false),
             }),
             launches: HashMap::new(),
+            picks: Picks::default(),
             launches_loaded: false,
         }
     }
@@ -80,6 +84,7 @@ impl AppIndex {
         if !self.launches_loaded {
             self.launches_loaded = true;
             self.launches = read_launches();
+            self.picks = read_picks();
         }
         if self.shared.scanning.load(Ordering::Acquire) {
             return;
@@ -151,12 +156,23 @@ impl AppIndex {
         &self.launches
     }
 
-    /// Start `entry` and count it. `Err` says why it didn't start, ready to show.
-    pub fn launch(&mut self, entry: &DesktopEntry) -> Result<(), String> {
+    /// The apps picked for what was typed, for ranking.
+    pub fn picks(&self) -> &Picks {
+        &self.picks
+    }
+
+    /// Start `entry` and count it. `Err` says why it didn't start, ready to show. With `typed`
+    /// (the search text, if there was any) the pick is learned too: the next time the same
+    /// text, or the start of it, is typed, the app comes first.
+    pub fn launch(&mut self, entry: &DesktopEntry, typed: &str) -> Result<(), String> {
         Self::launch_uncounted(entry)?;
         let count = self.launches.entry(entry.id.clone()).or_insert(0);
         *count = count.saturating_add(1);
         write_launches(&self.launches);
+        if !typed.trim().is_empty() {
+            self.picks.record(typed, &entry.id);
+            write_picks(&self.picks);
+        }
         Ok(())
     }
 
@@ -462,13 +478,36 @@ fn write_launches(launches: &HashMap<String, u32>) {
     let Some(path) = launches_path() else {
         return;
     };
+    write_state(&path, &format_launches(launches));
+}
+
+/// Where the text typed for each app picked is kept, next to the launch counts.
+fn picks_path() -> Option<PathBuf> {
+    Some(launches_path()?.with_file_name("app-picks"))
+}
+
+fn read_picks() -> Picks {
+    let Some(path) = picks_path() else {
+        return Picks::default();
+    };
+    std::fs::read_to_string(path).map_or_else(|_| Picks::default(), |text| Picks::parse(&text))
+}
+
+fn write_picks(picks: &Picks) {
+    if let Some(path) = picks_path() {
+        write_state(&path, &picks.format());
+    }
+}
+
+/// Write `text` to `path` through a temporary file, so it is whole or not there.
+fn write_state(path: &Path, text: &str) {
     if let Some(dir) = path.parent() {
         if std::fs::create_dir_all(dir).is_err() {
             return;
         }
     }
     let temporary = path.with_extension("tmp");
-    if std::fs::write(&temporary, format_launches(launches)).is_ok() {
-        let _ = std::fs::rename(&temporary, &path);
+    if std::fs::write(&temporary, text).is_ok() {
+        let _ = std::fs::rename(&temporary, path);
     }
 }

@@ -2,6 +2,7 @@
 
 mod alpha;
 mod app_index;
+mod app_picks;
 mod app_restore;
 mod app_search;
 mod audio_queue;

@@ -12,6 +12,8 @@
 
 use std::collections::HashMap;
 
+use super::app_picks::Picks;
+
 /// Most app results shown (and reachable with the keyboard).
 pub const MAX_RESULTS: usize = 8;
 /// Longest query, in characters.
@@ -518,6 +520,15 @@ fn entry_score(terms: &[Vec<char>], entry: &DesktopEntry) -> Option<u32> {
     Some(total)
 }
 
+/// The text of `query` as the search sees it: letters folded, words separated by one space.
+pub fn normalize_query(query: &str) -> String {
+    terms_of(query)
+        .iter()
+        .map(|term| term.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Indices into `entries` of the apps matching `query`, best first, at most `limit`. Ties are
 /// broken by launch count (`launches`, by entry ID), then by name. An empty query matches
 /// nothing.
@@ -527,16 +538,34 @@ pub fn search_apps(
     launches: &HashMap<String, u32>,
     limit: usize,
 ) -> Vec<usize> {
+    search_apps_learned(entries, query, launches, &Picks::default(), limit)
+}
+
+/// [`search_apps`], with what was learned from the apps picked for this text (and the start of
+/// it) added to the score of the apps that match.
+pub fn search_apps_learned(
+    entries: &[DesktopEntry],
+    query: &str,
+    launches: &HashMap<String, u32>,
+    picks: &Picks,
+    limit: usize,
+) -> Vec<usize> {
     let terms = terms_of(query);
     if terms.is_empty() {
         return Vec::new();
     }
+    let bonuses = picks.bonuses(query);
     let mut hits: Vec<(u32, u32, usize)> = entries
         .iter()
         .enumerate()
         .filter_map(|(i, entry)| {
             let score = entry_score(&terms, entry)?;
-            Some((score, launches.get(&entry.id).copied().unwrap_or(0), i))
+            let learned = bonuses.get(entry.id.as_str()).copied().unwrap_or(0);
+            Some((
+                score.saturating_add(learned),
+                launches.get(&entry.id).copied().unwrap_or(0),
+                i,
+            ))
         })
         .collect();
     hits.sort_by(|a, b| {

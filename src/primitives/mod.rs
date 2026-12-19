@@ -2,6 +2,7 @@
 
 pub mod accent_picker;
 pub mod alpha;
+pub mod app_picks;
 pub mod app_restore;
 pub mod app_search;
 pub mod audio_queue;
