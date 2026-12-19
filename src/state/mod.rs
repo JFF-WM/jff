@@ -451,6 +451,10 @@ pub struct JffState {
     pub overview_scroll: crate::primitives::scroll_steps::ScrollSteps,
     /// The touchpad swipe going on, and whether jff keeps it (see `primitives/swipe.rs`).
     pub swipe: crate::primitives::swipe::SwipeTracker,
+    /// Which way the three-finger swipe going on turned out to go (see `primitives/ws_slide.rs`).
+    pub swipe_axis: crate::primitives::ws_slide::AxisLock,
+    /// The workspaces sliding along with the fingers, or settling after they lifted.
+    pub ws_slide: Option<crate::feature::workspaces::WorkspaceSlide>,
     /// For `overview { auto-open }`: per monitor, the workspace it showed and whether that had no
     /// windows, as of the last look. The overview opens when this turns into "empty".
     pub overview_auto: Vec<(String, (usize, bool))>,
@@ -875,6 +879,8 @@ impl JffState {
             overview: None,
             overview_scroll: Default::default(),
             swipe: Default::default(),
+            swipe_axis: Default::default(),
+            ws_slide: None,
             overview_auto: Vec::new(),
             hot_corner_armed: true,
             hot_corner_timer: None,

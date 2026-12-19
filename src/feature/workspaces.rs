@@ -18,14 +18,69 @@
 //! This file is the Smithay side: switching, sending windows around, and handing the keyboard
 //! to whatever is on top afterwards.
 
+use std::time::Instant;
+
 use smithay::backend::input::InputTime;
 use smithay::desktop::Window;
+use smithay::output::Output;
 use smithay::utils::SERIAL_COUNTER;
 
-use crate::desk::{self, Goto};
+use crate::desk::{self, Desk, Entry, Goto};
 use crate::feature::outputs::output_rect;
 use crate::primitives::layout::{self, Rect};
+use crate::primitives::ws_slide::{self, Motion, Release, Side};
 use crate::state::JffState;
+
+/// The workspaces sliding along with three fingers on the touchpad, or settling after they
+/// lifted. The desk always says which workspace is shown: while the fingers are down it is the
+/// one the swipe began on, and a release that counts switches it at once, the slide only
+/// carries the picture over (see `primitives/ws_slide.rs`).
+pub struct WorkspaceSlide {
+    /// The monitor that slides. `None` while every monitor shows the same workspace: all slide.
+    pub output: Option<String>,
+    /// The workspace the desk shows, which the position is relative to.
+    pub base: usize,
+    pub motion: Motion,
+}
+
+/// What a monitor draws of the slide in one frame.
+#[derive(Clone, Copy, Debug)]
+pub struct SlideView {
+    /// The neighbour that slides in or out next to the shown workspace.
+    pub other: usize,
+    /// Where the shown workspace and the neighbour sit, in logical pixels from where they rest.
+    pub shown_dx: i32,
+    pub other_dx: i32,
+    /// Only the windows of this monitor slide.
+    pub per_output: bool,
+}
+
+/// What a monitor draws, front to back, with how far each window is moved sideways: the shown
+/// workspace, then the neighbour sliding next to it. Sticky windows do not move. Without a slide
+/// this is the shown workspace where it is.
+pub fn slide_stack<'a>(
+    desk: &'a Desk<Window>,
+    view: Option<SlideView>,
+    output: &'a str,
+) -> Vec<(&'a Entry<Window>, i32)> {
+    let Some(view) = view else {
+        return desk.top_down().map(|entry| (entry, 0)).collect();
+    };
+    let only = view.per_output.then_some(output);
+    let mut stack: Vec<(&Entry<Window>, i32)> = desk
+        .top_down()
+        .map(|entry| {
+            let moves = !entry.sticky && only.is_none_or(|name| entry.output == name);
+            (entry, if moves { view.shown_dx } else { 0 })
+        })
+        .collect();
+    stack.extend(
+        desk.top_down_on(view.other, only)
+            .filter(|entry| !entry.sticky)
+            .map(|entry| (entry, view.other_dx)),
+    );
+    stack
+}
 
 impl JffState {
     /// How many workspaces there are.
@@ -94,6 +149,106 @@ impl JffState {
         let current = self.desk.current_on(&output);
         let target = desk::resolve(goto, current, self.workspace_count());
         self.switch_workspace_on(&output, target);
+    }
+
+    /// Three fingers began to move sideways: the workspaces start to follow them. Fingers that
+    /// come down on a slide still settling take hold of it where it is. Does nothing with one
+    /// workspace.
+    pub fn slide_begin(&mut self) {
+        let now = Instant::now();
+        self.slide_step(now);
+        if let Some(slide) = self.ws_slide.as_mut() {
+            slide.motion.grab(now);
+            return;
+        }
+        if self.workspace_count() < 2 {
+            return;
+        }
+        // An open overview, a move or an open menu hold windows that are about to slide away.
+        self.let_go_of_windows();
+        let output = self.active_output_name();
+        self.ws_slide = Some(WorkspaceSlide {
+            output: self.desk.per_output().then(|| output.clone()),
+            base: self.desk.current_on(&output),
+            motion: Motion::new(now),
+        });
+    }
+
+    /// The fingers moved sideways by `dx` touchpad pixels (left is negative).
+    pub fn slide_drag(&mut self, dx: f64) {
+        let Some(slide) = self.ws_slide.as_mut() else {
+            return;
+        };
+        slide.motion.drag(dx, Instant::now());
+        self.queue_redraw_all();
+    }
+
+    /// The fingers lifted. When the slide counts, the neighbour becomes the shown workspace right
+    /// now and the picture carries on to it with the speed of the fingers, otherwise it goes
+    /// back to where it was.
+    pub fn slide_release(&mut self) {
+        let Some(slide) = self.ws_slide.as_mut() else {
+            return;
+        };
+        if !slide.motion.is_dragging() {
+            return;
+        }
+        let (base, output) = (slide.base, slide.output.clone());
+        if let Release::Commit(side) = slide.motion.release(Instant::now()) {
+            let output = output.unwrap_or_else(|| self.active_output_name());
+            let goto = match side {
+                Side::Prev => Goto::Prev,
+                Side::Next => Goto::Next,
+            };
+            let target = desk::resolve(goto, base, self.workspace_count());
+            self.switch_workspace_on(&output, target);
+            if let Some(slide) = self.ws_slide.as_mut() {
+                slide.base = target;
+            }
+        }
+        self.queue_redraw_all();
+    }
+
+    /// Before a frame: a slide that has come to rest is over, and so is one whose workspace was
+    /// changed by something else (a key, a window sent away): the picture jumps to what is shown.
+    pub fn slide_step(&mut self, now: Instant) {
+        let Some(slide) = &self.ws_slide else {
+            return;
+        };
+        let shown = self
+            .desk
+            .current_on(slide.output.as_deref().unwrap_or_default());
+        if shown != slide.base || slide.motion.arrived(now) {
+            self.ws_slide = None;
+        }
+    }
+
+    /// What `output` draws of the slide at `now`, `None` when nothing slides there.
+    pub fn slide_view(&self, output: &Output, now: Instant) -> Option<SlideView> {
+        let slide = self.ws_slide.as_ref()?;
+        if slide
+            .output
+            .as_deref()
+            .is_some_and(|name| name != output.name())
+        {
+            return None;
+        }
+        let pos = slide.motion.pos(now);
+        if pos == 0.0 {
+            return None;
+        }
+        let goto = match Side::of(pos) {
+            Side::Prev => Goto::Prev,
+            Side::Next => Goto::Next,
+        };
+        let other = desk::resolve(goto, slide.base, self.workspace_count());
+        let (shown_dx, other_dx) = ws_slide::offsets(pos, output_rect(output).2);
+        Some(SlideView {
+            other,
+            shown_dx,
+            other_dx,
+            per_output: slide.output.is_some(),
+        })
     }
 
     /// Show workspace `target` (0-based, clamped) on the monitor in use. Keyboard goes to the

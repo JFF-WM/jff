@@ -58,6 +58,9 @@ impl JffState {
         self.release_commit_timers(&output, presented_at);
         // Needs &mut self too: the part of the monitor the zoom shows follows the pointer.
         let zoom = self.zoom_plan(&output, anim_now);
+        // A slide that has come to rest is over before the frame, the rest is read.
+        self.slide_step(anim_now);
+        let slide = self.slide_view(&output, anim_now);
 
         let Backend::Tty(tty) = &mut self.backend else {
             return;
@@ -299,6 +302,7 @@ impl JffState {
                 toasts: !self.osd.is_empty(),
                 tabs: &self.tab_strips,
                 anim_now,
+                slide,
             },
         );
 

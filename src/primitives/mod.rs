@@ -57,6 +57,7 @@ pub mod tap_hold;
 pub mod tile_tree;
 pub mod touch;
 pub mod view_scale;
+pub mod ws_slide;
 pub mod yuv;
 pub mod zone;
 pub mod zoom;

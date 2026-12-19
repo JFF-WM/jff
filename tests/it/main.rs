@@ -77,6 +77,7 @@ mod touch;
 mod window_anim;
 mod window_rules;
 mod window_stream;
+mod ws_slide;
 mod xx_hotkey;
 mod yuv;
 mod zone;

@@ -107,6 +107,10 @@ impl JffState {
         if self.overview.is_some() {
             return true;
         }
+        // workspaces sliding along with the fingers or settling after them
+        if self.ws_slide.is_some() {
+            return true;
+        }
         // fading windows that were closed, toasts (they fade and expire while drawn)
         if !self.closing.is_empty() || !self.osd.is_empty() {
             return true;

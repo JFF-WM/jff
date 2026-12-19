@@ -56,6 +56,8 @@ pub(super) struct Scene<'a> {
     pub tabs: &'a crate::feature::tabs::TabStrips,
     /// The moment the frame reaches the screen, for animations.
     pub anim_now: std::time::Instant,
+    /// Workspaces sliding along with the fingers on this monitor.
+    pub slide: Option<crate::feature::workspaces::SlideView>,
 }
 
 /// How the elements collected may go to the display.
@@ -109,6 +111,7 @@ pub(super) fn collect_scene_elements(
         toasts,
         tabs,
         anim_now,
+        slide,
     } = scene;
     let hdr_space = lit.hdr.as_ref().map(|hdr| hdr.space);
     let mut direct_scanout = false;
@@ -151,7 +154,8 @@ pub(super) fn collect_scene_elements(
         // With a fullscreen window on top only the overlay layer stays in front of it.
         // An HDR output composites into its own texture, so a window goes to the plane only
         // when `hdr_scanout::decide` says its buffer can reach the panel as it is.
-        let covering = overview_here.is_none() && fullscreen_covers(desk, rect);
+        // Windows that slide are not where a plane could take them from.
+        let covering = overview_here.is_none() && slide.is_none() && fullscreen_covers(desk, rect);
         nerd.overview = overview_here.is_some();
         // A zoomed frame is drawn from a texture of its own, so a window can't go to the plane.
         // A scaled window (`scale-resolution`, `nested-x`) covers the monitor but its buffer is
@@ -181,7 +185,7 @@ pub(super) fn collect_scene_elements(
         // an opaque client buffer is exported as XRGB, which never matches the ARGB
         // swapchain. A maximized window that fills the monitor needs `_ANY` like a
         // fullscreen one, or it is never scanned out.
-        let flush_cover = overview_here.is_none() && flush_covers(desk, rect);
+        let flush_cover = overview_here.is_none() && slide.is_none() && flush_covers(desk, rect);
         flush_scanout = hdr_space.is_none()
             && !direct_scanout
             && flush_cover
@@ -364,13 +368,19 @@ pub(super) fn collect_scene_elements(
             // A window whose opaque region covers the monitor hides the windows behind it
             // (and the wallpaper), which then need not be collected.
             let frame_px = crate::feature::outputs::frame_size(&lit.output);
-            for entry in desk.top_down() {
+            // While workspaces slide, the shown one and its neighbour, each moved sideways.
+            let output_name = lit.output.name();
+            let stack = crate::feature::workspaces::slide_stack(desk, slide, &output_name);
+            for (entry, slid) in stack {
                 // A tabbed container shows one window.
                 if desk.inactive_tab(entry) {
                     continue;
                 }
                 let geo = entry.window.geometry();
                 let drawn = crate::feature::containers::drawn_pos(desk, entry);
+                let drawn = (drawn.0 + slid, drawn.1);
+                // what belongs to the window besides its own surfaces is placed from here
+                let slid_origin = origin - Point::<i32, Logical>::from((slid, 0));
                 if let Some(backdrop) = backdrop.as_mut() {
                     if backdrop.hides(entry, drawn, (geo.size.w, geo.size.h)) {
                         continue;
@@ -408,7 +418,7 @@ pub(super) fn collect_scene_elements(
                     view_filter = Some(view.filter);
                     let relative = |(x, y, w, h): (i32, i32, i32, i32)| {
                         Rectangle::<i32, Logical>::new(
-                            (x - origin.x, y - origin.y).into(),
+                            (x - origin.x + slid, y - origin.y).into(),
                             (w, h).into(),
                         )
                     };
@@ -463,12 +473,12 @@ pub(super) fn collect_scene_elements(
                         &mut *renderer,
                         desk,
                         container,
-                        origin,
+                        slid_origin,
                         config.tabs().radius,
                         tabs.carried(),
                         elements,
                     );
-                    tabs.elements(&mut *renderer, container, origin, scale.x, elements);
+                    tabs.elements(&mut *renderer, container, slid_origin, scale.x, elements);
                 }
                 // nothing below the covering window goes in the frame
                 if is_covering {

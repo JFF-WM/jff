@@ -721,6 +721,21 @@ impl<W> Desk<W> {
             .filter(move |e| self.is_visible(e))
     }
 
+    /// The windows of `workspace` that are not put away, topmost first, whether it is the one
+    /// shown or not. With `output`, only those on that monitor. For drawing a workspace that is
+    /// sliding in or out next to the shown one.
+    pub fn top_down_on<'a>(
+        &'a self,
+        workspace: usize,
+        output: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a Entry<W>> {
+        self.entries.iter().rev().filter(move |e| {
+            e.hidden.is_none()
+                && e.workspace == workspace
+                && output.is_none_or(|name| e.output == name)
+        })
+    }
+
     /// Every window of every workspace, topmost first.
     pub fn all_top_down(&self) -> impl Iterator<Item = &Entry<W>> {
         self.entries.iter().rev()

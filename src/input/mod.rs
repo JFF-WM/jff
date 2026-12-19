@@ -43,6 +43,7 @@ use crate::primitives::brightness::Direction;
 use crate::primitives::geom;
 use crate::primitives::layout;
 use crate::primitives::swipe::Swipe;
+use crate::primitives::ws_slide::{Axis as SwipeAxis, Lock};
 use crate::protocol::layer_shell::Under;
 use crate::protocol::xx_hotkey::mods_of;
 use crate::protocol::xx_zones::ZoneDrag;
@@ -80,7 +81,8 @@ fn spawn_terminal() {
     spawn_command(&term, &[]);
 }
 
-/// Three fingers sideways switch workspace, up opens the overview and down closes it.
+/// Three fingers sideways slide the workspaces along with them (`slide_*` in
+/// `feature/workspaces.rs`), up opens the overview and down closes it.
 impl JffState {
     /// The seat's pointer. `seat.add_pointer()` runs once at startup (state/mod.rs), so it is
     /// always there, this is the single place that relies on it.
@@ -330,6 +332,7 @@ impl JffState {
             InputEvent::GestureSwipeBegin { event } => {
                 let allowed = !self.session_locked() && self.screenshot.is_none();
                 if self.swipe.begin(event.fingers(), allowed) {
+                    self.swipe_axis.reset();
                     return;
                 }
                 let pointer = self.pointer();
@@ -348,8 +351,19 @@ impl JffState {
             InputEvent::GestureSwipeUpdate { event } => {
                 if self.swipe.is_kept() {
                     let delta = event.delta();
+                    // Sideways, the workspaces follow the fingers right away, the swipe up and
+                    // down that opens and closes the overview counts once it has gone far enough.
+                    let known = self.swipe_axis.axis().is_some();
+                    if let Lock::Horizontal(dx) = self.swipe_axis.feed(delta.x, delta.y) {
+                        if !known {
+                            self.slide_begin();
+                        }
+                        self.slide_drag(dx);
+                    }
                     if let Some(swipe) = self.swipe.update(delta.x, delta.y) {
-                        self.run_swipe(swipe);
+                        if self.swipe_axis.axis() == Some(SwipeAxis::Vertical) {
+                            self.run_swipe(swipe);
+                        }
                     }
                     return;
                 }
@@ -360,6 +374,8 @@ impl JffState {
             }
             InputEvent::GestureSwipeEnd { event } => {
                 if self.swipe.end() {
+                    self.slide_release();
+                    self.swipe_axis.reset();
                     return;
                 }
                 let pointer = self.pointer();

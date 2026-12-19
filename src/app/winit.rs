@@ -269,6 +269,12 @@ impl JffState {
             .as_ref()
             .and_then(|output| self.zoom_plan(output, std::time::Instant::now()));
         let fullscreen = self.fullscreen_rects();
+        // A slide that has come to rest is over before the frame, the rest is read.
+        self.slide_step(std::time::Instant::now());
+        let slide = layer_output
+            .as_ref()
+            .and_then(|output| self.slide_view(output, std::time::Instant::now()));
+        let slide_output = layer_output.as_ref().map(Output::name).unwrap_or_default();
         let above = layer_output
             .as_ref()
             .map(|o| layers_above(&fullscreen, output_rect(o), overview.is_some()))
@@ -463,12 +469,17 @@ impl JffState {
                         &self.desk,
                         self.focused_window.as_ref(),
                     );
-                    for entry in self.desk.top_down() {
+                    let stack =
+                        crate::feature::workspaces::slide_stack(&self.desk, slide, &slide_output);
+                    for (entry, slid) in stack {
                         if self.desk.inactive_tab(entry) {
                             continue;
                         }
                         let geo = entry.window.geometry();
                         let drawn = crate::feature::containers::drawn_pos(&self.desk, entry);
+                        let drawn = (drawn.0 + slid, drawn.1);
+                        // what belongs to the window besides its own surfaces is placed from here
+                        let slid_origin = origin - Point::<i32, Logical>::from((slid, 0));
                         if let Some(backdrop) = backdrop.as_mut() {
                             if backdrop.hides(entry, drawn, (geo.size.w, geo.size.h)) {
                                 continue;
@@ -484,7 +495,7 @@ impl JffState {
                             view_filter = Some(view.filter);
                             let rect = |(x, y, w, h): (i32, i32, i32, i32)| {
                                 smithay::utils::Rectangle::<i32, Logical>::new(
-                                    (x, y).into(),
+                                    (x + slid, y).into(),
                                     (w, h).into(),
                                 )
                             };
@@ -544,7 +555,7 @@ impl JffState {
                                 &mut *renderer,
                                 &self.desk,
                                 container,
-                                origin,
+                                slid_origin,
                                 self.config.tabs().radius,
                                 self.tab_strips.carried(),
                                 &mut elements,
@@ -552,7 +563,7 @@ impl JffState {
                             self.tab_strips.elements(
                                 &mut *renderer,
                                 container,
-                                origin,
+                                slid_origin,
                                 tab_scale,
                                 &mut elements,
                             );
