@@ -11,14 +11,12 @@ use crate::app::Backend;
 use crate::state::JffState;
 
 impl DrmLeaseHandler for JffState {
-    fn drm_lease_state(&mut self, _node: DrmNode) -> &mut DrmLeaseState {
-        // The global only exists once the tty backend created its lease state, and clients
-        // can't reach this without that global.
+    fn drm_lease_state(&mut self, _node: DrmNode) -> Option<&mut DrmLeaseState> {
+        // The global only exists once the tty backend created its lease state; on winit (or if
+        // setup failed) there is none, so the request is simply not served.
         match &mut self.backend {
-            Backend::Tty(tty) => tty
-                .lease_state_mut()
-                .expect("a lease request without a lease global"),
-            Backend::Winit(_) => unreachable!("no DRM lease global on winit"),
+            Backend::Tty(tty) => tty.lease_state_mut(),
+            Backend::Winit(_) => None,
         }
     }
 
