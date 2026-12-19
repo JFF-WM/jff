@@ -325,7 +325,13 @@ impl JffState {
         let mut seen = std::collections::HashSet::new();
         for entry in self.desk.top_down() {
             let drawn = crate::feature::containers::drawn_pos(&self.desk, entry);
-            let blocked = !on || entry.mode == crate::desk::WindowMode::Fullscreen;
+            // A window that has not shown anything yet, or is still opening, is placed where
+            // the layout puts it: its place settles while the client maps it, and gliding there
+            // would fight the open animation (the window flies in from a stale place).
+            let opening = entry
+                .shown
+                .map_or(true, |shown| now.saturating_duration_since(shown) < total);
+            let blocked = !on || opening || entry.mode == crate::desk::WindowMode::Fullscreen;
             self.tile_anim.update(
                 entry.id,
                 drawn,
