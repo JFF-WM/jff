@@ -171,7 +171,7 @@ pub(crate) fn thumb_elements(
 }
 
 /// [`thumb_elements`] drawn at `alpha` (1.0 is the thumbnail as it is), for a window that fades
-/// in and out with the overview. Its blur is left out while it is not fully there.
+/// in and out with the overview. Its blur fades with it.
 pub(crate) fn thumb_elements_faded(
     renderer: &mut GlesRenderer,
     window: &Window,
@@ -237,12 +237,14 @@ pub(crate) fn thumb_elements_faded(
     }
     // The blur goes right behind the thumbnail: after its elements in the list. The window's
     // origin sits at the slot minus its geometry offset, both shrunk with the thumbnail.
-    if let (Some(blur), Some(toplevel)) = (blur.filter(|_| alpha >= 1.0), window.toplevel()) {
+    // A window that fades with the overview fades its blur too: without it the window shows the
+    // sharp wallpaper through its glass all the animation and the blur pops in at the end.
+    if let (Some(blur), Some(toplevel)) = (blur.filter(|_| alpha > 0.0), window.toplevel()) {
         let surface_loc = Point::<f64, Logical>::from((
             (thumb.pos.0 - origin.x) as f64 - geo.loc.x as f64 * thumb.scale,
             (thumb.pos.1 - origin.y) as f64 - geo.loc.y as f64 * thumb.scale,
         ));
-        render_for_surface_zoomed(
+        render_for_surface_faded(
             toplevel.wl_surface(),
             surface_loc,
             thumb.scale,
@@ -250,6 +252,7 @@ pub(crate) fn thumb_elements_faded(
             1.0,
             blur,
             rounding.as_ref(),
+            alpha.clamp(0.0, 1.0),
             &mut |element| {
                 // With a snapshot the blur is of the wallpaper alone, whatever is behind.
                 out.push(JffElement::from(element.with_wallpaper_source(snapshot)));

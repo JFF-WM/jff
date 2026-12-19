@@ -76,7 +76,7 @@ use crate::primitives::layout::{self, Rect};
 use crate::primitives::overview_grid::{self as overview, Dir, Held, Thumb};
 use crate::protocol::layer_shell::{layer_body_elements, ABOVE_WINDOWS, BELOW_WINDOWS};
 use crate::protocol::toplevel_icon;
-use crate::render::effects::background_effect::render_for_surface_zoomed;
+use crate::render::effects::background_effect::render_for_surface_faded;
 use crate::render::effects::blur::BlurOptions;
 use crate::render::effects::framebuffer_effect::{FramebufferEffectElement, WallpaperSnapshot};
 use crate::render::effects::gamut;
