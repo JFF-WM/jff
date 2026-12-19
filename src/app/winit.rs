@@ -271,6 +271,7 @@ impl JffState {
         let fullscreen = self.fullscreen_rects();
         // A slide that has come to rest is over before the frame, the rest is read.
         self.slide_step(std::time::Instant::now());
+        self.tile_anim_step(std::time::Instant::now());
         let slide = layer_output
             .as_ref()
             .and_then(|output| self.slide_view(output, std::time::Instant::now()));
@@ -477,9 +478,12 @@ impl JffState {
                         }
                         let geo = entry.window.geometry();
                         let drawn = crate::feature::containers::drawn_pos(&self.desk, entry);
-                        let drawn = (drawn.0 + slid, drawn.1);
+                        // a reflow in progress: the window is still on its way to its place
+                        let glide = self.tile_anim.offset(entry.id, now);
+                        let drawn = (drawn.0 + slid + glide.0, drawn.1 + glide.1);
                         // what belongs to the window besides its own surfaces is placed from here
-                        let slid_origin = origin - Point::<i32, Logical>::from((slid, 0));
+                        let slid_origin =
+                            origin - Point::<i32, Logical>::from((slid + glide.0, glide.1));
                         if let Some(backdrop) = backdrop.as_mut() {
                             if backdrop.hides(entry, drawn, (geo.size.w, geo.size.h)) {
                                 continue;

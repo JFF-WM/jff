@@ -314,6 +314,31 @@ impl JffState {
         }
     }
 
+    /// Before a frame: look at where every shown window is laid out, so one that the layout moved
+    /// (a window entered or left a container, one closed, a divider was set) glides to its new
+    /// place instead of jumping. Takes as long as a window opening. A divider or window being
+    /// dragged follows the pointer, see `primitives/tile_anim.rs`.
+    pub fn tile_anim_step(&mut self, now: Instant) {
+        // With the overview open the windows are not where they are drawn.
+        let on = self.config.window_animations() && self.overview.is_none();
+        let (total, _) = self.config.window_animation_times();
+        let mut seen = std::collections::HashSet::new();
+        for entry in self.desk.top_down() {
+            let drawn = crate::feature::containers::drawn_pos(&self.desk, entry);
+            let blocked = !on || entry.mode == crate::desk::WindowMode::Fullscreen;
+            self.tile_anim.update(
+                entry.id,
+                drawn,
+                entry.container.is_some(),
+                blocked,
+                now,
+                total,
+            );
+            seen.insert(entry.id);
+        }
+        self.tile_anim.retain_seen(&seen);
+    }
+
     /// Whether a minimize or restore picture of `window` can be drawn: animations are on, the
     /// overview is closed, the window is not fullscreen and is shown (or about to be) on a
     /// workspace that is shown.

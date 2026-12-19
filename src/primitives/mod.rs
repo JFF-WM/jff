@@ -54,6 +54,7 @@ pub mod suspend;
 pub mod swipe;
 pub mod tab_strip;
 pub mod tap_hold;
+pub mod tile_anim;
 pub mod tile_tree;
 pub mod touch;
 pub mod view_scale;

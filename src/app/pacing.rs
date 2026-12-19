@@ -111,6 +111,10 @@ impl JffState {
         if self.ws_slide.is_some() {
             return true;
         }
+        // tiled windows gliding to their new place
+        if self.tile_anim.active(Instant::now()) {
+            return true;
+        }
         // fading windows that were closed, toasts (they fade and expire while drawn)
         if !self.closing.is_empty() || !self.osd.is_empty() {
             return true;

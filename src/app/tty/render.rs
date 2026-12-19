@@ -60,6 +60,7 @@ impl JffState {
         let zoom = self.zoom_plan(&output, anim_now);
         // A slide that has come to rest is over before the frame, the rest is read.
         self.slide_step(anim_now);
+        self.tile_anim_step(anim_now);
         let slide = self.slide_view(&output, anim_now);
 
         let Backend::Tty(tty) = &mut self.backend else {
@@ -303,6 +304,7 @@ impl JffState {
                 tabs: &self.tab_strips,
                 anim_now,
                 slide,
+                tile_anim: &self.tile_anim,
             },
         );
 

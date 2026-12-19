@@ -71,6 +71,7 @@ mod scroll_steps;
 mod stats;
 mod suspend;
 mod swipe;
+mod tile_anim;
 mod tile_tree;
 mod toplevel_icon;
 mod touch;

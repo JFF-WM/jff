@@ -58,6 +58,8 @@ pub(super) struct Scene<'a> {
     pub anim_now: std::time::Instant,
     /// Workspaces sliding along with the fingers on this monitor.
     pub slide: Option<crate::feature::workspaces::SlideView>,
+    /// How far each tiled window is from its place while it glides there after a reflow.
+    pub tile_anim: &'a crate::primitives::tile_anim::Tracker<crate::desk::WindowId>,
 }
 
 /// How the elements collected may go to the display.
@@ -112,6 +114,7 @@ pub(super) fn collect_scene_elements(
         tabs,
         anim_now,
         slide,
+        tile_anim,
     } = scene;
     let hdr_space = lit.hdr.as_ref().map(|hdr| hdr.space);
     let mut direct_scanout = false;
@@ -155,7 +158,10 @@ pub(super) fn collect_scene_elements(
         // An HDR output composites into its own texture, so a window goes to the plane only
         // when `hdr_scanout::decide` says its buffer can reach the panel as it is.
         // Windows that slide are not where a plane could take them from.
-        let covering = overview_here.is_none() && slide.is_none() && fullscreen_covers(desk, rect);
+        let covering = overview_here.is_none()
+            && slide.is_none()
+            && !tile_anim.active(anim_now)
+            && fullscreen_covers(desk, rect);
         nerd.overview = overview_here.is_some();
         // A zoomed frame is drawn from a texture of its own, so a window can't go to the plane.
         // A scaled window (`scale-resolution`, `nested-x`) covers the monitor but its buffer is
@@ -185,7 +191,10 @@ pub(super) fn collect_scene_elements(
         // an opaque client buffer is exported as XRGB, which never matches the ARGB
         // swapchain. A maximized window that fills the monitor needs `_ANY` like a
         // fullscreen one, or it is never scanned out.
-        let flush_cover = overview_here.is_none() && slide.is_none() && flush_covers(desk, rect);
+        let flush_cover = overview_here.is_none()
+            && slide.is_none()
+            && !tile_anim.active(anim_now)
+            && flush_covers(desk, rect);
         flush_scanout = hdr_space.is_none()
             && !direct_scanout
             && flush_cover
@@ -378,9 +387,11 @@ pub(super) fn collect_scene_elements(
                 }
                 let geo = entry.window.geometry();
                 let drawn = crate::feature::containers::drawn_pos(desk, entry);
-                let drawn = (drawn.0 + slid, drawn.1);
+                // a reflow in progress: the window is still on its way to where the layout put it
+                let glide = tile_anim.offset(entry.id, anim_now);
+                let drawn = (drawn.0 + slid + glide.0, drawn.1 + glide.1);
                 // what belongs to the window besides its own surfaces is placed from here
-                let slid_origin = origin - Point::<i32, Logical>::from((slid, 0));
+                let slid_origin = origin - Point::<i32, Logical>::from((slid + glide.0, glide.1));
                 if let Some(backdrop) = backdrop.as_mut() {
                     if backdrop.hides(entry, drawn, (geo.size.w, geo.size.h)) {
                         continue;
