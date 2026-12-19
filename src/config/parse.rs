@@ -574,6 +574,14 @@ pub(super) fn parse_clipboard(node: &KdlNode) -> anyhow::Result<ClipboardConfig>
                 }
                 config.max_size = mib as usize * 1024 * 1024;
             }
+            "preview" => {
+                let name = string_arg(child)?;
+                config.preview = Some(
+                    crate::primitives::clipboard::PreviewMode::from_name(&name).with_context(
+                        || format!("preview takes \"full\", \"mask\" or \"off\", not {name:?}"),
+                    )?,
+                );
+            }
             "off" => {}
             other => bail!("unknown clipboard setting {other:?}"),
         }

@@ -347,21 +347,26 @@ impl JffState {
     /// `jff msg clipboard-history`: the copies kept, newest first.
     pub fn clipboard_history_json(&self) -> String {
         use crate::primitives::json::json_str;
+        let config = self.config.clipboard();
+        let mode = config.preview_mode();
         let entries: Vec<String> = self
             .clipboard
             .history
             .iter()
             .enumerate()
             .map(|(index, entry)| {
-                let mimes: Vec<String> =
-                    entry.offers.iter().map(|offer| json_str(&offer.mime)).collect();
+                let mimes: Vec<String> = entry
+                    .offers
+                    .iter()
+                    .map(|offer| json_str(&offer.mime))
+                    .collect();
                 format!(
-                    "{{\"id\":{},\"time\":{},\"size\":{},\"mimes\":[{}],\"preview\":{},\"current\":{}}}",
+                    "{{\"id\":{},\"time\":{},\"size\":{},\"mimes\":[{}]{},\"current\":{}}}",
                     entry.id,
                     entry.stamp,
                     entry.size(),
                     mimes.join(","),
-                    json_str(&entry.preview(PREVIEW_CHARS)),
+                    entry.preview_fields(mode, PREVIEW_CHARS),
                     index == 0,
                 )
             })

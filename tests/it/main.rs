@@ -62,6 +62,7 @@ mod pip;
 mod pixel_snap;
 mod popup_grab;
 mod preferred_buffer;
+mod private_dir;
 mod rate_detect;
 mod region;
 mod render_device;

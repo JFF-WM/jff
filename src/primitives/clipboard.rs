@@ -44,6 +44,84 @@ const INTERNAL_MIMES: [&str; 10] = [
     "PIPE",
 ];
 
+/// What `jff msg clipboard-history` shows of the text of a copy (`clipboard { preview … }`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewMode {
+    /// The start of the text.
+    Full,
+    /// The start of the text, but bullets for something that looks like a secret.
+    Mask,
+    /// No `preview` field at all.
+    Off,
+}
+
+impl PreviewMode {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "full" => Some(Self::Full),
+            "mask" => Some(Self::Mask),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    /// The mode in force: `explicit` when the file sets one, else `off` for a history of one
+    /// copy (nobody picks from it) and `mask` for a longer one.
+    pub fn resolve(explicit: Option<Self>, history: usize) -> Self {
+        explicit.unwrap_or(if history > 1 { Self::Mask } else { Self::Off })
+    }
+}
+
+/// What a masked preview shows in place of the text. Always the same length, so it does not
+/// tell how long the secret is.
+pub const MASK: &str = "••••••••";
+
+/// Whether `text` looks like a password, a token or a key, going by its shape only: it is
+/// short, has no whitespace, is not a URL, a path or a UUID, and either starts like a known
+/// token or mixes at least three of lowercase, uppercase, digits and symbols. A guess: a
+/// git short hash is not one, `Xk9#mQ2vLp` is.
+pub fn looks_secret(text: &str) -> bool {
+    let text = text.trim();
+    let len = text.chars().count();
+    if !(8..=128).contains(&len) || text.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if text.contains("://") || text.starts_with('/') || is_uuid(text) {
+        return false;
+    }
+    const TOKEN_STARTS: [&str; 6] = ["ghp_", "github_pat_", "sk-", "AKIA", "xoxb-", "eyJ"];
+    if TOKEN_STARTS.iter().any(|start| text.starts_with(start)) {
+        return true;
+    }
+    let (mut lower, mut upper, mut digit, mut symbol) = (false, false, false, false);
+    for c in text.chars() {
+        if c.is_lowercase() {
+            lower = true;
+        } else if c.is_uppercase() {
+            upper = true;
+        } else if c.is_ascii_digit() {
+            digit = true;
+        } else if !c.is_alphanumeric() {
+            symbol = true;
+        }
+    }
+    [lower, upper, digit, symbol]
+        .iter()
+        .filter(|class| **class)
+        .count()
+        >= 3
+}
+
+/// `8-4-4-4-12` hexadecimal digits.
+fn is_uuid(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('-').collect();
+    parts.len() == 5
+        && parts
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(part, len)| part.len() == len && part.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 /// The contents of the clipboard in one mime type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
@@ -83,6 +161,35 @@ impl Entry {
 
     pub fn mime_types(&self) -> Vec<String> {
         self.offers.iter().map(|offer| offer.mime.clone()).collect()
+    }
+
+    /// The text of the copy, when it has some.
+    pub fn text(&self) -> Option<String> {
+        TEXT_MIMES
+            .iter()
+            .find_map(|name| {
+                self.offers
+                    .iter()
+                    .find(|offer| offer.mime.eq_ignore_ascii_case(name))
+            })
+            .map(|offer| String::from_utf8_lossy(&offer.data).into_owned())
+    }
+
+    /// The `preview` (and `sensitive`) fields of this copy's entry in `clipboard-history`, as
+    /// JSON members with a comma in front, or nothing for [`PreviewMode::Off`].
+    pub fn preview_fields(&self, mode: PreviewMode, max_chars: usize) -> String {
+        use crate::primitives::json::json_str;
+        match mode {
+            PreviewMode::Off => String::new(),
+            PreviewMode::Full => format!(",\"preview\":{}", json_str(&self.preview(max_chars))),
+            PreviewMode::Mask => {
+                if self.text().is_some_and(|text| looks_secret(&text)) {
+                    format!(",\"preview\":{},\"sensitive\":\"likely\"", json_str(MASK))
+                } else {
+                    format!(",\"preview\":{}", json_str(&self.preview(max_chars)))
+                }
+            }
+        }
     }
 
     /// One line that says what this is: the start of the text with its whitespace squeezed,

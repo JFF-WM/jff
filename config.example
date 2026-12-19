@@ -421,7 +421,9 @@ close-kill {
 // that app closes (copy in a terminal, close it, paste elsewhere fails). jff keeps a copy and
 // offers it again when the app is gone, no `wl-clip-persist` needed. Text, images and every
 // other mime type are kept, the primary selection (select, then middle click) is not.
-// A copy that a password manager marks as a secret (KeePassXC, Bitwarden, ...) is never kept.
+// A copy that the password manager marks with the `x-kde-passwordManagerHint` mime type
+// (KeePassXC does, so do some others) is not kept. Not every app sets it, so a secret copied
+// from one that does not still lands in the history.
 // Nothing is written to disk, the copies are gone when jff exits.
 clipboard {
     //off             // do not keep anything, the clipboard works as it does without this block
@@ -430,6 +432,10 @@ clipboard {
                       // a copy back, `clipboard-clear` forgets them all (see the Super+V bind below)
     max-size 8        // MiB, 1 to 256, 8 by default: a copy bigger than this (all its formats
                       // together) is not kept, it still works while the app that copied lives
+    //preview "mask"  // what `clipboard-history` shows of the text: "full" the start of it, "mask"
+                      // bullets (and "sensitive":"likely") for what looks like a password or a
+                      // token, "off" no `preview` field. Not set: "off" with `history 1`, "mask"
+                      // with a longer history
 }
 
 // Screenshots.
@@ -1102,7 +1108,7 @@ binds {
     // Programs
     Alt+Return { terminal; }
     // Alt+D { spawn "fuzzel"; }              // app launcher, needs fuzzel installed
-    // Super+V { spawn-sh "jff msg clipboard-history | jq -r '.entries[] | [.id, .preview] | @tsv' | fuzzel --dmenu | cut -f1 | xargs -r jff msg clipboard-select"; }  // pick from the clipboard history, needs `clipboard { history 20 }` or so, jq and fuzzel
+    // Super+V { spawn-sh "jff msg clipboard-history | jq -r '.entries[] | [.id, (.preview // "(no preview)")] | @tsv' | fuzzel --dmenu | cut -f1 | xargs -r jff msg clipboard-select"; }  // pick from the clipboard history, needs `clipboard { history 20 }` or so (previews need `history` above 1 or `preview "full"`, without one `.preview` is absent, hence the `//`), jq and fuzzel
     // Super+L { spawn-sh "swaylock"; }       // lock screen, needs swaylock installed
 
     // global hotkeys for OBS Studio

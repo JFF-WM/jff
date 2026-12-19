@@ -1,7 +1,9 @@
 //! Control socket: scripts and other programs ask jff about its windows (windows) and tell it
 //! what to do. `jff msg <command>` is the CLI.
 //!
-//! The socket lives at `$XDG_RUNTIME_DIR/jff.<wayland display>.sock` and is exported to
+//! The socket lives at `$XDG_RUNTIME_DIR/jff.<wayland display>.sock` (without that variable in
+//! `<temp dir>/jff-<uid>/`, a directory jff creates with mode 0700 and refuses to use when it is
+//! a link, someone else's or not 0700) and is exported to
 //! everything jff starts as `$JFF_SOCKET`. A connection carries one request (one line of text)
 //! and gets one line of JSON back, then the connection closes. The exception is `watch`: it
 //! keeps the connection open and streams events.
@@ -220,7 +222,8 @@
 //!
 //! `clipboard-history` replies `{"ok":true,"enabled":true,"limit":10,"entries":[{"id":3,"time":1767225600,"size":42,"mimes":["text/plain,charset=utf-8"],"preview":"the text, on one line","current":true}]}`.
 //! `id` is what `clipboard-select` takes, `time` is unix seconds, `size` bytes over all the mime types, `preview` the start of the text (`[image/png 12.3 KiB]` for anything else), `current` is true for the newest copy.
-//! The history lives in memory only. A copy that a password manager marks as a secret is never in it.
+//! `preview` is optional (`clipboard { preview "full" | "mask" | "off" }`): it is left out with `off`, which is the default while `history` is 1, and with `mask`, the default for a longer history, a text that looks like a password or a token has `"preview":"••••••••"` and `"sensitive":"likely"` (only then is `sensitive` there). `clipboard-select` takes the id of a masked entry as any other.
+//! The history lives in memory only. A copy that the password manager marks with the `x-kde-passwordManagerHint` mime type is not kept (not every app sets it).
 //! `clipboard-select` and `clipboard-clear` reply `{"ok":true}`, `clipboard-select` with an id that is not there is an error reply.
 //!
 //! `outputs` replies `{"ok":true,"outputs":[OUTPUT,...]}`, each OUTPUT what `watch` describes
@@ -3491,21 +3494,77 @@ impl JffState {
 
 // ---- the socket (compositor side) -------------------------------------------------------------
 
+/// The directory the socket lives in: `$XDG_RUNTIME_DIR`, which only the user can reach, or
+/// without it `<temp dir>/jff-<uid>`, a directory of ours with mode 0700 (the temp dir itself
+/// is shared by everyone and a name in it can be taken by somebody else beforehand). The
+/// private one is created when `create` is set (the compositor) and has to be a real
+/// directory (not a link) of this user with mode exactly 0700 either way, else this is an
+/// error and it is not used. The same code runs on both sides so that they agree on the path.
+fn socket_dir(create: bool) -> anyhow::Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+        return Ok(PathBuf::from(dir));
+    }
+    let uid = rustix::process::geteuid().as_raw();
+    let dir = std::env::temp_dir().join(format!("jff-{uid}"));
+    if create {
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(err).with_context(|| format!("cannot create {}", dir.display()))
+            }
+        }
+    }
+    let meta = std::fs::symlink_metadata(&dir)
+        .with_context(|| format!("cannot look at {}", dir.display()))?;
+    if let Some(why) = crate::primitives::private_dir::problem(
+        meta.file_type().is_dir(),
+        meta.uid(),
+        meta.mode(),
+        uid,
+    ) {
+        bail!("{} cannot be used for the ipc socket: {why}", dir.display());
+    }
+    Ok(dir)
+}
+
 /// Where the socket for the Wayland display `display` goes.
-fn socket_path(display: &str) -> PathBuf {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    dir.join(format!("jff.{display}.sock"))
+fn socket_path(display: &str) -> anyhow::Result<PathBuf> {
+    Ok(socket_dir(true)?.join(format!("jff.{display}.sock")))
+}
+
+/// Sets the umask of the process and puts the old one back when dropped, on every way out.
+/// The umask is process-wide, so this is only for startup, before other threads create files
+/// at the same time.
+struct UmaskGuard(rustix::fs::Mode);
+
+impl UmaskGuard {
+    fn set(mask: u32) -> Self {
+        Self(rustix::process::umask(rustix::fs::Mode::from_raw_mode(
+            mask,
+        )))
+    }
+}
+
+impl Drop for UmaskGuard {
+    fn drop(&mut self) {
+        rustix::process::umask(self.0);
+    }
 }
 
 /// Start listening and export `JFF_SOCKET`. Returns the socket's path, to delete on exit.
 pub fn init(handle: &LoopHandle<'static, JffState>, display: &str) -> anyhow::Result<PathBuf> {
-    let path = socket_path(display);
+    let path = socket_path(display)?;
     // A socket file left behind by a crashed jff.
     let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path)
-        .with_context(|| format!("cannot listen on {}", path.display()))?;
+    // `bind` creates the file with the mode the umask leaves, so make it 0600 from the start
+    // instead of fixing it afterwards. The umask is process-wide: this runs during startup,
+    // before anything else makes files, and the guard puts it back on every way out.
+    let listener = {
+        let _umask = UmaskGuard::set(0o177);
+        UnixListener::bind(&path).with_context(|| format!("cannot listen on {}", path.display()))?
+    };
     listener.set_nonblocking(true)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
 
@@ -3835,9 +3894,7 @@ fn find_socket() -> anyhow::Result<UnixStream> {
         return UnixStream::connect(&path)
             .with_context(|| format!("cannot connect to {}", Path::new(&path).display()));
     }
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+    let dir = socket_dir(false)?;
     for entry in std::fs::read_dir(&dir)?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with("jff.") && name.ends_with(".sock") {

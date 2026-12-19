@@ -2,8 +2,8 @@
 
 use jff_wm::config::Config;
 use jff_wm::primitives::clipboard::{
-    fit_to_budget, human_size, wanted_mimes, History, Offer, DEFAULT_HISTORY, DEFAULT_MAX_SIZE_MIB,
-    MAX_HISTORY, MAX_MAX_SIZE_MIB, SECRET_HINT_MIME,
+    fit_to_budget, human_size, looks_secret, wanted_mimes, History, Offer, PreviewMode,
+    DEFAULT_HISTORY, DEFAULT_MAX_SIZE_MIB, MASK, MAX_HISTORY, MAX_MAX_SIZE_MIB, SECRET_HINT_MIME,
 };
 
 fn text(body: &str) -> Vec<Offer> {
@@ -298,4 +298,113 @@ fn the_clipboard_block_checks_its_numbers() {
     assert!(!ok("max-size big"));
     assert!(!ok("persist"));
     assert!(Config::parse("clipboard { size 5; }").is_err());
+}
+
+#[test]
+fn secrets_are_told_from_ordinary_text_by_shape() {
+    // A git short hash and a UUID are not secrets, however random they look.
+    assert!(!looks_secret("cc2d1ab920d7"));
+    assert!(!looks_secret("123e4567-e89b-12d3-a456-426614174000"));
+    // A URL, a path and a sentence are not either.
+    assert!(!looks_secret("https://example.com/a?token=Xk9mQ2vLp"));
+    assert!(!looks_secret("/home/neo/Git/jff/Xk9#mQ2vLp"));
+    assert!(!looks_secret("The quick brown fox, 3 times!"));
+    // Too short, too long.
+    assert!(!looks_secret("Xk9#mQ2"));
+    assert!(!looks_secret(&"aB3$".repeat(33)));
+    // A mix of three classes or more is.
+    assert!(looks_secret("Xk9#mQ2vLp"));
+    assert!(looks_secret("  Xk9#mQ2vLp\n"));
+    assert!(looks_secret("Password1"));
+    // Two classes are not.
+    assert!(!looks_secret("correcthorsebatterystaple"));
+    assert!(!looks_secret("abcdef123456"));
+    // Known token starts are, whatever follows.
+    assert!(looks_secret("ghp_abcdefghijklmnop"));
+    assert!(looks_secret("github_pat_11ABCDEFG0abcdefgh"));
+    assert!(looks_secret("sk-abcdefghijkl"));
+    assert!(looks_secret("AKIAIOSFODNN7EXAMPLE"));
+    assert!(looks_secret("xoxb-1234-abcd"));
+    assert!(looks_secret("eyJhbGciOiJIUzI1NiJ9"));
+    // But not when it is a URL.
+    assert!(!looks_secret("sk-://abcdefg"));
+}
+
+#[test]
+fn the_preview_default_follows_the_history() {
+    assert_eq!(PreviewMode::resolve(None, 1), PreviewMode::Off);
+    assert_eq!(PreviewMode::resolve(None, 2), PreviewMode::Mask);
+    assert_eq!(PreviewMode::resolve(None, 500), PreviewMode::Mask);
+    // An explicit value always wins.
+    assert_eq!(
+        PreviewMode::resolve(Some(PreviewMode::Full), 1),
+        PreviewMode::Full
+    );
+    assert_eq!(
+        PreviewMode::resolve(Some(PreviewMode::Off), 20),
+        PreviewMode::Off
+    );
+    assert_eq!(
+        PreviewMode::resolve(Some(PreviewMode::Mask), 1),
+        PreviewMode::Mask
+    );
+}
+
+#[test]
+fn the_preview_option_is_read_from_the_config() {
+    let mode = |text: &str| Config::parse(text).unwrap().clipboard().preview_mode();
+    assert_eq!(mode(""), PreviewMode::Off);
+    assert_eq!(mode("clipboard { history 1 }"), PreviewMode::Off);
+    assert_eq!(mode("clipboard { history 20 }"), PreviewMode::Mask);
+    assert_eq!(
+        mode(r#"clipboard { history 20; preview "full" }"#),
+        PreviewMode::Full
+    );
+    assert_eq!(mode(r#"clipboard { preview "mask" }"#), PreviewMode::Mask);
+    assert_eq!(
+        mode(r#"clipboard { history 20; preview "off" }"#),
+        PreviewMode::Off
+    );
+    assert!(Config::parse(r#"clipboard { preview "yes" }"#).is_err());
+    assert!(Config::parse("clipboard { preview 1 }").is_err());
+}
+
+#[test]
+fn the_history_entry_shows_what_the_mode_allows() {
+    let mut history = History::default();
+    history.set_limit(5);
+    let plain = history.push(1, text("hello   world")).unwrap();
+    let secret = history.push(2, text("Xk9#mQ2vLp")).unwrap();
+    let image = history
+        .push(3, vec![Offer::new("image/png", vec![0; 2048])])
+        .unwrap();
+    let fields = |id: u64, mode| history.get(id).unwrap().preview_fields(mode, 80);
+
+    for id in [plain, secret, image] {
+        assert_eq!(fields(id, PreviewMode::Off), "");
+    }
+    assert_eq!(
+        fields(plain, PreviewMode::Full),
+        ",\"preview\":\"hello world\""
+    );
+    assert_eq!(
+        fields(plain, PreviewMode::Mask),
+        ",\"preview\":\"hello world\""
+    );
+    assert_eq!(
+        fields(secret, PreviewMode::Full),
+        ",\"preview\":\"Xk9#mQ2vLp\""
+    );
+    assert_eq!(
+        fields(secret, PreviewMode::Mask),
+        format!(",\"preview\":\"{MASK}\",\"sensitive\":\"likely\"")
+    );
+    assert!(!fields(secret, PreviewMode::Mask).contains("Xk9"));
+    // Anything that is not text is never masked.
+    assert_eq!(
+        fields(image, PreviewMode::Mask),
+        ",\"preview\":\"[image/png 2.0 KiB]\""
+    );
+    // A masked entry can still be found by its id, which is what `clipboard-select` uses.
+    assert!(history.get(secret).is_some());
 }

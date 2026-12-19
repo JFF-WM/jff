@@ -1098,6 +1098,17 @@ pub struct ClipboardConfig {
     pub history: usize,
     /// In bytes (the file says MiB).
     pub max_size: usize,
+    /// `preview "full" | "mask" | "off"`, `None` when the file does not say (see
+    /// [`ClipboardConfig::preview_mode`]).
+    pub preview: Option<crate::primitives::clipboard::PreviewMode>,
+}
+
+impl ClipboardConfig {
+    /// What `clipboard-history` shows of a copy's text: the file's choice, else `off` with a
+    /// history of one copy and `mask` with more.
+    pub fn preview_mode(&self) -> crate::primitives::clipboard::PreviewMode {
+        crate::primitives::clipboard::PreviewMode::resolve(self.preview, self.history)
+    }
 }
 
 impl Default for ClipboardConfig {
@@ -1106,6 +1117,7 @@ impl Default for ClipboardConfig {
             off: false,
             history: crate::primitives::clipboard::DEFAULT_HISTORY,
             max_size: crate::primitives::clipboard::DEFAULT_MAX_SIZE_MIB * 1024 * 1024,
+            preview: None,
         }
     }
 }
