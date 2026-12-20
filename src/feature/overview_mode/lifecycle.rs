@@ -33,7 +33,8 @@ impl JffState {
     /// It acts on the moment a monitor *becomes* empty (its last window closed or left, or it
     /// switched to an empty workspace), not on being empty: Escape closes the overview and it
     /// stays closed until the next time. Only the monitor the pointer is on opens it, the
-    /// overview takes the pointer and the keyboard.
+    /// overview takes the pointer and the keyboard. A monitor that `show-desktop` cleared does
+    /// not count as having run out of windows while that is in effect.
     pub fn auto_open_overview(&mut self) {
         // Nothing to watch for while the option is off, and this runs on every wake. What was
         // seen is forgotten: turned on again (a config reload), a monitor is only recorded the
@@ -45,9 +46,12 @@ impl JffState {
         let mut open_on: Option<Output> = None;
         for output in &self.outputs {
             let name = output.name();
+            // `show-desktop` clears a monitor on purpose: that is not it running out of windows,
+            // and the overview would cover the desktop that was just uncovered.
             let state = (
                 self.desk.current_on(&name),
-                !self.has_windows_on(output_rect(output)),
+                self.show_desktop_windows_on(&name) == 0
+                    && !self.has_windows_on(output_rect(output)),
             );
             // The first look at a monitor only records it: nothing opens at start-up or when a
             // monitor is plugged in.

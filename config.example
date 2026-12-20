@@ -362,7 +362,8 @@ overview {
     selection-color "#333567" // "#rrggbbaa", a translucent blue by default
     selection-width 3         // px, 0 for no outline, 4 by default
     auto-open #true           // open the overview when the monitor in use has no windows, so you
-                              // can type an app's name and start it. On by default, false: off
+                              // can type an app's name and start it. On by default, false: off.
+                              // A monitor cleared by show-desktop does not count.
     animation-ms 320          // 0 to 2000, how long the overview takes to open and close, 0 = no
                               // animation, 320 by default
     blur                      // (off by default) for the frames and the search box
@@ -1202,7 +1203,8 @@ binds {
     Super+M       { minimize; }
     Super+Shift+M { unminimize; }
 
-    // Show desktop: minimizes every window that is shown, press again to bring the same ones back.
+    // Show desktop: minimizes every window that is shown on the monitor in use, press again to
+    // bring the same ones back.
     // Super+Alt+D { show-desktop; }
 
     // Go to the window that asked for attention last (urgent, see `focus-new-windows`): its

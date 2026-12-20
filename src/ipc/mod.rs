@@ -58,7 +58,7 @@
 //! release-key [KEY]          let go of a key `hold-key` holds without MS, written as it was held (`ctrl+c`), every one held without a KEY, reply `{"ok":true,"released":["ctrl"]}` (`[]` when nothing was held, so it is safe to run again)
 //! click-hold left|right|middle [MS]  press that button where the pointer is and hold it: for MS milliseconds (1 to 60000) and then release it, or without MS until `click-release` or until a button is pressed on the real mouse (the press is still delivered). The reply comes at once, `{"ok":true,"button":"left","ms":500,"x":960,"y":540}` (`"ms":null` without MS), so `move-cursor` (or `scroll`) in between is a drag, and the release is where the pointer is then. The press and the release take the path of a real button, like `click`. A button already held by `click-hold` is an error
 //! click-release [left|right|middle]  let go of a button `click-hold` holds, every one held without a button, and cancel its timer, reply `{"ok":true,"released":["left"]}` (`[]` when nothing was held, so it is safe to run again)
-//! show-desktop               minimize every shown window, again brings those windows back
+//! show-desktop               minimize every shown window on the monitor in use, again brings those windows back
 //! toggle-overview            open the window overview, or close it when it is open
 //! layer-all hide             hide every mapped layer-shell surface but the wallpaper (panels, bars, launchers, notifications) and give the room their exclusive zones held to the windows, as if the panels were not there. The clients are not told: their surfaces stay alive and keep their state, they are only not drawn, take no pointer or keys and get no frame callbacks. Menus they had open are closed. A layer that was not mapped, or was hidden already, is left alone, so a second `hide` only takes what mapped since. Refused while the session is locked. Reply `{"ok":true,"changed":3,"layers":[LAYER,...]}` (`changed` is how many were hidden now, `layers` is what `layer-all get` gives)
 //! layer-all unhide           map the layers `layer-all hide` hid again, in the order they went, and take their room back from the windows. Only those: layers not hidden by `layer-all hide` are not touched. Reply like `hide`, `changed` is how many came back
@@ -2274,12 +2274,14 @@ impl JffState {
                 Ok(format!("{{\"ok\":true,\"stopped\":{stopped}}}\n"))
             }
             Request::ShowDesktop => {
-                // Same as the key binding, the reply says whether windows are put away now.
+                // Same as the key binding, the reply says whether windows are put away now on
+                // the monitor it acted on.
                 self.toggle_show_desktop();
+                let windows = self.show_desktop_windows_on(&self.active_output_name());
                 Ok(format!(
                     "{{\"ok\":true,\"active\":{},\"windows\":{}}}\n",
-                    !self.show_desktop_stash.is_empty(),
-                    self.show_desktop_stash.len()
+                    windows > 0,
+                    windows
                 ))
             }
             Request::ToggleOverview => {
@@ -4106,7 +4108,7 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
                 "click-release [left|right|middle]",
                 "let go of a button click-hold holds",
             ),
-            ("show-desktop", "minimize every window, again to bring them back"),
+            ("show-desktop", "minimize every window on this monitor, again to bring them back"),
             ("toggle-overview", "open or close the overview"),
             (
                 "layer-all hide|unhide|get",

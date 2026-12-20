@@ -17,6 +17,7 @@
 use smithay::desktop::Window;
 use smithay::utils::SERIAL_COUNTER;
 
+use crate::feature::outputs::output_rect;
 use crate::primitives::layout;
 use crate::state::JffState;
 
@@ -116,16 +117,29 @@ impl JffState {
         }
     }
 
-    /// `show-desktop`: every window that is shown goes away at once (minimized, so a taskbar
-    /// lists them), and the next press brings those same windows back, in their old stacking
-    /// order, the one that was on top getting the keyboard. Scratchpad windows are left alone.
-    /// A window that was in a container comes back on its own, not in the container.
+    /// `show-desktop`: every window that is shown on the monitor in use (the one the pointer is
+    /// on) goes away at once (minimized, so a taskbar lists them), and the next press on that
+    /// monitor brings those same windows back, in their old stacking order, the one that was on
+    /// top getting the keyboard. The other monitors are left as they are, and each monitor keeps
+    /// its own set of windows. Scratchpad windows are left alone. A window that was in a
+    /// container comes back on its own, not in the container.
     pub fn toggle_show_desktop(&mut self) {
-        let stashed = std::mem::take(&mut self.show_desktop_stash);
+        let Some(output) = self.output_at_pointer() else {
+            return;
+        };
+        let name = output.name();
+        let rect = output_rect(&output);
+
+        // What this monitor put away, taken out of the stash. The other monitors' stay.
+        let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.show_desktop_stash)
+            .into_iter()
+            .partition(|(on, _)| *on == name);
+        self.show_desktop_stash = others;
         // Only what is still minimized: a window the user brought back by hand, closed, or put
         // in the scratchpad in the meantime is not ours to touch.
-        let back: Vec<Window> = stashed
+        let back: Vec<Window> = mine
             .into_iter()
+            .map(|(_, window)| window)
             .filter(|window| {
                 self.desk
                     .find_by(|w| w == window)
@@ -136,7 +150,7 @@ impl JffState {
             for window in &back {
                 self.unminimize_window(window);
             }
-            tracing::info!("show-desktop: {} windows restored", back.len());
+            tracing::info!("show-desktop: {} windows restored on {name}", back.len());
             return;
         }
 
@@ -144,7 +158,7 @@ impl JffState {
         let mut shown: Vec<Window> = self
             .desk
             .top_down()
-            .filter(|entry| !entry.scratch)
+            .filter(|entry| !entry.scratch && self.window_is_on(entry, rect))
             .map(|entry| entry.window.clone())
             .collect();
         shown.reverse();
@@ -155,14 +169,33 @@ impl JffState {
         for window in &shown {
             self.minimize_window(window);
         }
-        self.show_desktop_stash = shown
+        let put_away: Vec<(String, Window)> = shown
             .into_iter()
             .filter(|window| self.desk.is_hidden(|w| w == window))
+            .map(|window| (name.clone(), window))
             .collect();
         tracing::info!(
-            "show-desktop: {} windows minimized",
-            self.show_desktop_stash.len()
+            "show-desktop: {} windows minimized on {name}",
+            put_away.len()
         );
+        self.show_desktop_stash.extend(put_away);
+    }
+
+    /// How many windows `show-desktop` has put away from the monitor `output` and that are still
+    /// minimized. While there are some, that monitor is empty on purpose, which
+    /// `overview { auto-open }` must not mistake for its last window having closed. Same test
+    /// as the one `show-desktop` makes before it brings its windows back: one the user restored
+    /// by hand, closed or sent to the scratchpad does not count.
+    pub fn show_desktop_windows_on(&self, output: &str) -> usize {
+        self.show_desktop_stash
+            .iter()
+            .filter(|(on, _)| on == output)
+            .filter(|(_, window)| {
+                self.desk
+                    .find_by(|w| w == window)
+                    .is_some_and(|e| e.hidden.is_some() && !e.scratch)
+            })
+            .count()
     }
 
     /// `move-to-scratchpad`: the focused window goes into the scratchpad, out of sight.
