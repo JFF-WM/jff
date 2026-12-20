@@ -1826,6 +1826,7 @@ pub(super) fn parse_action(node: &KdlNode) -> anyhow::Result<Action> {
         "close" => no_args(Action::Close),
         "minimize" => no_args(Action::Minimize),
         "unminimize" => no_args(Action::Unminimize),
+        "show-desktop" => no_args(Action::ShowDesktop),
         "focus-urgent" => no_args(Action::FocusUrgent),
         "move-to-scratchpad" => no_args(Action::MoveToScratchpad),
         "scratchpad" => no_args(Action::Scratchpad),

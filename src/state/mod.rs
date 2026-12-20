@@ -469,6 +469,8 @@ pub struct JffState {
     pub hot_corner_armed: bool,
     /// The dwell timer of the hot corner the pointer is resting in, if one is running.
     pub hot_corner_timer: Option<RegistrationToken>,
+    /// Windows `show-desktop` minimized, bottom of the stack first, so a second press puts them back.
+    pub show_desktop_stash: Vec<smithay::desktop::Window>,
     /// Pictures of windows that were just closed, fading out (`window-animations`).
     pub closing: Vec<crate::feature::window_anim::Ghost>,
     /// The area screenshot selection, while open (see `screenshot.rs`).
@@ -892,6 +894,7 @@ impl JffState {
             overview_auto: Vec::new(),
             hot_corner_armed: true,
             hot_corner_timer: None,
+            show_desktop_stash: Vec::new(),
             closing: Vec::new(),
             screenshot: None,
             window_streams,

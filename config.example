@@ -1202,6 +1202,9 @@ binds {
     Super+M       { minimize; }
     Super+Shift+M { unminimize; }
 
+    // Show desktop: minimizes every window that is shown, press again to bring the same ones back.
+    // Super+Alt+D { show-desktop; }
+
     // Go to the window that asked for attention last (urgent, see `focus-new-windows`): its
     // workspace is shown, a minimized one comes back. Press again for the one before it.
     // Super+U { focus-urgent; }

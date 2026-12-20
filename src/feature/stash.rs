@@ -116,6 +116,55 @@ impl JffState {
         }
     }
 
+    /// `show-desktop`: every window that is shown goes away at once (minimized, so a taskbar
+    /// lists them), and the next press brings those same windows back, in their old stacking
+    /// order, the one that was on top getting the keyboard. Scratchpad windows are left alone.
+    /// A window that was in a container comes back on its own, not in the container.
+    pub fn toggle_show_desktop(&mut self) {
+        let stashed = std::mem::take(&mut self.show_desktop_stash);
+        // Only what is still minimized: a window the user brought back by hand, closed, or put
+        // in the scratchpad in the meantime is not ours to touch.
+        let back: Vec<Window> = stashed
+            .into_iter()
+            .filter(|window| {
+                self.desk
+                    .find_by(|w| w == window)
+                    .is_some_and(|e| e.hidden.is_some() && !e.scratch)
+            })
+            .collect();
+        if !back.is_empty() {
+            for window in &back {
+                self.unminimize_window(window);
+            }
+            tracing::info!("show-desktop: {} windows restored", back.len());
+            return;
+        }
+
+        // Bottom of the stack first: `top_down` is the other way round.
+        let mut shown: Vec<Window> = self
+            .desk
+            .top_down()
+            .filter(|entry| !entry.scratch)
+            .map(|entry| entry.window.clone())
+            .collect();
+        shown.reverse();
+        if shown.is_empty() {
+            self.show_error("Desktop is clear", "There is no window to put away.");
+            return;
+        }
+        for window in &shown {
+            self.minimize_window(window);
+        }
+        self.show_desktop_stash = shown
+            .into_iter()
+            .filter(|window| self.desk.is_hidden(|w| w == window))
+            .collect();
+        tracing::info!(
+            "show-desktop: {} windows minimized",
+            self.show_desktop_stash.len()
+        );
+    }
+
     /// `move-to-scratchpad`: the focused window goes into the scratchpad, out of sight.
     pub fn move_to_scratchpad_focused(&mut self) {
         if let Some(window) = self.focused_window() {

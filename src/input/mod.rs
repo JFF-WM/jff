@@ -1201,6 +1201,7 @@ impl JffState {
             Action::Close => self.close_focused(),
             Action::Minimize => self.minimize_focused(),
             Action::Unminimize => self.unminimize_last(),
+            Action::ShowDesktop => self.toggle_show_desktop(),
             Action::FocusUrgent => {
                 if self.focus_urgent().is_none() {
                     self.show_error("No urgent window", "No window is asking for attention.");
