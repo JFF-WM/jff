@@ -62,11 +62,22 @@ impl JffState {
     /// When the taskbar that asked told where its button is (`wlr-foreign-toplevel`
     /// `set_rectangle`), the window flies into the button while it fades.
     pub fn minimize_window(&mut self, window: &Window) {
+        self.minimize_window_with(window, true);
+    }
+
+    /// [`JffState::minimize_window`], with `animate` false the window just goes: no picture is
+    /// taken of it and nothing flies into the taskbar button. For putting many windows away at
+    /// once (`show-desktop`), where the pictures cost time and the flying ones cover the desktop
+    /// that is being uncovered.
+    pub fn minimize_window_with(&mut self, window: &Window, animate: bool) {
         // The picture has to be taken while the window is shown, and a ghost is only kept when
         // the window did go away.
-        let ghost = self
-            .foreign_toplevel_rectangle(window)
-            .and_then(|button| self.minimize_ghost(window, button));
+        let ghost = if animate {
+            self.foreign_toplevel_rectangle(window)
+                .and_then(|button| self.minimize_ghost(window, button))
+        } else {
+            None
+        };
         if self.hide_window(window, false) {
             if let Some(ghost) = ghost {
                 self.closing.push(ghost);
@@ -122,7 +133,8 @@ impl JffState {
     /// monitor brings those same windows back, in their old stacking order, the one that was on
     /// top getting the keyboard. The other monitors are left as they are, and each monitor keeps
     /// its own set of windows. Scratchpad windows are left alone. A window that was in a
-    /// container comes back on its own, not in the container.
+    /// container comes back on its own, not in the container. The windows go at once, without
+    /// the flight into the taskbar, so the desktop is there on the next frame.
     pub fn toggle_show_desktop(&mut self) {
         let Some(output) = self.output_at_pointer() else {
             return;
@@ -167,7 +179,7 @@ impl JffState {
             return;
         }
         for window in &shown {
-            self.minimize_window(window);
+            self.minimize_window_with(window, false);
         }
         let put_away: Vec<(String, Window)> = shown
             .into_iter()
