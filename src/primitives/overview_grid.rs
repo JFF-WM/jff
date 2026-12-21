@@ -38,9 +38,9 @@ pub enum Dir {
 /// Lay out windows of `sizes` in a grid inside `area`, `gap` px apart.
 ///
 /// Tries every column count from 1 to N. Within a cell a window is scaled to fit, never above
-/// real size, and centered. The column count that leaves the most window area on screen wins,
-/// among equals, the grid whose shape is closest to the area's. Rows that aren't full (the last
-/// one) are centered as a whole. One entry per size, in order.
+/// real size, and centered. Among the column counts that leave nearly the most window area on
+/// screen (within 10% of the best), the grid whose shape is closest to the area's wins. Rows
+/// that aren't full (the last one) are centered as a whole. One entry per size, in order.
 pub fn arrange(sizes: &[Size], area: Rect, gap: i32) -> Vec<Thumb> {
     let n = sizes.len();
     if n == 0 {
@@ -49,7 +49,8 @@ pub fn arrange(sizes: &[Size], area: Rect, gap: i32) -> Vec<Thumb> {
     let area = (area.0, area.1, area.2.max(1), area.3.max(1));
     let sizes: Vec<Size> = sizes.iter().map(|s| (s.0.max(1), s.1.max(1))).collect();
 
-    let mut best: Option<(f64, f64, Vec<Thumb>)> = None;
+    // (window area on screen, how far the grid's shape is from the area's, the thumbnails)
+    let mut candidates: Vec<(f64, f64, Vec<Thumb>)> = Vec::new();
     for cols in 1..=n {
         let thumbs = grid(&sizes, area, gap, cols);
         let covered: f64 = thumbs
@@ -58,17 +59,22 @@ pub fn arrange(sizes: &[Size], area: Rect, gap: i32) -> Vec<Thumb> {
             .sum();
         let rows = n.div_ceil(cols);
         let shape = (cols as f64 / rows as f64) / (area.2 as f64 / area.3 as f64);
-        let mismatch = shape.ln().abs();
-        let better = match &best {
-            None => true,
-            Some((c, m, _)) => covered > c + 1.0 || ((covered - c).abs() <= 1.0 && mismatch < *m),
-        };
-        if better {
-            best = Some((covered, mismatch, thumbs));
-        }
+        candidates.push((covered, shape.ln().abs(), thumbs));
     }
-    best.map(|b| b.2).unwrap_or_default()
+    let most = candidates.iter().map(|c| c.0).fold(0.0, f64::max);
+    // Grids that show nearly as much as the best are equals: a few percent of window area is
+    // not worth a lopsided layout (two wide windows stacked in a column instead of side by
+    // side, because they are a hair wider than the area).
+    candidates
+        .into_iter()
+        .filter(|c| c.0 >= most * NEARLY_AS_MUCH)
+        .min_by(|a, b| a.1.total_cmp(&b.1).then(b.0.total_cmp(&a.0)))
+        .map(|c| c.2)
+        .unwrap_or_default()
 }
+
+/// How much of the best grid's window area another grid must show to count as equally good.
+const NEARLY_AS_MUCH: f64 = 0.9;
 
 /// The grid with exactly `cols` columns.
 fn grid(sizes: &[Size], area: Rect, gap: i32, cols: usize) -> Vec<Thumb> {
@@ -433,4 +439,17 @@ pub fn badge_rect(thumb: Rect) -> Option<Rect> {
         side,
         side,
     ))
+}
+
+#[cfg(test)]
+mod arrange_tests {
+    use super::*;
+
+    #[test]
+    fn two_wide_windows_sit_side_by_side() {
+        // Slightly wider than the area, which used to tip the choice towards a single column.
+        let thumbs = arrange(&[(1920, 1020), (1920, 1020)], (0, 0, 1477, 810), 24);
+        assert_eq!(thumbs[0].pos.1, thumbs[1].pos.1);
+        assert!(thumbs[0].pos.0 < thumbs[1].pos.0);
+    }
 }
