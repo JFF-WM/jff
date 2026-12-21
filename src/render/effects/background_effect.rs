@@ -22,7 +22,9 @@ use smithay::backend::renderer::{Renderer, TextureFilter};
 use smithay::desktop::{PopupManager, Window};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Physical, Point, Rectangle, Scale};
-use smithay::wayland::compositor::{with_states, SurfaceAttributes, SurfaceData};
+use smithay::wayland::compositor::{
+    with_states, with_surface_tree_downward, SurfaceAttributes, SurfaceData, TraversalAction,
+};
 
 use super::blur::BlurOptions;
 use super::border::{border_element, BorderPaint};
@@ -470,7 +472,10 @@ pub fn window_elements(
 
     // Without blur, rounding and color fixes (or for an X11 window) there's nothing to
     // interleave.
-    let (Some(toplevel), true) = (toplevel, blur.is_some() || rounding.is_some() || fixing) else {
+    let (Some(toplevel), true) = (
+        toplevel,
+        blur.is_some() || rounding.is_some() || fixing || open.csd.is_some(),
+    ) else {
         let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
             window.render_elements(&mut *renderer, loc, scale, alpha);
         out.extend(surfaces.into_iter().map(JffElement::from));
@@ -489,7 +494,29 @@ pub fn window_elements(
         popup_radius,
         out,
     );
-    let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+    // The blur of `csd-blur` goes in front of the titlebar the client draws, a surface of its own
+    // just above the window.
+    if let Some(csd) = open.csd.filter(|csd| csd.blur) {
+        let base = blur.filter(|blur| !blur.off).unwrap_or(config::Blur {
+            off: false,
+            ..config::Blur::default()
+        });
+        let bars = titlebar_surfaces(toplevel.wl_surface(), csd.height);
+        for (surface, at, area) in bars {
+            render_for_surface_faded(
+                &surface,
+                (surface_loc + at).to_f64(),
+                1.0,
+                Some(area),
+                1.0,
+                base,
+                None,
+                blur_alpha,
+                &mut |element| out.push(JffElement::from(element.with_wallpaper_source(snapshot))),
+            );
+        }
+    }
+    let mut surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
         render_elements_from_surface_tree(
             &mut *renderer,
             toplevel.wl_surface(),
@@ -498,6 +525,32 @@ pub fn window_elements(
             alpha,
             Kind::Unspecified,
         );
+    // The titlebar the client draws is a surface just above the window: it takes `csd-opacity`.
+    if let Some(csd) = open.csd.filter(|csd| csd.opacity.is_some()) {
+        let bars: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+            render_elements_from_surface_tree(
+                &mut *renderer,
+                toplevel.wl_surface(),
+                loc,
+                scale,
+                open.alpha * csd.opacity.unwrap_or(1.0),
+                Kind::Unspecified,
+            );
+        let top = loc.y;
+        let height = (f64::from(csd.height) * scale.y).round() as i32;
+        let in_strip = |element: &WaylandSurfaceRenderElement<GlesRenderer>| {
+            let area = element.geometry(scale);
+            area.size.w > 0
+                && area.size.h > 0
+                && area.loc.y + area.size.h <= top + 2
+                && area.loc.y >= top - height - 2
+        };
+        surfaces = surfaces
+            .into_iter()
+            .zip(bars)
+            .map(|(body, bar)| if in_strip(&bar) { bar } else { body })
+            .collect();
+    }
     // Popups above stay square: only the window's own surfaces go through the mask.
     let passthrough = if fixing && rounding.is_none() {
         Rounding::passthrough(renderer)
@@ -557,6 +610,45 @@ thread_local! {
     /// The id of the FSR 1 or CAS pass over a scaled window, the same every frame so its
     /// textures stay.
     static VIEW_UPSCALE: Id = Id::new();
+}
+
+/// The surfaces of `root`'s tree that lie just above its origin and are no taller than `height`:
+/// the titlebar a client draws itself (not its shadows), each with where it sits relative to the
+/// root and its size, in logical pixels.
+pub fn titlebar_surfaces(
+    root: &WlSurface,
+    height: i32,
+) -> Vec<(WlSurface, Point<i32, Logical>, Rectangle<i32, Logical>)> {
+    let low = -height - 2;
+    let high = 2;
+    let mut bars = Vec::new();
+    with_surface_tree_downward(
+        root,
+        Point::<i32, Logical>::from((0, 0)),
+        |_, states, at| {
+            let view = states
+                .data_map
+                .get::<RendererSurfaceStateUserData>()
+                .and_then(|data| data.lock().unwrap().view());
+            match view {
+                Some(view) => TraversalAction::DoChildren(*at + view.offset),
+                None => TraversalAction::SkipChildren,
+            }
+        },
+        |surface, states, at| {
+            let view = states
+                .data_map
+                .get::<RendererSurfaceStateUserData>()
+                .and_then(|data| data.lock().unwrap().view());
+            if let Some(view) = view {
+                if at.y + view.dst.h <= high && at.y >= low && view.dst.w > 0 {
+                    bars.push((surface.clone(), *at, Rectangle::from_size(view.dst)));
+                }
+            }
+        },
+        |_, _, _| true,
+    );
+    bars
 }
 
 /// A fullscreen window with a `scale-resolution` (see [`crate::primitives::view_scale`]): the

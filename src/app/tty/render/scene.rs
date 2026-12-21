@@ -473,7 +473,8 @@ pub(super) fn collect_scene_elements(
                         } else {
                             crate::feature::window_anim::OpenFrame::DONE
                         })
-                        .with_opacity(entry.opacity),
+                        .with_opacity(entry.opacity)
+                        .with_csd(entry.csd),
                         elements,
                     );
                 }

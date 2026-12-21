@@ -106,6 +106,8 @@ pub struct Entry<W> {
     pub scratch: bool,
     /// How opaque the window is drawn, 0 to 1 (a `window-rule` sets it).
     pub opacity: f32,
+    /// The titlebar strip to blur (a `window-rule` sets it).
+    pub csd: Option<crate::primitives::csd::CsdLook>,
     /// Always on top, see [`Desk::set_above_where`] (read it with [`Desk::is_above`], a container goes as a whole).
     pub above: bool,
     /// Shown on every workspace of its monitor (sticky), see [`Desk::set_sticky_where`]. Its `workspace` is always the one its monitor shows.
@@ -312,6 +314,7 @@ impl<W> Desk<W> {
             hidden: None,
             scratch: false,
             opacity: 1.0,
+            csd: None,
             above: false,
             sticky: false,
             view: None,
@@ -467,6 +470,17 @@ impl<W> Desk<W> {
     pub fn set_opacity_where(&mut self, pred: impl Fn(&W) -> bool, opacity: f32) {
         if let Some(e) = self.entries.iter_mut().find(|e| pred(&e.window)) {
             e.opacity = opacity.clamp(0.0, 1.0);
+        }
+    }
+
+    /// Draw the titlebar of the first window matching `pred` like `csd` says.
+    pub fn set_csd_where(
+        &mut self,
+        pred: impl Fn(&W) -> bool,
+        csd: Option<crate::primitives::csd::CsdLook>,
+    ) {
+        if let Some(e) = self.entries.iter_mut().find(|e| pred(&e.window)) {
+            e.csd = csd;
         }
     }
 

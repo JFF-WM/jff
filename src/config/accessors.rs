@@ -212,6 +212,21 @@ impl Config {
             .map(|thousandths| f32::from(thousandths) / 1000.0)
     }
 
+    /// The titlebar strip the user's rules give a window: that of the first rule with a
+    /// `csd-height` whose `match` lines all hold. `None` when no rule gives one.
+    pub fn csd_for(&self, window: &WindowFacts<'_>) -> Option<crate::primitives::csd::CsdLook> {
+        let rule = self
+            .window_rules
+            .iter()
+            .filter(|rule| rule.matches(window))
+            .find(|rule| rule.csd_height.is_some())?;
+        Some(crate::primitives::csd::CsdLook {
+            height: rule.csd_height?,
+            opacity: rule.csd_opacity.map(|t| f32::from(t) / 1000.0),
+            blur: rule.csd_blur,
+        })
+    }
+
     /// How the user's rules say a window's colors are read: that of the first rule with `sdr` or
     /// `sdr-white` whose `match` lines all hold, which does not depend on which rule the window
     /// gets for its placement. `None` when no rule says anything.

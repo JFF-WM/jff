@@ -267,6 +267,9 @@ tabs {
 //     live-suggest
 // }
 
+// Blur behind the titlebar a client draws itself (kitty: 38 pixels, just above the window).
+// window-rule { match app-id="kitty"; csd-height 38; csd-opacity 0.9; csd-blur; }
+
 // Give a window a tag by its title, then act on the tag. A rule with only a `tag` does not use
 // up the one rule a window gets, and rules are checked again when a title changes later.
 // window-rule { match app-id="com.obsproject.Studio" title="Scenes", tag "obs-scenes", }

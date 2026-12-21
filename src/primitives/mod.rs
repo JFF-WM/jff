@@ -15,6 +15,7 @@ pub mod color_font;
 pub mod color_names;
 pub mod container_drop;
 pub mod container_view;
+pub mod csd;
 pub mod cursor_capture;
 pub mod cursor_hide;
 pub mod dbus_name;

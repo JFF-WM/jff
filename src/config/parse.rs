@@ -756,6 +756,21 @@ pub(super) fn parse_window_rule(node: &KdlNode) -> anyhow::Result<WindowRule> {
                 }
                 rule.opacity = Some((opacity * 1000.0).round() as u16);
             }
+            "csd-height" => {
+                let height = int_arg(child, 400)?;
+                if height < 1 {
+                    bail!("csd-height takes the height of the titlebar in pixels, from 1 to 400");
+                }
+                rule.csd_height = Some(height);
+            }
+            "csd-opacity" => {
+                let opacity = float_arg(child)?;
+                if !(0.0..=1.0).contains(&opacity) {
+                    bail!("csd-opacity takes a number from 0 (invisible) to 1 (opaque)");
+                }
+                rule.csd_opacity = Some((opacity * 1000.0).round() as u16);
+            }
+            "csd-blur" => rule.csd_blur = flag_value(child)?,
             "fps-limit" => {
                 let fps = int_arg(child, 1000)?;
                 if fps < 1 {
@@ -817,6 +832,9 @@ pub(super) fn parse_window_rule(node: &KdlNode) -> anyhow::Result<WindowRule> {
         });
     } else if scale_aspect.is_some() || scale_filter.is_some() || scale_sharpness.is_some() {
         bail!("scale-aspect, scale-filter and scale-sharpness need a scale-resolution or scale-factor in the same rule");
+    }
+    if (rule.csd_blur || rule.csd_opacity.is_some()) && rule.csd_height.is_none() {
+        bail!("csd-blur and csd-opacity need a csd-height in the same rule");
     }
     if rule.floating && rule.maximized == Some(true) {
         bail!("floating and open-maximized #true ask for opposite things");

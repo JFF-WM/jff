@@ -1428,7 +1428,8 @@ impl JffState {
                     } else {
                         OpenFrame::DONE
                     })
-                    .with_opacity(entry.opacity),
+                    .with_opacity(entry.opacity)
+                    .with_csd(entry.csd),
                     &mut elements,
                 );
                 // The strip of a tabbed container goes right behind its shown window, and the

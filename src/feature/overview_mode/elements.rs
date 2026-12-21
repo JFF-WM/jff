@@ -217,8 +217,70 @@ pub(crate) fn thumb_elements_faded(
         .toplevel()
         .map(|toplevel| crate::render::effects::pixel_alpha::modes(toplevel.wl_surface()))
         .unwrap_or_default();
-    let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+    // The blur of a titlebar the client draws itself goes in front of it, like on the live window.
+    if let (Some(toplevel), true) = (window.toplevel(), alpha > 0.0) {
+        if let Some(csd) = crate::primitives::csd::of(toplevel.wl_surface()).filter(|csd| csd.blur)
+        {
+            let base = blur.filter(|blur| !blur.off).unwrap_or(config::Blur {
+                off: false,
+                ..config::Blur::default()
+            });
+            let origin_of_surface = Point::<f64, Logical>::from((
+                (thumb.pos.0 - origin.x) as f64 - geo.loc.x as f64 * thumb.scale,
+                (thumb.pos.1 - origin.y) as f64 - geo.loc.y as f64 * thumb.scale,
+            ));
+            for (surface, at, area) in crate::render::effects::background_effect::titlebar_surfaces(
+                toplevel.wl_surface(),
+                csd.height,
+            ) {
+                render_for_surface_faded(
+                    &surface,
+                    origin_of_surface + at.to_f64().upscale(Scale::from(thumb.scale)),
+                    thumb.scale,
+                    Some(area),
+                    1.0,
+                    base,
+                    None,
+                    alpha.clamp(0.0, 1.0),
+                    &mut |element| {
+                        out.push(JffElement::from(element.with_wallpaper_source(snapshot)));
+                    },
+                );
+            }
+        }
+    }
+    let mut surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
         window.render_elements(&mut *renderer, loc, scale, alpha);
+    // The titlebar the client draws takes `csd-opacity`, like on the live window.
+    if let Some((toplevel, csd)) = window.toplevel().and_then(|toplevel| {
+        crate::primitives::csd::of(toplevel.wl_surface())
+            .filter(|csd| csd.opacity.is_some())
+            .map(|csd| (toplevel, csd))
+    }) {
+        let bars: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+            smithay::backend::renderer::element::surface::render_elements_from_surface_tree(
+                &mut *renderer,
+                toplevel.wl_surface(),
+                loc,
+                scale,
+                alpha * csd.opacity.unwrap_or(1.0),
+                Kind::Unspecified,
+            );
+        let top = loc.y;
+        let height = (f64::from(csd.height) * scale.y).round() as i32;
+        let in_strip = |element: &WaylandSurfaceRenderElement<GlesRenderer>| {
+            let area = element.geometry(scale);
+            area.size.w > 0
+                && area.size.h > 0
+                && area.loc.y + area.size.h <= top + 2
+                && area.loc.y >= top - height - 2
+        };
+        surfaces = surfaces
+            .into_iter()
+            .zip(bars)
+            .map(|(body, bar)| if in_strip(&bar) { bar } else { body })
+            .collect();
+    }
     for surface in surfaces {
         let conversion = gamut::find(&conversions, surface.id());
         let alpha_mode = crate::render::effects::pixel_alpha::find(&alpha_modes, surface.id());

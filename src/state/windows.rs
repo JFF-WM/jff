@@ -411,6 +411,12 @@ impl JffState {
             self.desk
                 .set_opacity_where(|w| is_window_for(w, root), opacity);
         }
+        if let Some(csd) = self.config.csd_for(&facts) {
+            tracing::info!("window rule titlebar {csd:?} for app-id={app_id:?}");
+            self.desk
+                .set_csd_where(|w| is_window_for(w, root), Some(csd));
+            crate::primitives::csd::store(root, Some(csd));
+        }
         if self.config.always_on_top_for(&facts) {
             tracing::info!("window rule always-on-top for app-id={app_id:?}");
             self.desk.set_above_where(|w| is_window_for(w, root), true);

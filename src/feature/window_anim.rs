@@ -64,6 +64,8 @@ pub struct OpenFrame {
     /// `alpha`. It has nothing to do with opening, so it does not keep a window from being
     /// [`settled`](OpenFrame::settled).
     pub opacity: f32,
+    /// How the titlebar the client draws is shown (a `window-rule`'s `csd-*`).
+    pub csd: Option<crate::primitives::csd::CsdLook>,
 }
 
 impl OpenFrame {
@@ -73,6 +75,7 @@ impl OpenFrame {
         scale: 1.0,
         dy: 0,
         opacity: 1.0,
+        csd: None,
     };
 
     pub fn settled(&self) -> bool {
@@ -82,6 +85,11 @@ impl OpenFrame {
     /// The same frame for a window drawn with `opacity`.
     pub fn with_opacity(self, opacity: f32) -> Self {
         Self { opacity, ..self }
+    }
+
+    /// The same frame for a window whose titlebar is drawn like `csd`.
+    pub fn with_csd(self, csd: Option<crate::primitives::csd::CsdLook>) -> Self {
+        Self { csd, ..self }
     }
 }
 
