@@ -9,6 +9,7 @@ use crate::config::Config;
 use crate::state::JffState;
 
 pub mod pacing;
+pub mod priority;
 pub mod run;
 pub mod tty;
 pub mod winit;

@@ -153,9 +153,12 @@ pub fn run() -> anyhow::Result<()> {
         std::process::exit(check_config(&args[2..]));
     }
 
+    // Before the logger and anything that starts a thread: they inherit this priority.
+    let priority = crate::app::priority::raise();
     crate::logging::init();
     crate::profiling::init();
     tracing::info!("{}", version_line());
+    crate::app::priority::log(priority);
     // Apps an earlier jff froze and did not get to thaw (it crashed): before anything starts.
     crate::feature::freeze::thaw_stale();
 
