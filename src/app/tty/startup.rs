@@ -79,6 +79,7 @@ pub(super) fn open_gpu(
         context.get_context_priority()
     );
     let renderer = unsafe { GlesRenderer::new(context) }.context("error creating the renderer")?;
+    crate::app::priority::raise_threads();
     let device = GpuDevice {
         renderer: None,
         render_node,

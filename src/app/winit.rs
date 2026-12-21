@@ -96,6 +96,7 @@ fn hdr_settings(config: &Config, name: &str) -> Option<(WorkingSpace, FinalPass,
 pub fn init_winit() -> anyhow::Result<(Backend, WinitEventLoop, Output)> {
     let (backend, winit_loop) =
         winit::init::<GlesRenderer>().map_err(|e| anyhow!("failed to start winit: {e:?}"))?;
+    crate::app::priority::raise_threads();
 
     let output = Output::new(
         "jff-winit".to_string(),
