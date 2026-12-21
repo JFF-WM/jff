@@ -42,7 +42,7 @@ use crate::ipc::window_is_urgent;
 use crate::primitives::overview_grid::Thumb;
 use crate::primitives::tab_strip::{self, Tabs};
 use crate::primitives::tile_tree::Rect;
-use crate::protocol::layer_shell::{ABOVE_WINDOWS, BELOW_WINDOWS};
+use crate::protocol::layer_shell::{Under, ABOVE_WINDOWS, BELOW_WINDOWS};
 use crate::protocol::toplevel_icon;
 use crate::render::elements::JffElement;
 use crate::state::JffState;
@@ -621,26 +621,31 @@ fn fullscreen_over(entry: &Entry<Window>, at: (f64, f64), areas: &[Rect]) -> boo
     tab_strip::contains(entry.cover_rect(area.unwrap_or_default()), at)
 }
 
-/// The container whose strip is under `at`, among the strips on show, topmost first.
-fn strip_container_at(desk: &Desk<Window>, at: (f64, f64), areas: &[Rect]) -> Option<ContainerId> {
+/// The container whose strip is under `at`, among the strips on show, topmost first. `above` is
+/// the window the pointer is over, as for [`strip_hit`]: a strip stacked below it is covered.
+fn strip_container_at(
+    desk: &Desk<Window>,
+    at: (f64, f64),
+    above: Option<&Window>,
+    areas: &[Rect],
+) -> Option<ContainerId> {
     let mut seen: Vec<ContainerId> = Vec::new();
     for entry in desk.top_down() {
         // A fullscreen window over `at` hides every strip at that point, its own included.
         if fullscreen_over(entry, at, areas) {
             return None;
         }
-        let Some(id) = entry.container else {
-            continue;
-        };
-        if seen.contains(&id) {
-            continue;
-        }
-        seen.push(id);
-        let container = desk.container(id)?;
-        if let (Some(tabs), Some(area)) = (container.tabs(), container.area()) {
-            if tab_strip::contains(tab_strip::strip_rect(area, tabs), at) {
-                return Some(id);
+        if let Some(id) = entry.container.filter(|id| !seen.contains(id)) {
+            seen.push(id);
+            let container = desk.container(id)?;
+            if let (Some(tabs), Some(area)) = (container.tabs(), container.area()) {
+                if tab_strip::contains(tab_strip::strip_rect(area, tabs), at) {
+                    return Some(id);
+                }
             }
+        }
+        if above.is_some_and(|window| *window == entry.window) {
+            return None;
         }
     }
     None
@@ -887,7 +892,16 @@ impl JffState {
             self.tab_scroll_acc.reset();
             return false;
         }
-        let Some(id) = strip_container_at(&self.desk, (at.x, at.y), &self.output_rects()) else {
+        let behind = match self.under(at) {
+            Some(Under::Window(window, ..)) => Some(window),
+            _ => None,
+        };
+        let Some(id) = strip_container_at(
+            &self.desk,
+            (at.x, at.y),
+            behind.as_ref(),
+            &self.output_rects(),
+        ) else {
             self.tab_scroll_acc.reset();
             return false;
         };
