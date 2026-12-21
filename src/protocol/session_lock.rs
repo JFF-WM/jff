@@ -267,6 +267,13 @@ impl SessionLockHandler for JffState {
         self.refresh_pointer_focus();
     }
 
+    fn lock_destroyed(
+        &mut self,
+        _lock: &smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1,
+    ) {
+        // A locker that goes away without `unlock` leaves the session locked.
+    }
+
     fn new_surface(&mut self, surface: LockSurface, wl_output: WlOutput) {
         let Some(output) = Output::from_resource(&wl_output) else {
             return;
