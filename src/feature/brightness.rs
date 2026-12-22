@@ -14,6 +14,7 @@
 //! write. The monitor is found by matching its DRM connector in `ddcutil detect` with the
 //! output's name.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -55,6 +56,8 @@ pub struct Brightness {
     /// The level last asked of the backlight worker, until it reports. The next key press
     /// starts from it, as sysfs still shows the old level.
     pending: Option<(String, u32)>,
+    /// The percent every monitor was last found at over DDC/CI, by output name.
+    known: HashMap<String, u32>,
 }
 
 /// What the backlight worker did.
@@ -70,12 +73,15 @@ struct Job {
     output: String,
     /// `None` only reads the level.
     change: Option<Change>,
+    /// Show the new level in a toast. Only for the keys, a client has its own slider.
+    toast: bool,
 }
 
 /// What the DDC worker did.
 struct Reading {
     output: String,
     percent: u32,
+    toast: bool,
 }
 
 /// What a request came to.
@@ -83,8 +89,8 @@ struct Reading {
 pub enum Outcome {
     /// Done now: the panel's backlight as it is.
     Done(Backlight),
-    /// Handed to the DDC worker for this output, the answer is a toast when it is done.
-    Queued(String),
+    /// Handed to the DDC worker for this output, last found at this percent.
+    Queued(String, Option<u32>),
 }
 
 /// A change asked for.
@@ -209,6 +215,7 @@ fn run_ddc(
     displays: &mut Vec<(String, u32)>,
     output: &str,
     changes: &[Change],
+    toast: bool,
 ) -> Result<Reading, String> {
     let mut bus = brightness::pick_display(displays, output);
     if bus.is_none() {
@@ -241,6 +248,7 @@ fn run_ddc(
     Ok(Reading {
         output: output.to_owned(),
         percent: brightness::percent(level, max),
+        toast,
     })
 }
 
@@ -258,16 +266,18 @@ fn ddc_worker(jobs: mpsc::Receiver<Job>, done: LoopSender<Result<Reading, String
             },
         };
         let mut changes: Vec<Change> = first.change.into_iter().collect();
+        let mut toast = first.toast;
         while let Ok(next) = jobs.try_recv() {
             if next.output == first.output {
                 changes.extend(next.change);
+                toast |= next.toast;
             } else {
                 waiting = Some(next);
                 break;
             }
         }
         if done
-            .send(run_ddc(&mut displays, &first.output, &changes))
+            .send(run_ddc(&mut displays, &first.output, &changes, toast))
             .is_err()
         {
             return;
@@ -277,11 +287,13 @@ fn ddc_worker(jobs: mpsc::Receiver<Job>, done: LoopSender<Result<Reading, String
 
 impl JffState {
     /// Change (or with `None`, read) the brightness: the panel's backlight now, else the monitor
-    /// under the pointer (or `monitor`, an output name) through the DDC worker.
+    /// under the pointer (or `monitor`, an output name) through the DDC worker, which shows the
+    /// new level in a toast with `toast`.
     pub fn brightness_change(
         &mut self,
         change: Option<Change>,
         monitor: Option<String>,
+        toast: bool,
     ) -> Result<Outcome, String> {
         match find() {
             Ok(device) => {
@@ -292,7 +304,11 @@ impl JffState {
                 }
                 .map(Outcome::Done)
             }
-            Err(_) => self.ddc_queue(change, monitor).map(Outcome::Queued),
+            Err(_) => {
+                let output = self.ddc_queue(change, monitor, toast)?;
+                let known = self.brightness.known.get(&output).copied();
+                Ok(Outcome::Queued(output, known))
+            }
         }
     }
 
@@ -373,11 +389,11 @@ impl JffState {
 
     /// Change the brightness and show the new level in a toast. For key bindings.
     pub fn brightness_bind(&mut self, change: Change) {
-        match self.brightness_change(Some(change), None) {
+        match self.brightness_change(Some(change), None, true) {
             Ok(Outcome::Done(device)) => {
                 self.show_info("Brightness", &format!("{}%", device.percent()));
             }
-            Ok(Outcome::Queued(_)) => {}
+            Ok(Outcome::Queued(..)) => {}
             Err(why) => self.show_error("Brightness", &why),
         }
     }
@@ -387,6 +403,7 @@ impl JffState {
         &mut self,
         change: Option<Change>,
         monitor: Option<String>,
+        toast: bool,
     ) -> Result<String, String> {
         let output = match monitor {
             Some(name) => self
@@ -424,19 +441,26 @@ impl JffState {
         jobs.send(Job {
             output: output.clone(),
             change,
+            toast,
         })
         .map_err(|_| "the DDC/CI worker stopped".to_string())?;
         Ok(output)
     }
 
-    /// The DDC worker is done with a request: say where the monitor is now, or why not.
+    /// The DDC worker is done with a request: say where the monitor is now when a key asked for
+    /// it, and why not whoever asked.
     fn brightness_done(&mut self, result: Result<Reading, String>) {
         match result {
             Ok(reading) => {
-                self.show_info(
-                    "Brightness",
-                    &format!("{}: {}%", reading.output, reading.percent),
-                );
+                if reading.toast {
+                    self.show_info(
+                        "Brightness",
+                        &format!("{}: {}%", reading.output, reading.percent),
+                    );
+                }
+                self.brightness
+                    .known
+                    .insert(reading.output, reading.percent);
             }
             Err(why) => self.show_error("Brightness", &why),
         }

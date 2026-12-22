@@ -78,7 +78,7 @@
 //! toggle-stats               show or hide the stats overlay (the `toggle-stats` action)
 //! zoom [PERCENT|reset]       the screen magnifier (`zoom { … }` in the config): `zoom 10` zooms in by 10 percent (the zoom is 10 percent bigger than it is now), `zoom -10` zooms out by 10 percent (exactly undoing a `zoom 10`), `zoom reset` back to the screen as it is, `zoom` alone only reads it. PERCENT is a whole number from 1 to 10000 with an optional sign and `%`. Stops at `zoom { max }` and at no zoom. Reply `{"ok":true,"zoom":120,"max":2000}`: the zoom it is going to, in percent (100 is no zoom, the animation may still be running)
 //! quit                       quit jff (the `quit` action), reply `{"ok":true}` before it goes
-//! brightness [get|up [N]|down [N]|set N] [MONITOR]  the built-in panel's backlight: read it, move it by N percent (5 without N) or set it to N percent (1 to 100), reply `{"ok":true,"device":"intel_backlight","percent":50,"level":480,"max":960}`. Without a panel backlight the monitor named by MONITOR (an output name as `outputs` lists it, the one under the pointer when left out) is set over DDC/CI (`ddcutil`) and the reply is at once `{"ok":true,"backend":"ddc","output":"card1-DP-1","pending":true}`, the new level comes as a toast
+//! brightness [get|up [N]|down [N]|set N] [MONITOR]  the built-in panel's backlight: read it, move it by N percent (5 without N) or set it to N percent (1 to 100), reply `{"ok":true,"device":"intel_backlight","percent":50,"level":480,"max":960}`. Without a panel backlight the monitor named by MONITOR (an output name as `outputs` lists it, the one under the pointer when left out) is set over DDC/CI (`ddcutil`) and the reply is at once `{"ok":true,"backend":"ddc","output":"card1-DP-1","pending":true}`, with `"last_percent":50` once the monitor has answered before. No toast shows the new level, only the reason when it fails
 //! status                     windows and workspace state in one reply (for panels)
 //! outputs                    every monitor: area, scanout, adaptive sync, colors and HDR
 //! output on|off|toggle MONITOR  take a monitor out of jff or bring it back: `off` is `output "NAME" { off }` of the config at runtime, the monitor goes dark and leaves the layout, its windows move to the others, and only `output on` lights it again (`dpms off` only powers a panel down and keeps its place, any input wakes it). MONITOR is an output name as `outputs` lists it, or a connected monitor that is off. It lasts until `reload-config`, which puts the config file's `off` back. Switching off the only lit monitor is refused. Reply `{"ok":true,"name":"DP-1","enabled":false}`. Only on a monitor jff drives directly
@@ -2432,7 +2432,7 @@ impl JffState {
                 Ok("{\"ok\":true}\n".to_string())
             }
             Request::Brightness(change, monitor) => {
-                match self.brightness_change(change, monitor)? {
+                match self.brightness_change(change, monitor, false)? {
                     crate::feature::brightness::Outcome::Done(device) => Ok(format!(
                         "{{\"ok\":true,\"device\":{},\"percent\":{},\"level\":{},\"max\":{}}}\n",
                         json_str(&device.name),
@@ -2440,9 +2440,10 @@ impl JffState {
                         device.current,
                         device.max,
                     )),
-                    crate::feature::brightness::Outcome::Queued(output) => Ok(format!(
-                        "{{\"ok\":true,\"backend\":\"ddc\",\"output\":{},\"pending\":true}}\n",
+                    crate::feature::brightness::Outcome::Queued(output, known) => Ok(format!(
+                        "{{\"ok\":true,\"backend\":\"ddc\",\"output\":{},\"pending\":true{}}}\n",
                         json_str(&output),
+                        known.map_or(String::new(), |p| format!(",\"last_percent\":{p}")),
                     )),
                 }
             }
