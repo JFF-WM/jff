@@ -1,0 +1,214 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="ext_virtual_touch_v1">
+  <copyright>
+    Copyright © 2026       YaoBing Xiao
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <description summary="virtual touch protocol">
+    This protocol allows privileged clients such as remote desktop
+    applications to create virtual touchscreens and inject multi-touch
+    input. The compositor must restrict access to authorized clients.
+
+    The key words "must", "must not", "required", "shall", "shall not",
+    "should", "should not", "recommended", "may", and "optional" in this
+    document are to be interpreted as described in IETF RFC 2119.
+
+    Warning! The protocol described in this file is currently in the testing
+    phase. Backward compatible changes may be added together with the
+    corresponding interface version bump. Backward incompatible changes can
+    only be done by creating a new major version of the extension.
+  </description>
+
+  <interface name="ext_virtual_touch_manager_v1" version="1">
+    <description summary="virtual touch manager">
+      This global allows a client to create independent virtual touchscreens.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the virtual touch manager">
+        Existing virtual touchscreens remain valid.
+      </description>
+    </request>
+
+    <request name="create_virtual_touch">
+      <description summary="create a new virtual touchscreen">
+        If seat is null, the compositor chooses a seat. Otherwise it must
+        attach the device to the specified seat. The seat need not already
+        have a physical touchscreen.
+
+        If the compositor cannot attach the device to a seat as requested
+        or denies the request, it must immediately send finished on the new
+        device. Releasing the wl_seat binding does not affect the device.
+      </description>
+      <arg name="seat" type="object" interface="wl_seat" allow-null="true"
+           summary="target seat or null for compositor choice"/>
+      <arg name="id" type="new_id" interface="ext_virtual_touch_v1"
+           summary="the newly created virtual touchscreen"/>
+    </request>
+  </interface>
+
+  <interface name="ext_virtual_touch_v1" version="1">
+    <description summary="virtual multi-touch input device">
+      Each contact starts with down and ends with up or cancel. Multiple
+      contacts may be active concurrently. IDs are local to this device.
+      The compositor must prevent ID collisions with other devices when
+      delivering wl_touch events.
+
+      The compositor processes input as it would for a physical touchscreen.
+      It selects the target on down, maintains touch focus for the contact,
+      generates serials and converts positions and contact geometry to
+      surface-local coordinates. Normal input policy, including grabs and
+      compositor gestures, applies. A wl_touch.cancel sent to a receiving
+      client does not by itself release IDs on this device.
+
+      Positions are in global desktop logical coordinates, using the same
+      coordinate space as xdg-output logical positions. X increases to the
+      right and Y downwards. Coordinates may be negative. Axis lengths are
+      in logical units. Changes to the output layout do not detach the device.
+
+      Timestamps are the low 32 bits of CLOCK_MONOTONIC time in milliseconds.
+
+      Requests are validated in order, including changes pending in the
+      current frame. An ID becomes active on down and is released on up,
+      even within a frame. Referencing an inactive ID in up, motion, shape
+      or orientation raises the invalid_id protocol error.
+    </description>
+
+    <enum name="error">
+      <entry name="invalid_id" value="1" summary="contact ID is not active"/>
+      <entry name="duplicate_id" value="2" summary="contact ID is already active"/>
+      <entry name="invalid_shape" value="3" summary="invalid contact diameters"/>
+      <entry name="invalid_orientation" value="4" summary="angle outside the allowed range"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the virtual touchscreen">
+        Perform the same cleanup as cancel and detach the device from
+        its seat. The same cleanup applies if the client disconnects.
+      </description>
+    </request>
+
+    <request name="down">
+      <description summary="begin a contact">
+        Assign an unused ID to a contact at the given position. Using an
+        active ID raises the duplicate_id protocol error. A reused ID does
+        not inherit shape or orientation from its previous contact.
+
+        If the position lies outside all outputs, including in a gap
+        between outputs, the compositor must track the ID for validation
+        but suppress the contact until up or cancel, even if it later
+        moves onto an output.
+      </description>
+      <arg name="time" type="uint" summary="timestamp in milliseconds"/>
+      <arg name="id" type="int" summary="new contact ID"/>
+      <arg name="x" type="fixed" summary="initial horizontal position"/>
+      <arg name="y" type="fixed" summary="initial vertical position"/>
+    </request>
+
+    <request name="up">
+      <description summary="end a contact">
+        Lift the contact and release its ID for reuse. Other contacts
+        remain active.
+      </description>
+      <arg name="time" type="uint" summary="timestamp in milliseconds"/>
+      <arg name="id" type="int" summary="active contact ID"/>
+    </request>
+
+    <request name="motion">
+      <description summary="move a contact">
+        Update the absolute position of an active contact. Motion outside
+        all outputs does not end the contact or change its focus.
+      </description>
+      <arg name="time" type="uint" summary="timestamp in milliseconds"/>
+      <arg name="id" type="int" summary="active contact ID"/>
+      <arg name="x" type="fixed" summary="new horizontal position"/>
+      <arg name="y" type="fixed" summary="new vertical position"/>
+    </request>
+
+    <request name="frame">
+      <description summary="submit a group of contact updates">
+        The compositor must buffer down, up, motion, shape and orientation
+        requests until frame and process them together as one logical
+        update, preserving request order. State not updated in this frame
+        remains unchanged. An empty frame has no effect.
+
+        For example, a two-finger gesture can start with two down requests
+        followed by one frame. Each subsequent frame may update either
+        or both contacts. Deliver each non-empty group of resulting
+        wl_touch updates with a terminating wl_touch.frame.
+      </description>
+    </request>
+
+    <request name="cancel">
+      <description summary="cancel all contacts on this device">
+        Immediately discard pending updates and cancel all previously
+        submitted contacts still active on this device, including those
+        with a pending up. Release all IDs. No frame is required. If no
+        contacts or updates exist, this request has no effect.
+
+        The compositor must preserve the input state of other devices.
+        When notifying receivers it must respect the scope of wl_touch.cancel,
+        which cancels all contacts on the affected client surface.
+      </description>
+    </request>
+
+    <request name="shape">
+      <description summary="update the contact ellipse">
+        Describe an ellipse centered at the contact position, as in
+        wl_touch.shape. The major and minor axes are perpendicular.
+        Both diameters must be positive and major must be greater than
+        or equal to minor, otherwise invalid_shape is raised.
+
+        This request is optional and may follow down in the same frame.
+        Shape and orientation can be updated independently.
+      </description>
+      <arg name="id" type="int" summary="active contact ID"/>
+      <arg name="major" type="fixed" summary="major axis diameter"/>
+      <arg name="minor" type="fixed" summary="minor axis diameter"/>
+    </request>
+
+    <request name="orientation">
+      <description summary="update the contact orientation">
+        As in wl_touch.orientation, the angle is measured clockwise from
+        the positive Y axis to the major axis of the contact ellipse.
+        Values outside the inclusive range of -180 to +180 degrees raise
+        invalid_orientation. This request is optional and may follow down
+        in the same frame, even if no shape has been provided.
+      </description>
+      <arg name="id" type="int" summary="active contact ID"/>
+      <arg name="orientation" type="fixed" summary="clockwise angle in degrees"/>
+    </request>
+
+    <event name="finished">
+      <description summary="the virtual touchscreen is no longer usable">
+        The compositor must send this event if the assigned seat disappears
+        or authorization is revoked. It may also stop the device at any
+        time according to compositor policy.
+
+        Before sending this event, the compositor must perform the same
+        cleanup as cancel and detach the device if attached. This event
+        must be sent at most once. The object becomes inert and requests
+        other than destroy must be ignored. The client should destroy it.
+      </description>
+    </event>
+  </interface>
+</protocol>

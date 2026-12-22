@@ -61,6 +61,7 @@ pub mod tile_anim;
 pub mod tile_tree;
 pub mod touch;
 pub mod view_scale;
+pub mod virtual_touch;
 pub mod ws_slide;
 pub mod yuv;
 pub mod zone;

@@ -108,6 +108,7 @@ use crate::protocol::content_frame_rate::ContentFrameRateState;
 use crate::protocol::ext_foreign_toplevel::ExtForeignToplevel;
 use crate::protocol::ext_foreign_toplevel_pidfd::ExtForeignToplevelPidfd;
 use crate::protocol::ext_transient_output::TransientOutputs;
+use crate::protocol::ext_virtual_touch::VirtualTouchManager;
 use crate::protocol::fixes::Fixes;
 use crate::protocol::foreign_toplevel::ForeignToplevel;
 use crate::protocol::gamma_control::GammaControl;
@@ -406,6 +407,9 @@ pub struct JffState {
     pub gtk_shell: GtkShellManager,
     /// wlr-virtual-pointer: clients that move the pointer and click (`protocol/virtual_pointer.rs`).
     pub virtual_pointer_manager: VirtualPointerManager,
+    /// ext-virtual-touch: clients that put fingers on the screen
+    /// (`protocol/ext_virtual_touch.rs`).
+    pub virtual_touch: VirtualTouchManager,
     /// zwp-virtual-keyboard: clients that type for the user (wtype, wayvnc). Smithay does the
     /// work, jff only decides who may see the global.
     #[allow(dead_code)]
@@ -713,6 +717,7 @@ impl JffState {
         let xdg_overlays = crate::protocol::xdg_overlay::XdgOverlays::new(&display_handle);
         let gtk_shell = GtkShellManager::new(&display_handle);
         let virtual_pointer_manager = VirtualPointerManager::new(&display_handle);
+        let virtual_touch = VirtualTouchManager::new(&display_handle);
         // A client that can type can do anything the user can: not for sandboxed apps.
         let virtual_keyboard_state =
             VirtualKeyboardManagerState::new::<Self, _>(&display_handle, |client| {
@@ -868,6 +873,7 @@ impl JffState {
             xdg_overlays,
             gtk_shell,
             virtual_pointer_manager,
+            virtual_touch,
             virtual_keyboard_state,
             transient_seats,
             transient_outputs,
