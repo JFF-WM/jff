@@ -234,8 +234,18 @@ pub fn timestamp() -> String {
 
 /// Desktop notification via `notify-send`, if it's installed. A missing one is not worth a word.
 pub fn notify(summary: &str, body: &str) {
-    let _ = Command::new("notify-send")
-        .args(["--app-name=jff", summary, body])
+    notify_with(summary, body, None);
+}
+
+/// [`notify`] with the picture in the file `image`.
+fn notify_with(summary: &str, body: &str, image: Option<&Path>) {
+    let mut command = Command::new("notify-send");
+    command.arg("--app-name=jff");
+    if let Some(image) = image {
+        command.arg("--icon").arg(image);
+    }
+    let _ = command
+        .args([summary, body])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -260,7 +270,7 @@ pub fn spawn_save(job: SaveJob) {
                         }
                         None => {}
                     }
-                    notify("Screenshot saved", &body);
+                    notify_with("Screenshot saved", &body, Some(&saved.path));
                 }
                 Err(why) => {
                     tracing::warn!("screenshot not saved: {why}");
@@ -283,14 +293,13 @@ pub fn spawn_save_hdr(job: HdrSaveJob) {
     let spawned = std::thread::Builder::new()
         .name("jff-screenshot".to_string())
         .spawn(move || match save_hdr_with(job, &timestamp()) {
-            Ok(path) => {
-                let path = path.display().to_string();
-                tracing::info!("HDR screenshot saved to {path}");
-                let mut body = path;
+            Ok(file) => {
+                let mut body = file.display().to_string();
+                tracing::info!("HDR screenshot saved to {body}");
                 if wants_clipboard {
                     body.push_str("\nNot copied to the clipboard: it is an HDR picture.");
                 }
-                notify("HDR screenshot saved", &body);
+                notify_with("HDR screenshot saved", &body, Some(&file));
             }
             Err(why) => {
                 tracing::warn!("HDR screenshot not saved: {why}");
