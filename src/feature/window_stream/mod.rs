@@ -369,7 +369,9 @@ enum CaptureRing {
 }
 
 struct IpcSinkInner {
-    state: Mutex<(VecDeque<Arc<EncodedAu>>, bool)>,
+    /// The frames to write, whether to stop, and whether frames were dropped: then nothing goes
+    /// out until a keyframe, a delta frame alone can't be decoded.
+    state: Mutex<(VecDeque<Arc<EncodedAu>>, bool, bool)>,
     wake: Condvar,
 }
 
@@ -390,7 +392,7 @@ impl IpcDelivery {
             queue.push_back(au);
         }
         let inner = Arc::new(IpcSinkInner {
-            state: Mutex::new((queue, false)),
+            state: Mutex::new((queue, false, false)),
             wake: Condvar::new(),
         });
         let bg = Arc::clone(&inner);
@@ -453,11 +455,17 @@ impl IpcDelivery {
         if guard.1 {
             return;
         }
+        if au.is_key {
+            guard.2 = false;
+        } else if guard.2 {
+            return;
+        }
         if guard.0.len() >= MAX_IPC_QUEUE {
             guard.0.clear();
             if au.is_key {
                 guard.0.push_back(Arc::clone(au));
             } else {
+                guard.2 = true;
                 on_need_keyframe();
                 return;
             }
@@ -1214,6 +1222,18 @@ impl JffState {
         });
 
         Ok((stream_id, detach))
+    }
+
+    /// Make the next frame of a stream a keyframe, also when the window did not change.
+    pub fn request_stream_keyframe(&self, stream_id: u64) {
+        if let Some(s) = self
+            .window_streams
+            .streams
+            .iter()
+            .find(|s| s.stream_id == stream_id)
+        {
+            s.force_idr.store(true, Ordering::Release);
+        }
     }
 
     /// Stop a single active window stream by `stream_id`. Returns `true` if found.

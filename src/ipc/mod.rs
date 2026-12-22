@@ -112,7 +112,8 @@
 //!                            libx264 fallback). Without `ws=`, replies with one JSON line and then
 //!                            switches the IPC connection to a binary stream (`format=framed` prefixes
 //!                            each AU with 20 bytes: `[u32 BE len][u32 BE flags][u16 BE w][u16 BE h][u64 BE pts_us]`,
-//!                            `format=raw` writes raw Annex-B bytes). With `ws=`, starts an RFC 6455
+//!                            `format=raw` writes raw Annex-B bytes). An `idr` line from the client
+//!                            asks for a keyframe. With `ws=`, starts an RFC 6455
 //!                            Binary WebSocket server sending one H.264 AU per binary frame and keeps
 //!                            the connection open until closed (or exits immediately with `detach`).
 //!                            A bare `ws=PORT` listens on 127.0.0.1 only. Every `ws=` stream needs a
@@ -3950,7 +3951,11 @@ fn start_window_stream_ipc(
                         state.stop_window_stream(stream_id);
                         return Ok(PostAction::Remove);
                     }
-                    Ok(_) => continue,
+                    Ok(n) => {
+                        if buf[..n].starts_with(b"idr") {
+                            state.request_stream_keyframe(stream_id);
+                        }
+                    }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                         return Ok(PostAction::Continue);
                     }
