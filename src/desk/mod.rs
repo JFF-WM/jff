@@ -424,8 +424,38 @@ impl<W> Desk<W> {
         true
     }
 
-    /// Bring the first hidden window matching `pred` back, on top of its workspace. Returns
-    /// false when there is no such window or it was not hidden.
+    /// Put a container out of sight with all its members, which stay in it: it comes back as it
+    /// was when any of them is brought back with [`Desk::unhide_where`]. The focused member
+    /// counts as the one hidden last. Returns false when there is no such container or it is
+    /// hidden already.
+    pub fn hide_container(&mut self, id: ContainerId) -> bool {
+        let Some(focused) = self.container(id).map(|c| c.focused) else {
+            return false;
+        };
+        let mut next = self.next_hidden;
+        let mut last = None;
+        for (i, e) in self.entries.iter_mut().enumerate() {
+            if e.container != Some(id) || e.hidden.is_some() {
+                continue;
+            }
+            e.hidden = Some(next);
+            next += 1;
+            if e.id == focused {
+                last = Some(i);
+            }
+        }
+        if let Some(e) = last.and_then(|i| self.entries.get_mut(i)) {
+            e.hidden = Some(next);
+            next += 1;
+        }
+        let hid = next != self.next_hidden;
+        self.next_hidden = next;
+        hid
+    }
+
+    /// Bring the first hidden window matching `pred` back, on top of its workspace, with its
+    /// whole container when it is in one. Returns false when there is no such window or it was
+    /// not hidden.
     pub fn unhide_where(&mut self, pred: impl Fn(&W) -> bool) -> bool {
         let Some(i) = self
             .entries
@@ -434,6 +464,11 @@ impl<W> Desk<W> {
         else {
             return false;
         };
+        if let Some(id) = self.entries.get(i).and_then(|e| e.container) {
+            self.reveal_members(id);
+            self.gather_members(id, true);
+            return true;
+        }
         let mut entry = self.entries.remove(i);
         entry.hidden = None;
         self.entries.push(entry);
@@ -2164,8 +2199,16 @@ impl<W> Desk<W> {
         self.containers.iter().position(|c| c.id == id)
     }
 
+    fn reveal_members(&mut self, id: ContainerId) {
+        for entry in &mut self.entries {
+            if entry.container == Some(id) {
+                entry.hidden = None;
+            }
+        }
+    }
+
     /// Give every member of the container at `ci` the workspace and the monitor of the
-    /// container.
+    /// container. A hidden container that a shown window joined comes back.
     fn sync_members(&mut self, ci: usize) {
         let Some(c) = self.containers.get(ci) else {
             return;
@@ -2178,6 +2221,10 @@ impl<W> Desk<W> {
                 // A container is on one workspace, so a member is not on all of them.
                 entry.sticky = false;
             }
+        }
+        let shown = |e: &Entry<W>| e.container == Some(id) && e.hidden.is_none();
+        if self.entries.iter().any(shown) {
+            self.reveal_members(id);
         }
     }
 

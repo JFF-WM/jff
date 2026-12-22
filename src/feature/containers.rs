@@ -774,6 +774,9 @@ impl JffState {
         else {
             return false;
         };
+        if self.desk.is_hidden(|w| *w == window) {
+            self.show_workspace_of(&window);
+        }
         self.focus_window(&window);
         true
     }

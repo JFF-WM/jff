@@ -27,6 +27,10 @@ impl JffState {
     /// others take its room). Returns false, having changed nothing, when it could not be
     /// hidden: it is gone, hidden already, or a fullscreen member of a container.
     fn hide_window(&mut self, window: &Window, scratch: bool) -> bool {
+        // A member of a hidden container must not be taken out of it.
+        if self.desk.is_hidden(|w| w == window) {
+            return false;
+        }
         if self.desk.container_of(|w| w == window).is_some() {
             let size = window.geometry().size;
             let pos = self.desk.pos_of(|w| w == window).unwrap_or_default();
@@ -40,7 +44,13 @@ impl JffState {
         if !self.desk.hide_where(|w| w == window, scratch) {
             return false;
         }
-        // A move or resize of this window must not carry on out of sight.
+        self.after_hiding(had_keyboard);
+        true
+    }
+
+    /// Windows just went out of sight: hand the keyboard on when one of them had it.
+    fn after_hiding(&mut self, had_keyboard: bool) {
+        // A move or resize must not carry on out of sight.
         if let Some(pointer) = self.seat.get_pointer() {
             if pointer.is_grabbed() && !self.overview_active() {
                 pointer.unset_grab(
@@ -54,7 +64,6 @@ impl JffState {
             self.refocus_topmost();
         }
         self.refresh_pointer_focus();
-        true
     }
 
     /// Minimize `window`: out of sight until [`JffState::unminimize_window`] or an activation.
@@ -62,22 +71,11 @@ impl JffState {
     /// When the taskbar that asked told where its button is (`wlr-foreign-toplevel`
     /// `set_rectangle`), the window flies into the button while it fades.
     pub fn minimize_window(&mut self, window: &Window) {
-        self.minimize_window_with(window, true);
-    }
-
-    /// [`JffState::minimize_window`], with `animate` false the window just goes: no picture is
-    /// taken of it and nothing flies into the taskbar button. For putting many windows away at
-    /// once (`show-desktop`), where the pictures cost time and the flying ones cover the desktop
-    /// that is being uncovered.
-    pub fn minimize_window_with(&mut self, window: &Window, animate: bool) {
         // The picture has to be taken while the window is shown, and a ghost is only kept when
         // the window did go away.
-        let ghost = if animate {
-            self.foreign_toplevel_rectangle(window)
-                .and_then(|button| self.minimize_ghost(window, button))
-        } else {
-            None
-        };
+        let ghost = self
+            .foreign_toplevel_rectangle(window)
+            .and_then(|button| self.minimize_ghost(window, button));
         if self.hide_window(window, false) {
             if let Some(ghost) = ghost {
                 self.closing.push(ghost);
@@ -132,9 +130,10 @@ impl JffState {
     /// on) goes away at once (minimized, so a taskbar lists them), and the next press on that
     /// monitor brings those same windows back, in their old stacking order, the one that was on
     /// top getting the keyboard. The other monitors are left as they are, and each monitor keeps
-    /// its own set of windows. Scratchpad windows are left alone. A window that was in a
-    /// container comes back on its own, not in the container. The windows go at once, without
-    /// the flight into the taskbar, so the desktop is there on the next frame.
+    /// its own set of windows. Scratchpad windows are left alone. The windows keep their mode,
+    /// size and place. A container goes and comes back whole, also when only one of its windows
+    /// is brought back from a taskbar. The windows go at once, without the flight into the
+    /// taskbar, so the desktop is there on the next frame.
     pub fn toggle_show_desktop(&mut self) {
         let Some(output) = self.output_at_pointer() else {
             return;
@@ -159,9 +158,7 @@ impl JffState {
             })
             .collect();
         if !back.is_empty() {
-            for window in &back {
-                self.unminimize_window(window);
-            }
+            self.restore_desktop(&back);
             tracing::info!("show-desktop: {} windows restored on {name}", back.len());
             return;
         }
@@ -178,9 +175,15 @@ impl JffState {
             self.show_error("Desktop is clear", "There is no window to put away.");
             return;
         }
+        // All of them first, the keyboard after: it must not go through the ones still shown.
+        let had_keyboard = self.focused_window().is_some_and(|w| shown.contains(&w));
         for window in &shown {
-            self.minimize_window_with(window, false);
+            match self.desk.container_of(|w| w == window) {
+                Some(id) => self.desk.hide_container(id),
+                None => self.desk.hide_where(|w| w == window, false),
+            };
         }
+        self.after_hiding(had_keyboard);
         let put_away: Vec<(String, Window)> = shown
             .into_iter()
             .filter(|window| self.desk.is_hidden(|w| w == window))
@@ -191,6 +194,39 @@ impl JffState {
             put_away.len()
         );
         self.show_desktop_stash.extend(put_away);
+    }
+
+    /// Bring back what `show-desktop` put away, bottom of the stack first. The keyboard goes to
+    /// the top one, or to the window its container had focused.
+    fn restore_desktop(&mut self, back: &[Window]) {
+        for window in back {
+            self.thaw_window(window);
+            self.desk.unhide_where(|w| w == window);
+        }
+        let Some(top) = back.last() else {
+            return;
+        };
+        let focused = self
+            .desk
+            .container_of(|w| w == top)
+            .and_then(|id| self.desk.container(id))
+            .and_then(|container| self.desk.find_by_id(container.focused()))
+            .map_or_else(|| top.clone(), |entry| entry.window.clone());
+        self.show_workspace_of(&focused);
+        self.focus_window(&focused);
+        self.refresh_pointer_focus();
+        for window in back {
+            let tab_away = self
+                .desk
+                .find_by(|w| w == window)
+                .is_none_or(|entry| self.desk.inactive_tab(entry));
+            if tab_away {
+                continue;
+            }
+            if let Some(button) = self.foreign_toplevel_rectangle(window) {
+                self.start_restore_fly(window, button);
+            }
+        }
     }
 
     /// How many windows `show-desktop` has put away from the monitor `output` and that are still

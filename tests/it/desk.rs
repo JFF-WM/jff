@@ -459,6 +459,46 @@ fn unhiding_puts_the_window_back_on_top() {
 }
 
 #[test]
+fn a_hidden_container_comes_back_whole() {
+    let mut d = Desk::default();
+    for w in ["a", "b", "c"] {
+        d.add(w);
+    }
+    let id = d.create_container(|w| *w == "a", None).unwrap();
+    d.join_container(id, None, |w| *w == "b", 0).unwrap();
+    d.set_container_focus(|w| *w == "a");
+    assert!(d.hide_container(id));
+    assert!(!d.hide_container(id));
+    assert_eq!(order(&d), ["c"]);
+    assert_eq!(d.newest_hidden(false).map(|e| e.window), Some("a"));
+    assert!(d.unhide_where(|w| *w == "b"));
+    assert_eq!(d.members(id).len(), 2);
+    assert_eq!(order(&d).len(), 3);
+    assert_eq!(order(&d).last(), Some(&"c"));
+}
+
+#[test]
+fn a_window_joining_a_hidden_container_brings_it_back() {
+    let mut d = Desk::default();
+    d.add("a");
+    d.add("b");
+    let id = d.create_container(|w| *w == "a", None).unwrap();
+    d.hide_container(id);
+    d.join_container(id, None, |w| *w == "b", 0).unwrap();
+    assert_eq!(order(&d).len(), 2);
+}
+
+#[test]
+fn hiding_keeps_a_window_maximized() {
+    let mut d = Desk::default();
+    d.add("a");
+    d.set_mode_where(|w| *w == "a", WindowMode::Maximized, (0, 0), (800, 600));
+    d.hide_where(|w| *w == "a", false);
+    d.unhide_where(|w| *w == "a");
+    assert_eq!(d.mode_of(|w| *w == "a"), WindowMode::Maximized);
+}
+
+#[test]
 fn hidden_windows_come_back_newest_or_oldest_first() {
     let mut d = Desk::default();
     for w in ["a", "b", "c"] {
