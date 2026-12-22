@@ -32,6 +32,9 @@
 //! the finger until the swipe counts, then it is cancelled like for the three-finger gesture.
 //! A tap in the corner, or a drag along an edge, is never taken.
 //!
+//! Virtual touchscreens (`protocol/ext_virtual_touch.rs`) use the same functions, with slots of
+//! their own.
+//!
 //! Not done yet: Alt+drag keeping its first press from the client.
 
 use smithay::backend::input::{
@@ -39,7 +42,7 @@ use smithay::backend::input::{
     TouchSlot,
 };
 use smithay::input::pointer::{GrabStartData, MotionEvent as PointerMotionEvent};
-use smithay::input::touch::{DownEvent, MotionEvent, UpEvent};
+use smithay::input::touch::{DownEvent, MotionEvent, OrientationEvent, ShapeEvent, UpEvent};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{Logical, Point, Serial, SERIAL_COUNTER};
@@ -152,13 +155,33 @@ impl JffState {
     /// cancelled, and presses held on the pointer side are let go.
     fn touch_begin_gesture(&mut self, time: InputTime) {
         let owed = self.fingers.settle_all();
-        if owed.iter().any(|finger| finger.forwarded) {
-            if let Some(touch) = self.seat.get_touch() {
-                touch.cancel(self);
-            }
-        }
+        self.touch_send_cancel(&owed);
         for finger in owed {
             self.touch_release_pointer(&finger, time);
+        }
+    }
+
+    /// `wl_touch.cancel` for the clients that have one of `fingers`.
+    fn touch_send_cancel(&mut self, fingers: &[Finger<TouchSlot, WlSurface>]) {
+        let Some(touch) = self.seat.get_touch() else {
+            return;
+        };
+        let mut any = false;
+        for finger in fingers.iter().filter(|finger| finger.forwarded) {
+            // Smithay cancels only the touches with an event since the last frame: give it one.
+            touch.motion(
+                self,
+                None,
+                &MotionEvent {
+                    slot: finger.slot,
+                    location: finger.at.into(),
+                    time: InputTime::now(),
+                },
+            );
+            any = true;
+        }
+        if any {
+            touch.cancel(self);
         }
     }
 
@@ -179,10 +202,28 @@ impl JffState {
     }
 
     pub(crate) fn touch_down<B: InputBackend>(&mut self, event: &B::TouchDownEvent) {
-        let Some(pos) = self.touch_position::<B, _>(event) else {
-            return;
-        };
-        let (slot, time) = (event.slot(), event.time());
+        if let Some(pos) = self.touch_position::<B, _>(event) {
+            self.touch_down_at(event.slot(), pos, event.time());
+        }
+    }
+
+    /// Input from a virtual touchscreen came in, `down` when a finger landed: what
+    /// `process_input_event` does for a real one.
+    pub(crate) fn touch_activity(&mut self, down: bool) {
+        self.idle_notifier_state.notify_activity(&self.seat);
+        if down && self.output_power.waits_for_input() {
+            self.wake_dpms_outputs();
+        }
+        self.cursor.set_touch_hidden(true);
+    }
+
+    /// A finger landed at `pos`, in shared space.
+    pub(crate) fn touch_down_at(
+        &mut self,
+        slot: TouchSlot,
+        pos: Point<f64, Logical>,
+        time: InputTime,
+    ) {
         // One serial for the pointer press and the client's `touch.down`.
         let serial = SERIAL_COUNTER.next_serial();
         let modal = self.touch_modal();
@@ -272,15 +313,30 @@ impl JffState {
     }
 
     pub(crate) fn touch_motion<B: InputBackend>(&mut self, event: &B::TouchMotionEvent) {
-        let (slot, time) = (event.slot(), event.time());
+        let slot = event.slot();
+        if self.fingers.get(slot).is_none() {
+            return;
+        }
+        if let Some(pos) = self.touch_position::<B, _>(event) {
+            self.touch_motion_at(slot, pos, event.time());
+        }
+    }
+
+    /// A finger moved to `at`, in shared space. Outside the monitors the client still gets it as
+    /// it is, jff itself keeps the finger at the edge.
+    pub(crate) fn touch_motion_at(
+        &mut self,
+        slot: TouchSlot,
+        at: Point<f64, Logical>,
+        time: InputTime,
+    ) {
         let Some(finger) = self.fingers.get(slot) else {
             return;
         };
         let (forwarded, target, emulated) =
             (finger.forwarded, finger.target.clone(), finger.emulated);
-        let Some(pos) = self.touch_position::<B, _>(event) else {
-            return;
-        };
+        let pos: Point<f64, Logical> =
+            layout::clamp_to_rects((at.x, at.y), &self.pointer_bounds()).into();
         if let Some(finger) = self.fingers.get_mut(slot) {
             finger.at = (pos.x, pos.y);
         }
@@ -320,14 +376,17 @@ impl JffState {
             under,
             &MotionEvent {
                 slot,
-                location: pos,
+                location: at,
                 time,
             },
         );
     }
 
     pub(crate) fn touch_up<B: InputBackend>(&mut self, event: &B::TouchUpEvent) {
-        let (slot, time) = (event.slot(), event.time());
+        self.touch_up_at(event.slot(), event.time());
+    }
+
+    pub(crate) fn touch_up_at(&mut self, slot: TouchSlot, time: InputTime) {
         let Some(finger) = self.fingers.up(slot) else {
             return;
         };
@@ -362,6 +421,43 @@ impl JffState {
         self.touch_release_pointer(&finger, time);
     }
 
+    /// The client that has the finger `slot`, when all its `wl_touch` objects know the events for
+    /// the form of a finger (version 6).
+    fn touch_takes_form(&self, slot: TouchSlot) -> bool {
+        let client = self
+            .fingers
+            .get(slot)
+            .filter(|finger| finger.forwarded)
+            .and_then(|finger| finger.target.as_ref()?.client());
+        let (Some(client), Some(touch)) = (client, self.seat.get_touch()) else {
+            return false;
+        };
+        let known = touch
+            .client_touch(&client)
+            .all(|touch| touch.version() >= 6);
+        known
+    }
+
+    /// The ellipse a finger covers, its diameters in logical pixels.
+    pub(crate) fn touch_shape(&mut self, slot: TouchSlot, major: f64, minor: f64) {
+        if !self.touch_takes_form(slot) {
+            return;
+        }
+        if let Some(touch) = self.seat.get_touch() {
+            touch.shape(self, &ShapeEvent { slot, major, minor });
+        }
+    }
+
+    /// How far that ellipse is turned, in degrees.
+    pub(crate) fn touch_orientation(&mut self, slot: TouchSlot, orientation: f64) {
+        if !self.touch_takes_form(slot) {
+            return;
+        }
+        if let Some(touch) = self.seat.get_touch() {
+            touch.orientation(self, &OrientationEvent { slot, orientation });
+        }
+    }
+
     /// The end of a batch of finger events that belong together.
     pub(crate) fn touch_frame(&mut self) {
         if let Some(touch) = self.seat.get_touch() {
@@ -374,11 +470,50 @@ impl JffState {
     pub(crate) fn touch_cancel(&mut self, time: InputTime) {
         self.touch_gesture.end();
         let fingers = self.fingers.clear();
-        if let Some(touch) = self.seat.get_touch() {
-            touch.cancel(self);
-        }
+        self.touch_send_cancel(&fingers);
         for finger in fingers {
             self.touch_release_pointer(&finger, time);
+        }
+    }
+
+    /// The fingers in `slots` are gone without a lift, those of other devices stay. A client
+    /// that loses one loses all its touches: that is what `wl_touch.cancel` says.
+    pub(crate) fn touch_cancel_slots(&mut self, slots: &[TouchSlot], time: InputTime) {
+        let gone: Vec<Finger<TouchSlot, WlSurface>> = slots
+            .iter()
+            .filter_map(|slot| self.fingers.up(*slot))
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        self.touch_corner.cancel();
+        if self.touch_gesture.is_active() {
+            for finger in &gone {
+                self.touch_gesture.lift(finger.slot);
+            }
+            if self.fingers.is_empty() {
+                self.touch_gesture.end();
+            }
+        }
+        let mut cancelled = gone.clone();
+        for (slot, _) in self.fingers.positions() {
+            let Some(finger) = self.fingers.get_mut(slot) else {
+                continue;
+            };
+            let same_client = finger.target.as_ref().is_some_and(|target| {
+                gone.iter()
+                    .filter_map(|finger| finger.target.as_ref())
+                    .any(|lost| lost.id().same_client_as(&target.id()))
+            });
+            if finger.forwarded && same_client {
+                cancelled.push(finger.clone());
+                finger.forwarded = false;
+                finger.target = None;
+            }
+        }
+        self.touch_send_cancel(&cancelled);
+        for finger in &gone {
+            self.touch_release_pointer(finger, time);
         }
     }
 
@@ -417,7 +552,13 @@ impl JffState {
         if !touch.has_grab(serial) {
             return;
         }
+        let fingers: Vec<_> = self
+            .fingers
+            .positions()
+            .into_iter()
+            .filter_map(|(slot, _)| self.fingers.get(slot).cloned())
+            .collect();
         self.fingers.detach_all();
-        touch.cancel(self);
+        self.touch_send_cancel(&fingers);
     }
 }
