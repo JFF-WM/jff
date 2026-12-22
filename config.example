@@ -109,6 +109,13 @@ warp-mouse-to-focus #true
 // then does what was asked. `toggle-freeze` on its own thaws without showing the window.
 // minimize-on-freeze #true
 
+// If jff itself hangs for good (every monitor stands still), end the session after about 15
+// seconds, so you are back at the login screen instead of holding the power button (off by
+// default). It closes every app, unsaved work too, so it only acts when jff waits for a lock that
+// is never given back. Hangs are written to `~/.local/state/jff-wm/freeze.log` either way. With
+// `restore-apps` the apps are started again at the next login.
+// end-session-on-deadlock #true
+
 // `toggle-freeze` freezes an app with its cgroup when it can (the whole app stops and nothing
 // can resume it), and otherwise stops its process tree with `SIGSTOP` (on by default). That is
 // weaker: the app can see the signals, and processes outside its tree (a Wine server, a game

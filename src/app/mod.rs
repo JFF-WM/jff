@@ -12,6 +12,7 @@ pub mod pacing;
 pub mod priority;
 pub mod run;
 pub mod tty;
+pub mod watchdog;
 pub mod winit;
 
 pub use run::run;

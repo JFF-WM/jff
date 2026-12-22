@@ -546,6 +546,14 @@ fn freeze_toast_is_on_by_default_and_a_flag() {
 }
 
 #[test]
+fn end_session_on_deadlock_is_off_by_default() {
+    assert!(!Config::parse("").unwrap().end_session_on_deadlock());
+    assert!(Config::parse("end-session-on-deadlock")
+        .unwrap()
+        .end_session_on_deadlock());
+}
+
+#[test]
 fn minimize_on_freeze_is_off_by_default_and_a_flag() {
     assert!(!Config::parse("").unwrap().minimize_on_freeze());
     assert!(Config::parse("minimize-on-freeze")

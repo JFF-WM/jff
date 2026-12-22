@@ -361,6 +361,7 @@ pub fn run() -> anyhow::Result<()> {
 
     state.start_rendering();
 
+    let watchdog = crate::app::watchdog::start(&event_loop.handle());
     event_loop.run(None, &mut state, |state| {
         crate::zone!("event loop tick");
         // Settle the state first (popups, focus, resize...), then publish it to clients.
@@ -386,6 +387,8 @@ pub fn run() -> anyhow::Result<()> {
         state.redraw_queued_outputs();
         let _ = state.display_handle.flush_clients();
     })?;
+
+    drop(watchdog);
 
     // Nothing stays frozen behind a session that ended in order.
     state.thaw_all_frozen();

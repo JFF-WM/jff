@@ -488,6 +488,12 @@ impl Config {
         self.warp_mouse_to_focus
     }
 
+    /// Whether the session ends when jff itself hangs on a lock (`end-session-on-deadlock`, off
+    /// by default).
+    pub fn end_session_on_deadlock(&self) -> bool {
+        self.end_session_on_deadlock
+    }
+
     /// Whether `toggle-freeze` minimizes a window before freezing it (`minimize-on-freeze`, off
     /// by default).
     pub fn minimize_on_freeze(&self) -> bool {

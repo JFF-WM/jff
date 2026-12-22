@@ -84,7 +84,7 @@
 //! - `split` (in `output`) takes a quoted string (`"auto"` / `"horizontal"` / `"vertical"`): how a
 //!   window that joins a tiling container on that monitor is split off, `"vertical"` for a portrait
 //!   monitor (one above the other). `"auto"`, the default, cuts the leaf along its longer side.
-//! - `maximize-new-windows`, `maximize-fill`, `focus-new-windows`, `warp-mouse-to-focus`, `minimize-on-freeze`, `freeze-toast`, `focus-follows-mouse`, `no-client-decorations`, `numlock`, `include-cursor`,
+//! - `maximize-new-windows`, `maximize-fill`, `focus-new-windows`, `warp-mouse-to-focus`, `minimize-on-freeze`, `end-session-on-deadlock`, `freeze-toast`, `focus-follows-mouse`, `no-client-decorations`, `numlock`, `include-cursor`,
 //!   `pointer-on-transient-outputs`, `copy-to-clipboard` and `enable` (in `log`) accept a bare name (`numlock`), `true` / `false`, `"true"` /
 //!   `"false"`, `"yes"` / `"no"`, or `"on"` / `"off"`.
 //! - `clipboard { … }` (`off`, `history N`: how many copies are kept, 1 to 500, 1 by default,
@@ -236,6 +236,7 @@ pub const TOP_LEVEL_NODES: &[&str] = &[
     "focus-new-windows",
     "warp-mouse-to-focus",
     "minimize-on-freeze",
+    "end-session-on-deadlock",
     "freeze-sigstop-fallback",
     "freeze-toast",
     "focus-follows-mouse",
@@ -2070,6 +2071,9 @@ pub struct Config {
     warp_mouse_to_focus: bool,
     /// `minimize-on-freeze`: `toggle-freeze` minimizes a window before it freezes it. Off by default.
     minimize_on_freeze: bool,
+    /// `end-session-on-deadlock`: end the session when jff itself hangs on a lock, see
+    /// `app::watchdog`. Off by default.
+    end_session_on_deadlock: bool,
     /// `freeze-sigstop-fallback`: `toggle-freeze` may use `SIGSTOP` on the process tree when the
     /// cgroup freezer can't be used. Off makes it refuse instead. On by default.
     freeze_sigstop_fallback: bool,
@@ -2318,6 +2322,7 @@ impl Default for Config {
                 focus_new_windows: true,
                 warp_mouse_to_focus: false,
                 minimize_on_freeze: false,
+                end_session_on_deadlock: false,
                 freeze_sigstop_fallback: true,
                 freeze_toast: true,
                 focus_follows_mouse: false,
@@ -2657,6 +2662,7 @@ impl Config {
         let focus_new_windows = parse_flag(&doc, "focus-new-windows", true)?;
         let warp_mouse_to_focus = parse_flag(&doc, "warp-mouse-to-focus", false)?;
         let minimize_on_freeze = parse_flag(&doc, "minimize-on-freeze", false)?;
+        let end_session_on_deadlock = parse_flag(&doc, "end-session-on-deadlock", false)?;
         let freeze_sigstop_fallback = parse_flag(&doc, "freeze-sigstop-fallback", true)?;
         let freeze_toast = parse_flag(&doc, "freeze-toast", true)?;
         let focus_follows_mouse = parse_flag(&doc, "focus-follows-mouse", false)?;
@@ -2904,6 +2910,7 @@ impl Config {
             focus_new_windows,
             warp_mouse_to_focus,
             minimize_on_freeze,
+            end_session_on_deadlock,
             freeze_sigstop_fallback,
             freeze_toast,
             focus_follows_mouse,

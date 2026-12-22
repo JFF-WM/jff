@@ -23,6 +23,8 @@ autostart "@BINDIR@/jfshell"
 
 // Open the apps of the last session again at the next start, on the workspace they were on.
 restore-apps #true
+// End the session when jff itself hangs for good. Closes every app, unsaved work too.
+// end-session-on-deadlock #true
 
 // Run a line through the shell, or a program with its arguments:
 // sh-autostart "systemctl --user restart xdg-desktop-portal"
