@@ -333,10 +333,17 @@ impl JffState {
         let mut elements: Vec<JffElement> = Vec::new();
         // Blur is of the wallpaper alone unless `behind-windows` is set: a copy of the frame
         // is taken once the background layers are drawn, and the window blurs read that.
-        let snapshot = blur
-            .filter(|b| !b.behind_windows)
+        // Panels and menus read it with `layers-wallpaper-only`.
+        let wallpaper = blur
+            .filter(|b| b.needs_wallpaper_copy())
             .zip(layer_output.as_ref())
             .map(|(_, output)| WallpaperSnapshot::for_output(&output.name()));
+        let snapshot = wallpaper
+            .clone()
+            .filter(|_| !self.config.blur().behind_windows);
+        let layer_snapshot = wallpaper
+            .clone()
+            .filter(|_| self.config.blur().layers_wallpaper_only);
         {
             let renderer = winit.renderer();
             // dnd icon goes above everything
@@ -416,6 +423,7 @@ impl JffState {
                         blur,
                         self.config.blur_layers(),
                         self.config.popup_radius(),
+                        layer_snapshot.as_ref(),
                     ));
                     // picture-in-picture surfaces, above the windows
                     elements.extend(crate::protocol::xdg_pip::pip_elements(
@@ -433,6 +441,7 @@ impl JffState {
                         blur,
                         self.config.blur_layers(),
                         self.config.popup_radius(),
+                        layer_snapshot.as_ref(),
                     ));
                 }
                 if let Some(plan) = &overview {
@@ -588,7 +597,7 @@ impl JffState {
                         output,
                         blur,
                         self.config.blur_layers(),
-                        snapshot.as_ref().map(|s| (s, (rect.2, rect.3).into())),
+                        wallpaper.as_ref().map(|s| (s, (rect.2, rect.3).into())),
                         !(blur.is_some()
                             && overview.as_ref().is_some_and(|p| p.draws_bottom_layer())),
                     ));

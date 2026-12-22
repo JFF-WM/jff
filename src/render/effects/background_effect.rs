@@ -327,8 +327,8 @@ pub fn render_for_surface_faded(
 ///
 /// `parent_loc` is the parent surface's origin in the frame, `parent_geo_loc` is its geometry
 /// offset inside the surface (popups are placed relative to parent geometry, layer surfaces
-/// pass zero). A popup blurs the live frame, so what sits behind it is the parent window, not
-/// the wallpaper. `blur_whole`: also blur popups that sent no region. `radius`: corner radius
+/// pass zero). A popup blurs the live frame, so what sits behind it is the parent window, or the
+/// wallpaper copy in `snapshot`. `blur_whole`: also blur popups that sent no region. `radius`: corner radius
 /// of the popups (0 = square), their blur is shaped by it so it doesn't show square behind a
 /// rounded popover. The mask is the popup's geometry, a client shadow around it is not blurred
 /// differently.
@@ -340,6 +340,7 @@ pub fn popup_elements(
     blur: Option<config::Blur>,
     blur_whole: bool,
     radius: i32,
+    snapshot: Option<&WallpaperSnapshot>,
     out: &mut Vec<JffElement>,
 ) {
     let scale = Scale::from(super::frame_scale::get());
@@ -369,7 +370,7 @@ pub fn popup_elements(
                 1.0,
                 blur,
                 mask.as_ref(),
-                &mut |element| out.push(JffElement::from(element)),
+                &mut |element| out.push(JffElement::from(element.with_wallpaper_source(snapshot))),
             );
         }
     }
@@ -492,6 +493,7 @@ pub fn window_elements(
         popup_blur,
         popup_blur.is_some_and(|b| b.all_windows),
         popup_radius,
+        snapshot.filter(|_| popup_blur.is_some_and(|b| b.layers_wallpaper_only)),
         out,
     );
     // The blur of `csd-blur` goes in front of the titlebar the client draws, a surface of its own

@@ -347,7 +347,8 @@ pub fn layers_shown(output: &Output, layers: &[Layer]) -> bool {
 /// Render elements of the layer surfaces of `output` on one of `layers`, front to back.
 ///
 /// `blur`: `Some` draws the blurred background of surfaces that asked for one, right behind
-/// them. Pass `None` for no blur (screenshots, blur off).
+/// them. Pass `None` for no blur (screenshots, blur off). `snapshot`: they blur this copy of the
+/// wallpaper instead of what is behind them (`blur { layers-wallpaper-only }`).
 pub fn layer_elements(
     renderer: &mut GlesRenderer,
     output: &Output,
@@ -355,6 +356,7 @@ pub fn layer_elements(
     blur: Option<config::Blur>,
     layers_filter: &config::BlurLayers,
     popup_radius: i32,
+    snapshot: Option<&WallpaperSnapshot>,
 ) -> Vec<JffElement> {
     let scale = Scale::from(crate::render::effects::frame_scale::get());
     let map = layer_map_for_output(output);
@@ -380,6 +382,7 @@ pub fn layer_elements(
                 blur,
                 blur.is_some_and(|b| b.all_layers),
                 popup_radius,
+                snapshot,
                 &mut out,
             );
             let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
@@ -402,6 +405,7 @@ pub fn layer_elements(
                 blur,
                 listed,
                 layers_filter.radius_for(surface.namespace()),
+                snapshot,
             );
         }
     }
@@ -421,6 +425,7 @@ fn push_layer_blur(
     blur: Option<config::Blur>,
     listed: bool,
     radius: i32,
+    snapshot: Option<&WallpaperSnapshot>,
 ) {
     let Some(blur) = blur else {
         return;
@@ -451,7 +456,7 @@ fn push_layer_blur(
         blur,
         mask.as_ref(),
         &mut |element| {
-            out.push(JffElement::from(element));
+            out.push(JffElement::from(element.with_wallpaper_source(snapshot)));
         },
     );
 }
@@ -495,6 +500,7 @@ pub fn layer_body_elements(
                 blur,
                 listed,
                 layers_filter.radius_for(surface.namespace()),
+                None,
             );
         }
     }
@@ -551,6 +557,7 @@ pub fn layer_popup_elements(
     blur: Option<config::Blur>,
     layers_filter: &config::BlurLayers,
     popup_radius: i32,
+    snapshot: Option<&WallpaperSnapshot>,
 ) -> Vec<JffElement> {
     let map = layer_map_for_output(output);
     let mut out: Vec<JffElement> = Vec::new();
@@ -568,6 +575,7 @@ pub fn layer_popup_elements(
                 blur,
                 blur.is_some_and(|b| b.all_layers),
                 popup_radius,
+                snapshot,
                 &mut out,
             );
         }

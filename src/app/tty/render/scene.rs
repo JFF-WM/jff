@@ -123,11 +123,16 @@ pub(super) fn collect_scene_elements(
     let mut plane_scaled_try = false;
     let mut hdr_scanout_try: Option<Tried> = None;
     // Blur is of the wallpaper alone unless `behind-windows` is set: a copy of the frame
-    // is taken once the background layers are drawn, and the window blurs read that.
+    // is taken once the background layers are drawn, and the window blurs read that. Panels and
+    // menus read it with `layers-wallpaper-only`.
     let blur_config = (!config.blur().off).then(|| config.blur());
-    let snapshot = blur_config
-        .filter(|b| !b.behind_windows)
+    let wallpaper = blur_config
+        .filter(|b| b.needs_wallpaper_copy())
         .map(|_| WallpaperSnapshot::for_output(&lit.output.name()));
+    let snapshot = wallpaper.clone().filter(|_| !config.blur().behind_windows);
+    let layer_snapshot = wallpaper
+        .clone()
+        .filter(|_| config.blur().layers_wallpaper_only);
     if locked {
         // locked: lock surface only
         elements.extend(crate::protocol::session_lock::lock_surface_elements(
@@ -319,6 +324,7 @@ pub(super) fn collect_scene_elements(
             blur,
             config.blur_layers(),
             config.popup_radius(),
+            layer_snapshot.as_ref(),
         ));
         // picture-in-picture surfaces: above the windows, below the top and overlay layers
         if !(direct_scanout || hdr_scanout_try.is_some()) {
@@ -340,6 +346,7 @@ pub(super) fn collect_scene_elements(
                 blur,
                 config.blur_layers(),
                 config.popup_radius(),
+                layer_snapshot.as_ref(),
             ));
         }
         // Set when a window in front hides everything behind it, see `hides_everything`.
@@ -519,7 +526,7 @@ pub(super) fn collect_scene_elements(
                 &lit.output,
                 blur,
                 config.blur_layers(),
-                snapshot.as_ref().map(|s| (s, (rect.2, rect.3).into())),
+                wallpaper.as_ref().map(|s| (s, (rect.2, rect.3).into())),
                 !(blur.is_some() && overview_here.is_some_and(|p| p.draws_bottom_layer())),
             ));
         }

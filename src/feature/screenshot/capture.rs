@@ -1275,9 +1275,15 @@ impl JffState {
         // The same pieces in the same order as `render_crtc`, so the picture has what the screen
         // has: blur behind translucent windows and panels, rounded corners, borders.
         let blur_config = (!self.config.blur().off).then(|| self.config.blur());
-        let snapshot = blur_config
-            .filter(|b| !b.behind_windows)
+        let wallpaper = blur_config
+            .filter(|b| b.needs_wallpaper_copy())
             .map(|_| WallpaperSnapshot::for_output(&output.name()));
+        let snapshot = wallpaper
+            .clone()
+            .filter(|_| !self.config.blur().behind_windows);
+        let layer_snapshot = wallpaper
+            .clone()
+            .filter(|_| self.config.blur().layers_wallpaper_only);
         // a thumbnail dragged onto another monitor stays on top there
         if overview_here.is_none() {
             if let Some(plan) = &overview {
@@ -1299,6 +1305,7 @@ impl JffState {
             blur_config,
             self.config.blur_layers(),
             self.config.popup_radius(),
+            layer_snapshot.as_ref(),
         ));
         elements.extend(layer_popup_elements(
             &mut *renderer,
@@ -1307,6 +1314,7 @@ impl JffState {
             blur_config,
             self.config.blur_layers(),
             self.config.popup_radius(),
+            layer_snapshot.as_ref(),
         ));
         let radius = self.config.radius();
         let popup_radius = self.config.popup_radius();
@@ -1460,7 +1468,7 @@ impl JffState {
             output,
             blur_config,
             self.config.blur_layers(),
-            snapshot.as_ref().map(|s| (s, (rect.2, rect.3).into())),
+            wallpaper.as_ref().map(|s| (s, (rect.2, rect.3).into())),
             true,
         ));
 

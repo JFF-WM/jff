@@ -442,6 +442,7 @@ pub(super) fn parse_blur(node: &KdlNode) -> anyhow::Result<(Blur, BlurLayers, Bl
             "all-windows" => config.all_windows = flag_value(child)?,
             "all-layers" => config.all_layers = flag_value(child)?,
             "behind-windows" => config.behind_windows = flag_value(child)?,
+            "layers-wallpaper-only" => config.layers_wallpaper_only = flag_value(child)?,
             // The namespace a panel reports in `jff msg` (`layers`), e.g. `ignore-layer "Nbar-Top"`.
             "ignore-layer" => layers.ignore.push(string_arg(child)?),
             // With any `only-layer`, only those namespaces are blurred, whole surface, on any
