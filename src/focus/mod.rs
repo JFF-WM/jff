@@ -680,7 +680,10 @@ impl JffState {
 
     /// Close the menu that has a grab and give keyboard and pointer back. Only grabs that are
     /// still the menu's own are touched, a move or resize in progress is left alone.
-    fn end_popup_grab(&mut self) {
+    ///
+    /// Locks the seat's grabs, so not from the `unset` of a grab while a menu is open: end the
+    /// menu before that grab starts.
+    pub(crate) fn end_popup_grab(&mut self) {
         let Some(mut state) = self.popup_grab.take() else {
             return;
         };

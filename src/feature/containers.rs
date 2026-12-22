@@ -1076,6 +1076,9 @@ impl JffState {
             }
             None => (0.5, 0.5),
         };
+        // An open menu closes now: the end of this grab moves the keyboard, and closing the menu
+        // there would wait forever for the pointer's lock.
+        self.end_popup_grab();
         let grab = TileMoveGrab::new(start_data, window.clone(), end, tab);
         pointer.set_grab(self, grab, serial, Focus::Clear);
         // After the grab is set: replacing a grab runs the old one's `unset`, which clears this.

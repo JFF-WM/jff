@@ -809,7 +809,12 @@ impl JffState {
         {
             return false;
         }
-        match strip_hit(&self.desk, (at.x, at.y), above, &self.output_rects()) {
+        let hit = strip_hit(&self.desk, (at.x, at.y), above, &self.output_rects());
+        if hit.is_some() {
+            // A click outside a menu closes it, and the menu's grab does not see this one.
+            self.end_popup_grab();
+        }
+        match hit {
             Some(StripHit::Tab(window)) => {
                 self.tab_pressed(&window, false, at, button, serial);
                 true
