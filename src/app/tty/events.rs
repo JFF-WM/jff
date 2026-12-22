@@ -94,6 +94,7 @@ impl JffState {
         };
         lit.last_vblank =
             Some(hw_time.unwrap_or_else(crate::protocol::presentation::monotonic_now));
+        lit.note_late_flip(lit.last_vblank.unwrap_or_default());
         if self.stats.active() {
             self.stats.note_flip(
                 &lit.output.name(),

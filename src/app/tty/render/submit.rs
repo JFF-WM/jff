@@ -15,6 +15,8 @@ pub(super) struct Submitted {
     pub cursor_on_plane: Option<bool>,
     /// How long the CPU waited for the GPU to finish the frame, if it did.
     pub gpu_wait: Option<Duration>,
+    /// Signalled when the GPU is done with the frame, for `late-render`.
+    pub fence: Option<std::os::fd::OwnedFd>,
     /// The window did not reach the plane: draw the frame again through the HDR path.
     pub retry: bool,
 }
@@ -28,6 +30,8 @@ pub(super) struct Show {
     /// The window on the plane is a scaled one: the plane has to scale it too.
     pub plane_scaled: bool,
     pub locked: bool,
+    /// Whether `Submitted::fence` is wanted.
+    pub fence: bool,
 }
 
 /// Render `elements` through the monitor's compositor and queue the frame. A window tried on
@@ -50,6 +54,7 @@ pub(super) fn submit_plain(
         scanout,
         plane_scaled,
         locked,
+        fence,
     } = show;
     let async_flip = matches!(presentation, PresentationMode::Async);
     let mut out = Submitted::default();
@@ -111,6 +116,11 @@ pub(super) fn submit_plain(
                 }
             } else if on_plane || !plane_scaled {
                 lit.plane_scale_declined = false;
+            }
+            if fence && !is_empty {
+                if let PrimaryPlaneElement::Swapchain(element) = &res.primary_element {
+                    out.fence = element.sync.export();
+                }
             }
             if !declined && res.needs_sync() {
                 if let PrimaryPlaneElement::Swapchain(element) = res.primary_element {

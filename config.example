@@ -267,6 +267,13 @@ zoom {
 // is bound, by whom, and whether it is held.
 global-hotkeys #true
 
+// Draw each frame just before the screen refreshes, not right after the last refresh (off by
+// default). What is shown is newer, so input lag is lower: up to about 10 ms at 60 Hz, less at
+// higher rates. jff measures how long its frames take and leaves room for that; after a frame
+// that came too late it draws early again for a while. Not used with VRR or tearing, nor on a
+// monitor of a second GPU.
+// late-render #true
+
 // Tearing (off by default). With it on, a fullscreen window that covers the monitor and asked
 // for tearing (wp_tearing_control_v1, which games use) is shown with async page flips: lower
 // input lag, visible tearing. Anything else, and any frame the hardware can't flip this way,

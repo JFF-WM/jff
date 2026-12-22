@@ -38,6 +38,7 @@ pub mod json_read;
 pub mod key_bypass;
 pub mod key_engine;
 pub mod key_types;
+pub mod late_render;
 pub mod layout;
 pub mod layout_memory;
 pub mod layout_template;

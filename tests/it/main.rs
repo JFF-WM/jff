@@ -49,6 +49,7 @@ mod ipc;
 mod ipc_events;
 mod key_engine;
 mod key_popup;
+mod late_render;
 mod layout;
 mod layout_memory;
 mod layout_template;

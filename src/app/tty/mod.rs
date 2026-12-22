@@ -16,6 +16,7 @@ mod cross_gpu;
 mod device;
 mod events;
 mod gamepad;
+mod late;
 pub mod render;
 mod startup;
 
@@ -593,6 +594,14 @@ struct TtyOutput {
     powered_off: bool,
     /// The frame in flight was drawn while the session was locked.
     locked_frame: bool,
+    /// What frames cost, for `late-render` (`late.rs`).
+    late: crate::primitives::late_render::LateRender,
+    /// Runs while a queued frame is held back.
+    late_timer: Option<RegistrationToken>,
+    /// When the frame held back should be started, taken when it is drawn.
+    late_start: Option<Duration>,
+    /// The frame in flight, measured while `late-render` is on.
+    late_frame: Option<late::LateFrame>,
 }
 
 /// Where a monitor is in its draw cycle. A frame is drawn only when something asked for one
@@ -650,6 +659,11 @@ impl TtyOutput {
         {
             handle.remove(token);
         }
+        if let Some(token) = self.late_timer.take() {
+            handle.remove(token);
+        }
+        self.late_start = None;
+        self.late_frame = None;
         self.redraw = RedrawState::Idle;
     }
 
@@ -1172,6 +1186,11 @@ impl JffState {
                 .collect(),
             _ => return,
         };
+        // `late-render`: not yet, a timer comes back for it.
+        let queued: Vec<_> = queued
+            .into_iter()
+            .filter(|&(key, _)| !self.hold_frame(key))
+            .collect();
         if queued.is_empty() {
             return;
         }

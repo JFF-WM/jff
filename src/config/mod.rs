@@ -84,7 +84,7 @@
 //! - `split` (in `output`) takes a quoted string (`"auto"` / `"horizontal"` / `"vertical"`): how a
 //!   window that joins a tiling container on that monitor is split off, `"vertical"` for a portrait
 //!   monitor (one above the other). `"auto"`, the default, cuts the leaf along its longer side.
-//! - `maximize-new-windows`, `maximize-fill`, `focus-new-windows`, `warp-mouse-to-focus`, `minimize-on-freeze`, `end-session-on-deadlock`, `freeze-toast`, `focus-follows-mouse`, `no-client-decorations`, `numlock`, `include-cursor`,
+//! - `maximize-new-windows`, `maximize-fill`, `focus-new-windows`, `warp-mouse-to-focus`, `minimize-on-freeze`, `end-session-on-deadlock`, `late-render`, `freeze-toast`, `focus-follows-mouse`, `no-client-decorations`, `numlock`, `include-cursor`,
 //!   `pointer-on-transient-outputs`, `copy-to-clipboard` and `enable` (in `log`) accept a bare name (`numlock`), `true` / `false`, `"true"` /
 //!   `"false"`, `"yes"` / `"no"`, or `"on"` / `"off"`.
 //! - `clipboard { … }` (`off`, `history N`: how many copies are kept, 1 to 500, 1 by default,
@@ -243,6 +243,7 @@ pub const TOP_LEVEL_NODES: &[&str] = &[
     "edge-warp",
     "pointer-on-transient-outputs",
     "allow-tearing",
+    "late-render",
     "force-tearing",
     "wine-single-output",
     "power-key",
@@ -2088,6 +2089,9 @@ pub struct Config {
     edge_warp: bool,
     /// `pointer-on-transient-outputs`: a mouse or touchpad may move the pointer onto a transient (virtual) output. Off by default: it stays on the real monitors. Absolute devices (tablet, touch, a remote desktop's pointer) still reach it either way.
     pointer_on_transient_outputs: bool,
+    /// `late-render`: draw a frame just before its vblank, not right after the last one. Off by
+    /// default.
+    late_render: bool,
     /// `allow-tearing`: a fullscreen window that asked for it (wp_tearing_control_v1) is shown
     /// with async page flips. Off by default.
     allow_tearing: bool,
@@ -2329,6 +2333,7 @@ impl Default for Config {
                 edge_warp: false,
                 pointer_on_transient_outputs: false,
                 allow_tearing: false,
+                late_render: false,
                 force_tearing: false,
                 wine_single_output: false,
                 global_hotkeys: false,
@@ -2669,6 +2674,7 @@ impl Config {
         let edge_warp = parse_flag(&doc, "edge-warp", false)?;
         let pointer_on_transient_outputs = parse_flag(&doc, "pointer-on-transient-outputs", false)?;
         let allow_tearing = parse_flag(&doc, "allow-tearing", false)?;
+        let late_render = parse_flag(&doc, "late-render", false)?;
         let force_tearing = parse_flag(&doc, "force-tearing", false)?;
         let wine_single_output = parse_flag(&doc, "wine-single-output", false)?;
         let global_hotkeys = parse_flag(&doc, "global-hotkeys", false)?;
@@ -2917,6 +2923,7 @@ impl Config {
             edge_warp,
             pointer_on_transient_outputs,
             allow_tearing,
+            late_render,
             force_tearing,
             wine_single_output,
             global_hotkeys,

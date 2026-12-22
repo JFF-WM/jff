@@ -554,6 +554,12 @@ fn end_session_on_deadlock_is_off_by_default() {
 }
 
 #[test]
+fn late_render_is_off_by_default() {
+    assert!(!Config::parse("").unwrap().late_render());
+    assert!(Config::parse("late-render").unwrap().late_render());
+}
+
+#[test]
 fn minimize_on_freeze_is_off_by_default_and_a_flag() {
     assert!(!Config::parse("").unwrap().minimize_on_freeze());
     assert!(Config::parse("minimize-on-freeze")

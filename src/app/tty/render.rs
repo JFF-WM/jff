@@ -46,6 +46,10 @@ impl JffState {
         // When this frame reaches the screen. Timed commits due by then belong in it, and
         // animations are computed for that moment (the clock stands still there for the frame).
         let presented_at = lit.next_presentation_time();
+        let late_start = lit.late_start.take();
+        if let Some(token) = lit.late_timer.take() {
+            tty.loop_handle.remove(token);
+        }
         let output = lit.output.clone();
         let anim_now = std::time::Instant::now()
             + presented_at.saturating_sub(crate::protocol::presentation::monotonic_now());
@@ -54,6 +58,7 @@ impl JffState {
         // for the whole pass, see `redraw_queued_outputs`. The overview plan steps animations and
         // drags, so it stays per frame.
         // Needs &mut self, so it has to happen before the backend is borrowed. May end the overview.
+        let measure_late = self.config.late_render() && !self.costly_scene();
         let overview = self.overview_plan();
         self.release_commit_timers(&output, presented_at);
         // Needs &mut self too: the part of the monitor the zoom shows follows the pointer.
@@ -423,6 +428,7 @@ impl JffState {
             queued,
             cursor_on_plane,
             gpu_wait,
+            fence,
             retry,
         } = if hdr_failed {
             submit::Submitted::default()
@@ -441,6 +447,7 @@ impl JffState {
                     scanout,
                     plane_scaled,
                     locked,
+                    fence: measure_late,
                 },
             )
         };
@@ -480,6 +487,16 @@ impl JffState {
             lit.redraw = RedrawState::WaitingForVBlank {
                 redraw_needed: false,
             };
+            lit.late_frame = measure_late.then(|| {
+                let queued = crate::protocol::presentation::monotonic_now();
+                late::LateFrame {
+                    start: late_start.unwrap_or(queued.saturating_sub(cost_from.elapsed())),
+                    queued,
+                    fence,
+                    target: presented_at,
+                    held: late_start.is_some(),
+                }
+            });
         } else {
             // Nothing went to the display, so no vblank is coming. What clients committed is
             // already on screen: their barriers go, their callbacks wait for the estimated vblank.

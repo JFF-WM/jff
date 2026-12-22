@@ -488,6 +488,11 @@ impl Config {
         self.warp_mouse_to_focus
     }
 
+    /// Whether frames are drawn just before their vblank (`late-render`, off by default).
+    pub fn late_render(&self) -> bool {
+        self.late_render
+    }
+
     /// Whether the session ends when jff itself hangs on a lock (`end-session-on-deadlock`, off
     /// by default).
     pub fn end_session_on_deadlock(&self) -> bool {

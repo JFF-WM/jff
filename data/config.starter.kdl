@@ -244,6 +244,13 @@ tabs {
 // Displays: jff finds them by itself. A line per display only when you want to change one.
 // ---------------------------------------------------------------------------------------------
 
+// Draw each frame just before the screen refreshes, not right after the last refresh (off by
+// default). What is shown is newer, so input lag is lower: up to about 10 ms at 60 Hz, less at
+// higher rates. jff measures how long its frames take and leaves room for that; after a frame
+// that came too late it draws early again for a while. Not used with VRR or tearing, nor on a
+// monitor of a second GPU.
+// late-render #true
+
 // allow-tearing
 // outputs {
 //     output "DP-1" {
