@@ -146,6 +146,8 @@ impl JffState {
             .into_iter()
             .partition(|(on, _)| *on == name);
         self.show_desktop_stash = others;
+        // A shell draws its desktop from the events: these don't wait for `EVENTS_MIN_GAP`.
+        self.events_published_at = None;
         // Only what is still minimized: a window the user brought back by hand, closed, or put
         // in the scratchpad in the meantime is not ours to touch.
         let back: Vec<Window> = mine
