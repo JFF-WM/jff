@@ -11,7 +11,7 @@ use smithay::backend::input::{AbsolutePositionEvent, InputBackend, InputTime};
 use smithay::desktop::layer_map_for_output;
 use smithay::desktop::space::SpaceElement;
 use smithay::input::pointer::MotionEvent;
-use smithay::output::Output;
+use smithay::output::{Output, Scale as OutputScale};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_output::Transform as WireTransform;
@@ -545,10 +545,21 @@ impl JffState {
             if !OutputConfig::default().set_scale(scale) {
                 return Err(format!("{scale} is out of range, a scale is 0.25 to 10"));
             }
-            self.config.update_output(name, |config| {
-                config.set_scale(scale);
-            });
-            self.reconcile_outputs();
+            let transient = self
+                .outputs
+                .iter()
+                .find(|o| o.name() == name && self.transient_outputs.contains(o))
+                .cloned();
+            if let Some(output) = transient {
+                // no connector behind it for `reconcile_outputs` to find
+                output.change_current_state(None, None, Some(OutputScale::Fractional(scale)), None);
+                self.relayout_outputs();
+            } else {
+                self.config.update_output(name, |config| {
+                    config.set_scale(scale);
+                });
+                self.reconcile_outputs();
+            }
             self.queue_redraw_all();
         }
         self.outputs
