@@ -1830,6 +1830,7 @@ impl JffState {
             // Nothing to move: do not send the clients a motion event that changes nothing.
             return (from.x.round() as i32, from.y.round() as i32);
         }
+        self.injected_pointer_activity();
         self.move_cursor((from.x + dx, from.y + dy))
     }
 
@@ -2504,6 +2505,7 @@ impl JffState {
                 ))
             }
             Request::MoveCursor(x, y) => {
+                self.injected_pointer_activity();
                 let (x, y) = self.move_cursor((f64::from(x), f64::from(y)));
                 Ok(format!("{{\"ok\":true,\"x\":{x},\"y\":{y}}}\n"))
             }
@@ -2522,6 +2524,7 @@ impl JffState {
                     ClickButton::Right => (BTN_RIGHT, "right"),
                     ClickButton::Middle => (BTN_MIDDLE, "middle"),
                 };
+                self.injected_pointer_activity();
                 // The same path a real mouse takes, so focus, panels, grabs and `click`
                 // events for watchers all behave as for a physical click.
                 self.pointer_button(code, ButtonState::Pressed, InputTime::now());
@@ -2538,6 +2541,7 @@ impl JffState {
                 ))
             }
             Request::ClickHold(button, ms) => {
+                self.injected_pointer_activity();
                 self.inject_click_hold(button.code(), ms)?;
                 let at = self
                     .seat
@@ -2568,6 +2572,7 @@ impl JffState {
                 ))
             }
             Request::Scroll(direction, clicks) => {
+                self.injected_pointer_activity();
                 self.inject_scroll(direction, clicks);
                 let at = self
                     .seat

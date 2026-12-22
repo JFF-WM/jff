@@ -122,6 +122,14 @@ impl JffState {
         self.arm_cursor_idle_timer();
     }
 
+    /// The pointer was used over IPC (`jff msg move-cursor`, `click`, `scroll`) in place of a
+    /// mouse: the cursor comes back after a touch as well.
+    pub(crate) fn injected_pointer_activity(&mut self) {
+        self.cursor.set_touch_hidden(false);
+        self.cursor_pointer_activity();
+        self.queue_redraw_all();
+    }
+
     /// Wake up once when the shortest rest time is up (and again for a longer one), not on every
     /// frame. A pointer that moves meanwhile only pushes the time back: the wake-up asks how long
     /// is left and sleeps on, so activity costs nothing. Does nothing while a timer runs.
