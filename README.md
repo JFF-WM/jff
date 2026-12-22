@@ -164,6 +164,7 @@ Needed for a complete desktop:
   satellite itself when it's installed.
 - `xdg-desktop-portal-gtk`, for file dialogs.
 - fontconfig (`fc-match`), for the toasts and overview text.
+- `pw-play` (PipeWire), `paplay` or `aplay`, for the sound of the system bell.
 - A wallpaper tool such as `swaybg` or `wbg`, needed for blur.
 
 ## Run it

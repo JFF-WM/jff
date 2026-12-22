@@ -31,6 +31,7 @@ optdepends=(
   'ttf-dejavu: default OSD font'
   'libnotify: screenshot notifications (notify-send)'
   'ddcutil: external monitor brightness'
+  'pipewire: sound of the system bell (pw-play)'
   'alacritty: default terminal'
 )
 provides=("$_pkgname")

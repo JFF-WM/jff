@@ -6,6 +6,7 @@ mod app_picks;
 mod app_restore;
 mod app_search;
 mod audio_queue;
+mod bell;
 mod border;
 mod brightness;
 mod capture_color;

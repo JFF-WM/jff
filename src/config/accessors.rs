@@ -89,6 +89,10 @@ impl Config {
         self.blur_windows.apply(blur, app_id)
     }
 
+    pub fn bell(&self) -> &BellConfig {
+        &self.bell
+    }
+
     pub fn osd(&self) -> &OsdConfig {
         &self.osd
     }

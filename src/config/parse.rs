@@ -504,6 +504,24 @@ pub(super) fn parse_window_animations(node: &KdlNode) -> anyhow::Result<WindowAn
     Ok(config)
 }
 
+pub(super) fn parse_bell(node: &KdlNode) -> anyhow::Result<BellConfig> {
+    let mut config = BellConfig::default();
+    for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
+        match child.name().value() {
+            "silent" => config.silent = flag_value(child)?,
+            "visual" => config.visual = flag_value(child)?,
+            "sound" => {
+                config.sound = Some(string_arg(child)?)
+                    .filter(|f| !f.trim().is_empty())
+                    .context("sound takes the path of a file, like \"~/ding.wav\"")?
+                    .into();
+            }
+            other => bail!("unknown bell setting {other:?}"),
+        }
+    }
+    Ok(config)
+}
+
 pub(super) fn parse_osd(node: &KdlNode) -> anyhow::Result<OsdConfig> {
     let mut config = OsdConfig::default();
     for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {

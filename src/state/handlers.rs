@@ -401,7 +401,7 @@ impl XdgActivationHandler for JffState {
 // xdg-toplevel-icon: nothing to do when an icon is set, the overview reads it when it paints.
 impl XdgToplevelIconHandler for JffState {}
 
-// xdg-system-bell: no sound, so it's logged and shown as a toast.
+// xdg-system-bell: a sound, see `feature/bell.rs`.
 impl XdgSystemBellHandler for JffState {
     fn ring(&mut self, surface: Option<WlSurface>) {
         tracing::debug!(
@@ -412,7 +412,7 @@ impl XdgSystemBellHandler for JffState {
                 ""
             }
         );
-        self.show_bell(surface);
+        self.ring_bell(surface);
     }
 }
 

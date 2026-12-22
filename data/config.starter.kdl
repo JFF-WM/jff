@@ -107,6 +107,12 @@ screenshot {
     copy-to-clipboard #true
 }
 
+// The system bell plays a sound. `visual` also shows a toast, `silent` turns the sound off.
+bell {
+    // visual
+    // silent
+}
+
 osd {
     timeout-ms 5000
     // font "Inter"

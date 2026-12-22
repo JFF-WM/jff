@@ -217,7 +217,7 @@ impl Dispatch<GtkShell1, ()> for JffState {
                     .and_then(|s| s.data::<GtkSurfaceData>())
                     .and_then(|data| data.surface.upgrade().ok());
                 tracing::debug!("gtk-shell: system bell");
-                state.show_bell(surface);
+                state.ring_bell(surface);
             }
         }
     }

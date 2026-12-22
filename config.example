@@ -400,6 +400,13 @@ switcher {
                            // it. On by default, #false: every window is a stop
 }
 
+// The system bell (a terminal's, an app's). It plays a short sound with pw-play, paplay or aplay.
+bell {
+    //silent                     // no sound
+    //visual                     // also show a toast saying which window rang
+    //sound "~/sounds/ding.wav"  // your own file instead of the built-in sound
+}
+
 // On-screen display: toasts for volume-like changes, errors, and so on.
 osd {
     //off             // no toasts. Errors are still shown
