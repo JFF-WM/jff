@@ -354,6 +354,7 @@ blur {
     //all-windows       // blur every window, not just those that ask for it
     //all-layers        // also blur panels/launchers on top/overlay layers
     //behind-windows    // also blur windows behind (default: wallpaper only)
+    //layers-wallpaper-only // panels and menus blur only the wallpaper too (default: what is behind them)
     //off               // turn blur off without deleting the settings
 }
 

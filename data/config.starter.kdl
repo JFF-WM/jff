@@ -85,6 +85,7 @@ blur {
     only-layer "JFShell-Notes"
     passes 3              // 1-31, each pass doubles the radius
     offset 3.0            // sample stretch, bigger = blurrier (and blockier)
+    // layers-wallpaper-only // panels and menus blur the wallpaper, not the windows behind them
 }
 
 // ---------------------------------------------------------------------------------------------
