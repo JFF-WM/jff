@@ -1609,6 +1609,128 @@ impl JffState {
         tracing::info!("container {} dissolved", id.get());
     }
 
+    /// `move-to-container`: `window` joins container `target`, wherever that is, and leaves
+    /// the one it is in.
+    pub(crate) fn move_to_container(
+        &mut self,
+        window: &Window,
+        target: ContainerId,
+    ) -> Result<(), String> {
+        self.may_change_container(window)?;
+        if self.desk.container(target).is_none() {
+            return Err(format!("there is no container {}", target.get()));
+        }
+        if self.desk.container_of(|w| w == window) == Some(target) {
+            return Ok(());
+        }
+        self.leave_for_another(window);
+        let gap = self.config.snap_gap();
+        self.desk
+            .join_container(target, None, |w| w == window, gap)
+            .map_err(|err| format!("the window cannot join the container: {err:?}"))?;
+        self.settle_in_container(target, window);
+        tracing::info!("window moved to container {}", target.get());
+        Ok(())
+    }
+
+    /// `container-with`: `window` joins the container of `other`, or starts one with it when
+    /// `other` is in none.
+    pub(crate) fn container_with(&mut self, window: &Window, other: &Window) -> Result<(), String> {
+        if window == other {
+            return Err("a container needs two different windows".to_string());
+        }
+        if let Some(id) = self.desk.container_of(|w| w == other) {
+            return self.move_to_container(window, id);
+        }
+        self.may_change_container(window)?;
+        self.may_change_container(other)?;
+        let (pos, size) = self
+            .desk
+            .find_by(|w| w == other)
+            .map(|e| (e.pos, e.window.geometry().size))
+            .ok_or("the other window is gone")?;
+        let area = self.snapped_area(self.rect_for_window(pos, (size.w, size.h)));
+        self.leave_for_another(window);
+        let id = self
+            .desk
+            .create_container_beside(|w| w == other, |w| w == window, Side::Left, None)
+            .map_err(|err| format!("the windows cannot start a container: {err:?}"))?;
+        self.desk.float_in_place_where(|w| w == window);
+        self.desk.float_in_place_where(|w| w == other);
+        self.tile_and_configure(id, area);
+        self.settle_in_container(id, window);
+        tracing::info!("container {} started with two windows", id.get());
+        Ok(())
+    }
+
+    /// `leave-container`: take `window` out of its container.
+    pub(crate) fn leave_container(&mut self, window: &Window) -> Result<(), String> {
+        self.may_change_container(window)?;
+        if self.desk.container_of(|w| w == window).is_none() {
+            return Err("the window is in no container".to_string());
+        }
+        let pos = self
+            .desk
+            .pos_of(|w| w == window)
+            .ok_or("the window is gone")?;
+        let size = window.geometry().size;
+        let center = (
+            f64::from(pos.0) + f64::from(size.w) / 2.0,
+            f64::from(pos.1) + f64::from(size.h) / 2.0,
+        );
+        self.eject_from_container(window, center.into());
+        Ok(())
+    }
+
+    /// Why `window` cannot join or leave a container now, if there is a reason.
+    fn may_change_container(&self, window: &Window) -> Result<(), String> {
+        if !self.config.tiling_containers() {
+            return Err("tiling-containers is off".to_string());
+        }
+        if self.overview_active() || self.session_locked() {
+            return Err("not while the overview is open or the session is locked".to_string());
+        }
+        let entry = self
+            .desk
+            .find_by(|w| w == window)
+            .ok_or("the window is gone")?;
+        if entry.mode == WindowMode::Fullscreen {
+            return Err("the window is fullscreen".to_string());
+        }
+        if self.desk.is_hidden(|w| w == window) {
+            return Err("the window is minimized or in the scratchpad".to_string());
+        }
+        Ok(())
+    }
+
+    /// Takes `window` out of the container it is in, if any, without a place of its own yet.
+    fn leave_for_another(&mut self, window: &Window) {
+        let Some(from) = self.desk.container_of(|w| w == window) else {
+            return;
+        };
+        self.remember_container_layout(from);
+        if self.desk.leave_container(|w| w == window) {
+            self.retile_container(from);
+        }
+    }
+
+    /// `window` has just joined container `id`. It gets the keyboard, unless the container is
+    /// on a workspace that is not shown: then what is on top here does.
+    fn settle_in_container(&mut self, id: ContainerId, window: &Window) {
+        self.retile_container(id);
+        self.autosave_container_layout(id);
+        let shown = self
+            .desk
+            .container(id)
+            .is_some_and(|c| self.desk.current_on(c.output()) == c.workspace());
+        if shown {
+            self.focus_window(window);
+        } else if self.focused_window.as_ref() == Some(window) {
+            self.refocus_topmost();
+        }
+        self.refresh_pointer_focus();
+    }
+
     /// `container-eject`: take the focused window out of its container.
     pub fn eject_focused(&mut self) {
         let Some(window) = self.focused_window() else {

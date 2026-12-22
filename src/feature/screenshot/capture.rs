@@ -2072,11 +2072,10 @@ impl JffState {
         Ok(())
     }
 
-    /// Save a picture of the window the user works in.
-    pub fn screenshot_window(&mut self) -> Result<(), String> {
-        let window = self
-            .focused_window
-            .clone()
+    /// Save a picture of `window`, or of the one the user works in.
+    pub fn screenshot_window(&mut self, window: Option<Window>) -> Result<(), String> {
+        let window = window
+            .or_else(|| self.focused_window.clone())
             .or_else(|| {
                 self.desk
                     .top_down()

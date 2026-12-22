@@ -32,6 +32,9 @@
 //! window-scale off|WxH|FACTOR [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [ID]  set (or with `off` clear) that size without going fullscreen, a fullscreen window is told at once: as `scale-resolution`, `scale-factor`, `scale-aspect` and `scale-filter` of a `window-rule`, at runtime
 //! focus ID                   raise a window and give it the keyboard (switches workspace if needed)
 //! containers                 the tiling containers on the current workspace
+//! move-to-container N [ID]   put a window (the focused one without an ID) into the container with the id N, on whatever workspace that is, it leaves the one it is in
+//! container-with OTHER [ID]  put a window into the container of the window OTHER, or start one with the two when OTHER is in none
+//! leave-container [ID]       take a window out of its container
 //! layout-save NAME [ID]      save the layout of a window's container as NAME (without ID: the focused window's, else the only container's)
 //! layout-apply NAME [ID]     lay that container out the way the saved layout NAME says
 //! layout-list                the saved container layouts
@@ -94,7 +97,7 @@
 //! hdr-reset MONITOR          HDR settings of a monitor back to the config file's
 //! screenshot-area            freeze the monitor under the pointer and pick a rectangle to save
 //! screenshot-fullscreen      save a picture of the monitor under the pointer
-//! screenshot-window          save a picture of the window the user works in
+//! screenshot-window [ID]     save a picture of a window (the one the user works in without an ID)
 //! window-thumbnail ID [MAXW MAXH [own] [raw]]  PNG of a window that fits MAXW x MAXH (default 320 x 200),
 //!                            a window in a container gives the whole container's picture (with its
 //!                            tabs), unless the word `own` follows the size: then it is the window
@@ -764,6 +767,12 @@ pub enum Request {
     Workspaces,
     /// `containers`: the tiling containers on the shown workspace.
     Containers,
+    /// `move-to-container N [ID]`: the container and the window that joins it.
+    MoveToContainer(u64, Option<u64>),
+    /// `container-with OTHER [ID]`: the window to share a container with, and the one that does.
+    ContainerWith(u64, Option<u64>),
+    /// `leave-container [ID]`: take a window out of its container.
+    LeaveContainer(Option<u64>),
     /// `tag [NAME [ID]]` and `untag [ID]`: what to do with the user's tag of a window.
     Tag(Option<u64>, TagOp),
     /// `layout-save NAME [ID]`: keep the layout of the window's container.
@@ -799,8 +808,8 @@ pub enum Request {
     ScreenshotArea,
     /// `screenshot-fullscreen`: monitor under the pointer.
     ScreenshotFullscreen,
-    /// `screenshot-window`: the window the user works in.
-    ScreenshotWindow,
+    /// `screenshot-window [ID]`: a window, the one the user works in without an ID.
+    ScreenshotWindow(Option<u64>),
     /// `window-thumbnail ID [MAXW MAXH [own] [raw]]`: a small picture of a window, in a file. For a window
     /// in a container it is a picture of the whole container, unless the third field (`own`) is set:
     /// then it is the window alone, so every member of a container (every tab of a tabbed one) has
@@ -1133,7 +1142,7 @@ pub(crate) fn parse_window_fps(words: &[&str]) -> Result<Request, String> {
 
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
-     output, minimize, unminimize, show-desktop, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
+     output, minimize, unminimize, show-desktop, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, move-to-container, container-with, leave-container, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
      screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
@@ -1528,8 +1537,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         }
         ("screenshot-area", []) => return Ok(Request::ScreenshotArea),
         ("screenshot-fullscreen", []) => return Ok(Request::ScreenshotFullscreen),
-        ("screenshot-window", []) => return Ok(Request::ScreenshotWindow),
-        ("screenshot-area" | "screenshot-fullscreen" | "screenshot-window", _) => {
+        ("screenshot-area" | "screenshot-fullscreen", _) => {
             return Err(format!("{command} takes no arguments"));
         }
         ("move-cursor", [x, y]) => {
@@ -1632,6 +1640,27 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             return Ok(Request::Tag(Some(id), TagOp::Set((*name).to_string())));
         }
         ("tag", _) => return Err("tag takes a name and optionally a window id".to_string()),
+        ("move-to-container" | "container-with", [target, rest @ ..]) if rest.len() < 2 => {
+            let number = |word: &str| {
+                word.parse::<u64>()
+                    .map_err(|_| format!("{word:?} is not an id"))
+            };
+            let id = rest.first().map(|word| number(word)).transpose()?;
+            let target = number(target)?;
+            return Ok(if command == "move-to-container" {
+                Request::MoveToContainer(target, id)
+            } else {
+                Request::ContainerWith(target, id)
+            });
+        }
+        ("move-to-container", _) => {
+            return Err(
+                "move-to-container takes a container id and optionally a window id".to_string(),
+            );
+        }
+        ("container-with", _) => {
+            return Err("container-with takes a window id and optionally another".to_string());
+        }
         ("layout-save" | "layout-apply", [name]) => {
             return Ok(layout_request(command, name, None));
         }
@@ -1743,6 +1772,8 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         "windows" => no_id(Request::Windows),
         "focused" => no_id(Request::Focused),
         "containers" => no_id(Request::Containers),
+        "leave-container" => Ok(Request::LeaveContainer(id)),
+        "screenshot-window" => Ok(Request::ScreenshotWindow(id)),
         "window-info" => Ok(Request::Info(id)),
         "untag" => Ok(Request::Tag(id, TagOp::Clear)),
         "close" => Ok(Request::Close(id)),
@@ -1875,6 +1906,37 @@ impl JffState {
                     .collect::<Vec<_>>()
                     .join(",")
             )),
+            Request::MoveToContainer(container, id) => {
+                let window = self.target_window(id)?;
+                let target = self
+                    .desk
+                    .containers()
+                    .map(|c| c.id())
+                    .find(|c| c.get() == container)
+                    .ok_or_else(|| format!("there is no container {container}"))?;
+                self.move_to_container(&window, target)?;
+                Ok(format!(
+                    "{{\"ok\":true,\"window\":{}}}\n",
+                    self.window_json(&window)
+                ))
+            }
+            Request::ContainerWith(other, id) => {
+                let window = self.target_window(id)?;
+                let other = self.target_window(Some(other))?;
+                self.container_with(&window, &other)?;
+                Ok(format!(
+                    "{{\"ok\":true,\"window\":{}}}\n",
+                    self.window_json(&window)
+                ))
+            }
+            Request::LeaveContainer(id) => {
+                let window = self.target_window(id)?;
+                self.leave_container(&window)?;
+                Ok(format!(
+                    "{{\"ok\":true,\"window\":{}}}\n",
+                    self.window_json(&window)
+                ))
+            }
             Request::LayoutSave(name, id) => {
                 let window = self.layout_target(id)?;
                 let template = self.save_container_layout(&name, &window)?;
@@ -2243,9 +2305,11 @@ impl JffState {
             Request::ScreenshotFullscreen => self
                 .screenshot_fullscreen()
                 .map(|()| "{\"ok\":true}\n".to_string()),
-            Request::ScreenshotWindow => self
-                .screenshot_window()
-                .map(|()| "{\"ok\":true}\n".to_string()),
+            Request::ScreenshotWindow(id) => {
+                let window = id.map(|id| self.target_window(Some(id))).transpose()?;
+                self.screenshot_window(window)
+                    .map(|()| "{\"ok\":true}\n".to_string())
+            }
             Request::WindowThumbnail(id, max, own, raw) => {
                 let window = self.target_window(Some(id))?;
                 let (max_w, max_h) = max.unwrap_or((320, 200));
@@ -4029,6 +4093,12 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
         "Containers and layouts",
         &[
             ("containers", "list the tiling containers"),
+            ("move-to-container N [ID]", "put a window into a container"),
+            (
+                "container-with OTHER [ID]",
+                "share a container with another window",
+            ),
+            ("leave-container [ID]", "take a window out of its container"),
             ("layout-save NAME [ID]", "save the layout of a container"),
             ("layout-apply NAME [ID]", "apply a saved layout"),
             ("layout-list", "list the saved layouts"),
@@ -4048,7 +4118,7 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("screenshot-area", "pick an area and capture it"),
             ("screenshot-fullscreen", "capture the screen"),
-            ("screenshot-window", "capture the focused window"),
+            ("screenshot-window [ID]", "capture a window"),
             (
                 "window-thumbnail ID [MAXW MAXH [own] [raw]]",
                 "small PNG of a window, for previews",

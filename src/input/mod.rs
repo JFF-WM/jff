@@ -1228,7 +1228,7 @@ impl JffState {
                 }
             }
             Action::ScreenshotWindow => {
-                if let Err(why) = self.screenshot_window() {
+                if let Err(why) = self.screenshot_window(None) {
                     report_failure(&why);
                 }
             }

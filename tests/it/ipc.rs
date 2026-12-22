@@ -118,7 +118,26 @@ fn requests_are_parsed() {
     );
     assert_eq!(
         parse_request("screenshot-window"),
-        Ok(Request::ScreenshotWindow)
+        Ok(Request::ScreenshotWindow(None))
+    );
+    assert_eq!(
+        parse_request("screenshot-window 7"),
+        Ok(Request::ScreenshotWindow(Some(7)))
+    );
+    assert_eq!(
+        parse_request("move-to-container 0 7"),
+        Ok(Request::MoveToContainer(0, Some(7)))
+    );
+    assert_eq!(
+        parse_request("container-with 3"),
+        Ok(Request::ContainerWith(3, None))
+    );
+    assert!(parse_request("move-to-container").is_err());
+    assert!(parse_request("move-to-container Dev").is_err());
+    assert!(parse_request("container-with 1 2 3").is_err());
+    assert_eq!(
+        parse_request("leave-container 7"),
+        Ok(Request::LeaveContainer(Some(7)))
     );
     assert!(parse_request("screenshot-area now").is_err());
     assert_eq!(
