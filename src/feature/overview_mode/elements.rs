@@ -349,39 +349,43 @@ fn container_cell_elements(
     snapshot: Option<&WallpaperSnapshot>,
     out: &mut Vec<JffElement>,
 ) {
-    // The windows under the tabs of the strips on a side, in front of their strips.
-    for (window, thumb) in &plan.tab_thumbs {
-        thumb_elements(
-            renderer,
-            window,
-            thumb,
-            origin,
-            None,
-            plan.radius,
-            out,
-            snapshot,
-        );
-    }
-    // The strips of tabbed containers, in front of their cells and behind the windows' labels.
-    for (buffer, (x, y, _, _), zoom) in &plan.tab_strips {
+    // Each strip with the windows under its tabs in front of it, so the windows of a container
+    // behind do not cover the strip of the one in front. All in front of their cells and behind
+    // the windows' labels.
+    for strip in &plan.tab_strips {
+        if strip.alpha <= 0.0 {
+            continue;
+        }
+        for (window, thumb) in &strip.thumbs {
+            thumb_elements_faded(
+                renderer,
+                window,
+                thumb,
+                origin,
+                None,
+                plan.radius,
+                strip.alpha,
+                out,
+                snapshot,
+            );
+        }
         // The picture is drawn at its own size and shrunk or grown by a rescale element: a
         // memory element given a size has its damage in picture pixels, so only a part of the
         // strip got redrawn and its bottom was cut off.
-        let corner = Point::<i32, Physical>::from((x - origin.x, y - origin.y));
+        let corner = Point::<i32, Physical>::from((strip.at.0 - origin.x, strip.at.1 - origin.y));
         match MemoryRenderBufferRenderElement::from_buffer(
             &mut *renderer,
             corner.to_f64(),
-            buffer,
-            // Not faded with the overview: the pictures under its tabs are not either, and the
-            // strip on the desk is there at full strength, so a fading one showed bare
-            // pictures through the animation and popped in when it ended.
-            Some(1.0),
+            &strip.picture,
+            // 1.0 for a strip the desk shows: it is there at full strength when the animation
+            // begins and ends.
+            Some(strip.alpha),
             None,
             None,
             Kind::Unspecified,
         ) {
             Ok(element) => out.push(JffElement::ScaledMemory(
-                RescaleRenderElement::from_element(element, corner, *zoom),
+                RescaleRenderElement::from_element(element, corner, strip.zoom),
             )),
             Err(err) => tracing::warn!("error drawing a tab strip in the overview: {err:?}"),
         }

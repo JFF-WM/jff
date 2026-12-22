@@ -4,7 +4,7 @@ use super::*;
 
 impl JffState {
     /// What to draw for the overview this frame, if there is one. Call before borrowing the
-    /// backend - the layout is recomputed every frame, there are few windows.
+    /// backend, the layout is recomputed every frame, there are few windows.
     pub fn overview_plan(&mut self) -> Option<OverviewPlan> {
         crate::zone!("overview_plan");
         self.overview_tick();
@@ -413,6 +413,7 @@ impl JffState {
             .map(|(i, _)| i)
             .collect();
         // The windows the desk leaves out behind the focused container, as `scene.rs` does.
+        let mut hidden_containers = Vec::new();
         let behind_container: Vec<usize> = {
             let mut backdrop = crate::feature::containers::Backdrop::of_focused(
                 &self.config,
@@ -429,6 +430,7 @@ impl JffState {
                     let size = entry.window.geometry().size;
                     if backdrop.hides(entry, drawn, (size.w, size.h)) {
                         hidden.push(entry.window.clone());
+                        hidden_containers.extend(entry.container);
                     }
                 }
             }
@@ -442,8 +444,15 @@ impl JffState {
         // The strip of a tabbed container goes where it is in the container, in its cell.
         let carried_id = group_drag.map(|(id, ..)| id);
         let mut tab_strips = Vec::new();
-        let mut tab_thumbs: Vec<(Window, Thumb)> = Vec::new();
-        for (g, slot) in &cells {
+        // On their way to the desk the strips can meet, the one in front has to win.
+        let stacking: Vec<_> = self
+            .desk
+            .top_down()
+            .filter_map(|entry| entry.container)
+            .collect();
+        let mut stacked: Vec<_> = cells.iter().collect();
+        stacked.sort_by_key(|(g, _)| stacking.iter().position(|id| *id == groups[*g].id));
+        for (g, slot) in stacked {
             let group = &groups[*g];
             if ov.drag.is_some() && Some(group.id) != carried_id {
                 continue;
@@ -467,25 +476,27 @@ impl JffState {
                 // The picture is drawn at its own size and rescaled by this much (see
                 // `tab_strip_elements`).
                 let zoom = f64::from(thumb.size.0) / f64::from(pixels.0.max(1));
-                tab_strips.push((
-                    buffer.clone(),
-                    (x + pan, y, thumb.size.0, thumb.size.1),
-                    zoom,
-                ));
+                let mut thumbs = Vec::new();
                 // On a side each tab also shows its window: the same places as on the desk,
                 // moved and shrunk by the strip's own ratio.
                 if let Some(container) = self.desk.container(group.id) {
                     if let (Some(tabs), Some(area)) = (container.tabs(), container.area()) {
                         let members = self.desk.tab_members(group.id);
-                        tab_thumbs.extend(side_tab_thumbs(
-                            &members,
-                            tabs,
-                            area,
-                            at,
-                            (x + pan, y, thumb.size.0),
-                        ));
+                        thumbs =
+                            side_tab_thumbs(&members, tabs, area, at, (x + pan, y, thumb.size.0));
                     }
                 }
+                tab_strips.push(TabStripPlan {
+                    picture: buffer.clone(),
+                    at: (x + pan, y, thumb.size.0, thumb.size.1),
+                    zoom,
+                    thumbs,
+                    alpha: if hidden_containers.contains(&group.id) {
+                        (t as f32).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    },
+                });
             }
         }
         let mut plan = OverviewPlan {
@@ -495,7 +506,6 @@ impl JffState {
             hidden_tabs,
             behind_container,
             tab_strips,
-            tab_thumbs,
             selected,
             dragged,
             dragged_with,

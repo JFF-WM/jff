@@ -533,6 +533,20 @@ impl OverviewPlan {
     }
 }
 
+/// The strip of a tabbed container in its cell.
+struct TabStripPlan {
+    picture: MemoryRenderBuffer,
+    /// Where it goes.
+    at: Rect,
+    /// How much the picture is shrunk or grown to fit there.
+    zoom: f64,
+    /// The windows under the tabs of a strip on a side, placed and shrunk with it.
+    thumbs: Vec<(Window, Thumb)>,
+    /// Below 1.0 while the overview opens or closes, for a container the desk does not draw
+    /// because the focused one is in front of it (see `OverviewPlan::behind_container`).
+    alpha: f32,
+}
+
 /// What a renderer needs for one frame of the overview.
 pub struct OverviewPlan {
     /// The monitor showing the overview. Others draw as usual.
@@ -555,12 +569,8 @@ pub struct OverviewPlan {
     /// and out with it, or they would show through the container's translucent parts for the
     /// whole animation and vanish when it ends.
     behind_container: Vec<usize>,
-    /// The strips of the tabbed containers, each with where it goes in its cell and how much
-    /// the picture is shrunk or grown to fit it.
-    tab_strips: Vec<(MemoryRenderBuffer, Rect, f64)>,
-    /// The pictures of the windows under the tabs of the strips on a side, already placed and
-    /// shrunk with their strip.
-    tab_thumbs: Vec<(Window, Thumb)>,
+    /// The strips of the tabbed containers, the one in front on the desk first.
+    tab_strips: Vec<TabStripPlan>,
     /// The cell of the container that is selected, in the switcher: it gets the outline.
     selected_cell: Option<Rect>,
     /// How far the cells are shown, 0.0 to 1.0, with the open and close animation.
