@@ -21,16 +21,25 @@ fn requests_are_parsed() {
     assert_eq!(parse_request("status"), Ok(Request::Status));
     assert_eq!(
         parse_request("window-thumbnail 5"),
-        Ok(Request::WindowThumbnail(5, None, false))
+        Ok(Request::WindowThumbnail(5, None, false, false))
     );
     assert_eq!(
         parse_request("window-thumbnail 5 640 400"),
-        Ok(Request::WindowThumbnail(5, Some((640, 400)), false))
+        Ok(Request::WindowThumbnail(5, Some((640, 400)), false, false))
     );
     assert_eq!(
         parse_request("window-thumbnail 5 640 400 own"),
-        Ok(Request::WindowThumbnail(5, Some((640, 400)), true))
+        Ok(Request::WindowThumbnail(5, Some((640, 400)), true, false))
     );
+    assert!(matches!(
+        parse_request("window-thumbnail 5 640 400 raw"),
+        Ok(Request::WindowThumbnail(5, Some((640, 400)), false, true))
+    ));
+    assert!(matches!(
+        parse_request("window-thumbnail 5 640 400 own raw"),
+        Ok(Request::WindowThumbnail(5, Some((640, 400)), true, true))
+    ));
+    assert!(parse_request("window-thumbnail 5 640 400 raw own").is_err());
     assert!(parse_request("window-thumbnail 5 640 400 other").is_err());
     assert!(parse_request("window-thumbnail").is_err());
     assert!(parse_request("window-thumbnail 5 640").is_err());

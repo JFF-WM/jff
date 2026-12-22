@@ -95,11 +95,14 @@
 //! screenshot-area            freeze the monitor under the pointer and pick a rectangle to save
 //! screenshot-fullscreen      save a picture of the monitor under the pointer
 //! screenshot-window          save a picture of the window the user works in
-//! window-thumbnail ID [MAXW MAXH [own]]  PNG of a window that fits MAXW x MAXH (default 320 x 200),
-//!                            a window in a container gives the whole container's picture, unless
-//!                            the word `own` follows the size: then it is the window alone
-//!                            at $XDG_RUNTIME_DIR/jff-wm/thumbs/thumb-ID.png, for panel previews,
-//!                            reply {"ok":true,"path":...,"width":...,"height":...}
+//! window-thumbnail ID [MAXW MAXH [own] [raw]]  PNG of a window that fits MAXW x MAXH (default 320 x 200),
+//!                            a window in a container gives the whole container's picture (with its
+//!                            tabs), unless the word `own` follows the size: then it is the window
+//!                            alone at $XDG_RUNTIME_DIR/jff-wm/thumbs/thumb-ID.png, for panel previews,
+//!                            reply {"ok":true,"path":...,"width":...,"height":...,"format":"png"}.
+//!                            With `raw` the file is thumb-ID.rgba and `format` is `rgba`: the bare
+//!                            pixels (premultiplied RGBA, width * 4 bytes a row), which is much less
+//!                            work for a preview that is asked for many times a second
 //! window-stream ID|focused [fps=N] [bitrate=KBPS] [qp=N] [max=WxH] [codec=auto|vaapi|x264] [format=framed|raw] [ws=[HOST:]PORT] [token=auto|none|SECRET] [detach]
 //!                            stream a window as H.264 Annex-B Access Units (SPS/PPS + IDR on keyframes,
 //!                            zero B-frames) using GPU VAAPI dmabuf encoding when available (with CPU
@@ -798,11 +801,11 @@ pub enum Request {
     ScreenshotFullscreen,
     /// `screenshot-window`: the window the user works in.
     ScreenshotWindow,
-    /// `window-thumbnail ID [MAXW MAXH [own]]`: a small picture of a window, in a file. For a window
-    /// in a container it is a picture of the whole container, unless the last field (`own`) is set:
+    /// `window-thumbnail ID [MAXW MAXH [own] [raw]]`: a small picture of a window, in a file. For a window
+    /// in a container it is a picture of the whole container, unless the third field (`own`) is set:
     /// then it is the window alone, so every member of a container (every tab of a tabbed one) has
-    /// a picture of its own.
-    WindowThumbnail(u64, Option<(u32, u32)>, bool),
+    /// a picture of its own. The last field (`raw`) asks for bare pixels instead of a PNG.
+    WindowThumbnail(u64, Option<(u32, u32)>, bool, bool),
     /// `window-stream ID|focused ...`: stream a window as H.264 Access Units over IPC or WebSocket.
     WindowStream(crate::feature::window_stream::StreamOptions),
     /// `window-streams`: list active window streams.
@@ -1458,9 +1461,16 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             let id = id
                 .parse::<u64>()
                 .map_err(|_| format!("{id:?} is not a window id"))?;
-            return Ok(Request::WindowThumbnail(id, None, false));
+            return Ok(Request::WindowThumbnail(id, None, false, false));
         }
-        ("window-thumbnail", [id, w, h]) => {
+        ("window-thumbnail", [id, w, h, words @ ..]) => {
+            let (own, raw) = match words {
+                [] => (false, false),
+                ["own"] => (true, false),
+                ["raw"] => (false, true),
+                ["own", "raw"] => (true, true),
+                _ => return Err(format!("{:?} is not `own`, `raw` or `own raw`", words.join(" "))),
+            };
             let id = id
                 .parse::<u64>()
                 .map_err(|_| format!("{id:?} is not a window id"))?;
@@ -1468,23 +1478,15 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 Ok(n) if (1..=4096).contains(&n) => Ok(n),
                 _ => Err(format!("{word:?} is not a size from 1 to 4096 pixels")),
             };
-            return Ok(Request::WindowThumbnail(id, Some((side(w)?, side(h)?)), false));
-        }
-        ("window-thumbnail", [id, w, h, own]) => {
-            if *own != "own" {
-                return Err(format!("{own:?} is not `own`"));
-            }
-            let id = id
-                .parse::<u64>()
-                .map_err(|_| format!("{id:?} is not a window id"))?;
-            let side = |word: &str| match word.parse::<u32>() {
-                Ok(n) if (1..=4096).contains(&n) => Ok(n),
-                _ => Err(format!("{word:?} is not a size from 1 to 4096 pixels")),
-            };
-            return Ok(Request::WindowThumbnail(id, Some((side(w)?, side(h)?)), true));
+            return Ok(Request::WindowThumbnail(
+                id,
+                Some((side(w)?, side(h)?)),
+                own,
+                raw,
+            ));
         }
         ("window-thumbnail", _) => {
-            return Err("window-thumbnail needs ID and optionally MAXW MAXH [own]".to_string());
+            return Err("window-thumbnail needs ID and optionally MAXW MAXH [own] [raw]".to_string());
         }
         ("window-stream", rest) => {
             return Ok(Request::WindowStream(
@@ -2244,22 +2246,23 @@ impl JffState {
             Request::ScreenshotWindow => self
                 .screenshot_window()
                 .map(|()| "{\"ok\":true}\n".to_string()),
-            Request::WindowThumbnail(id, max, own) => {
+            Request::WindowThumbnail(id, max, own, raw) => {
                 let window = self.target_window(Some(id))?;
                 let (max_w, max_h) = max.unwrap_or((320, 200));
+                use crate::feature::screenshot::save;
                 let picture = self.capture_window_thumbnail(&window, max_w, max_h, own)?;
-                let dir = crate::feature::screenshot::save::thumbnail_dir()
+                let dir = save::thumbnail_dir()
                     .ok_or("there is no $XDG_RUNTIME_DIR to put the picture in")?;
                 let (width, height) = (picture.width, picture.height);
-                let path = crate::feature::screenshot::save::write_thumbnail(
-                    &dir,
-                    id,
-                    picture.rgba,
-                    width,
-                    height,
-                )?;
+                let (path, format) = if raw {
+                    let path = save::write_raw_thumbnail(&dir, id, &picture.rgba)?;
+                    (path, "rgba")
+                } else {
+                    let path = save::write_thumbnail(&dir, id, picture.rgba, width, height)?;
+                    (path, "png")
+                };
                 Ok(format!(
-                    "{{\"ok\":true,\"path\":{},\"width\":{width},\"height\":{height}}}\n",
+                    "{{\"ok\":true,\"path\":{},\"width\":{width},\"height\":{height},\"format\":\"{format}\"}}\n",
                     json_str(&path.to_string_lossy())
                 ))
             }
@@ -4047,7 +4050,7 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("screenshot-fullscreen", "capture the screen"),
             ("screenshot-window", "capture the focused window"),
             (
-                "window-thumbnail ID [MAXW MAXH [own]]",
+                "window-thumbnail ID [MAXW MAXH [own] [raw]]",
                 "small PNG of a window, for previews",
             ),
             (

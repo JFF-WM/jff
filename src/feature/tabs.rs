@@ -22,6 +22,7 @@ use smithay::backend::input::AxisSource;
 use smithay::backend::renderer::element::memory::{
     MemoryRenderBuffer, MemoryRenderBufferRenderElement,
 };
+use smithay::backend::renderer::element::utils::RescaleRenderElement;
 use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::Window;
@@ -249,6 +250,40 @@ impl TabStrips {
         ) {
             Ok(element) => out.push(JffElement::Memory(element)),
             Err(err) => tracing::warn!("error drawing a tab strip: {err:?}"),
+        }
+    }
+
+    /// [`TabStrips::elements`] for a picture of the container, drawn at `scale`: smaller than on
+    /// the monitor the strip was painted for.
+    pub fn picture_elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        container: ContainerId,
+        origin: Point<i32, Logical>,
+        scale: f64,
+        out: &mut Vec<JffElement>,
+    ) {
+        let Some(painted) = self.painted.get(&container) else {
+            return;
+        };
+        let corner: Point<i32, Physical> =
+            Point::<i32, Logical>::from((painted.at.0 - origin.x, painted.at.1 - origin.y))
+                .to_physical_precise_round(scale);
+        // The buffer is in pixels of the monitor, the picture in logical ones.
+        let zoom = f64::from(painted.at.2) / f64::from(painted.pixels.0.max(1));
+        match MemoryRenderBufferRenderElement::from_buffer(
+            &mut *renderer,
+            corner.to_f64(),
+            &painted.buffer,
+            None,
+            None,
+            None,
+            Kind::Unspecified,
+        ) {
+            Ok(element) => out.push(JffElement::ScaledMemory(
+                RescaleRenderElement::from_element(element, corner, zoom),
+            )),
+            Err(err) => tracing::warn!("error drawing a tab strip in a picture: {err:?}"),
         }
     }
 }

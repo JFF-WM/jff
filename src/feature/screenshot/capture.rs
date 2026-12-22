@@ -1760,8 +1760,8 @@ impl JffState {
         Ok((rect, scale_factor, size))
     }
 
-    /// The surfaces of every member of container `id` (and their menus), drawn where they are
-    /// in the container, with the corner of its rectangle at (0, 0), converted to `color`.
+    /// The surfaces of every member of container `id` (and their menus) and its tab strip, drawn
+    /// where they are in the container, with the corner of its rectangle at (0, 0), converted to `color`.
     /// `shrink` works as in [`JffState::window_surface_elements`]. A maximized member covers the
     /// others, so it is all that is drawn then.
     fn container_surface_elements(
@@ -1806,6 +1806,22 @@ impl JffState {
             let loc: Point<i32, Physical> = origin.to_physical_precise_round(scale);
             elements.extend(self.window_elements_at(&window, color, scale, loc));
         }
+        // The tab strip and the pictures under its tabs, behind the shown window as on screen.
+        let _frame_scale = crate::render::effects::frame_scale::enter(scale_factor);
+        let _colors = gamut::enter(color);
+        let origin: Point<i32, Logical> = (rect.0, rect.1).into();
+        let renderer = self.backend.renderer();
+        crate::feature::tabs::thumb_elements_of(
+            &mut *renderer,
+            &self.desk,
+            id,
+            origin,
+            self.config.tabs().radius,
+            self.tab_strips.carried(),
+            &mut elements,
+        );
+        self.tab_strips
+            .picture_elements(&mut *renderer, id, origin, scale_factor, &mut elements);
         Ok((elements, scale_factor, size))
     }
 

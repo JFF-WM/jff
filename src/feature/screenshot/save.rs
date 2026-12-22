@@ -101,17 +101,28 @@ pub fn write_thumbnail(
     width: u32,
     height: u32,
 ) -> Result<PathBuf, String> {
-    use std::os::unix::fs::DirBuilderExt;
     unpremultiply(&mut rgba);
     let bytes = encode_png(&rgba, width, height)?;
+    replace_thumbnail(dir, &format!("thumb-{id}.png"), &bytes)
+}
+
+/// [`write_thumbnail`] without the PNG: `thumb-<id>.rgba` holds the pixels as they were drawn
+/// (premultiplied RGBA, rows from the top, nothing between them). For a panel that asks for
+/// many pictures a second, where packing and unpacking each one is most of the work.
+pub fn write_raw_thumbnail(dir: &Path, id: u64, rgba: &[u8]) -> Result<PathBuf, String> {
+    replace_thumbnail(dir, &format!("thumb-{id}.rgba"), rgba)
+}
+
+fn replace_thumbnail(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)
         .map_err(|err| format!("cannot make {}: {err}", dir.display()))?;
-    let path = dir.join(format!("thumb-{id}.png"));
-    let tmp = dir.join(format!("thumb-{id}.png.tmp"));
-    std::fs::write(&tmp, &bytes).map_err(|err| format!("cannot write {}: {err}", tmp.display()))?;
+    let path = dir.join(name);
+    let tmp = dir.join(format!("{name}.tmp"));
+    std::fs::write(&tmp, bytes).map_err(|err| format!("cannot write {}: {err}", tmp.display()))?;
     std::fs::rename(&tmp, &path)
         .map_err(|err| format!("cannot write {}: {err}", path.display()))?;
     Ok(path)

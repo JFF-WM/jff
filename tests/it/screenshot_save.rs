@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use jff_wm::feature::screenshot::save::{
-    encode_png, save_hdr_with, save_with, timestamp, write_unique, HdrSaveJob, SaveJob,
+    encode_png, save_hdr_with, save_with, timestamp, write_raw_thumbnail, write_thumbnail,
+    write_unique, HdrSaveJob, SaveJob,
 };
 use jff_wm::primitives::hdr_output::FinalPass;
 
@@ -289,4 +290,20 @@ fn an_hdr_window_is_saved_with_an_alpha_channel_and_cut_corners() {
     };
     assert!(alpha_at(0, 0) < 6_000, "the corner should be cut");
     assert_eq!(alpha_at(4, 4), 65535);
+}
+
+#[test]
+fn a_raw_thumbnail_is_the_pixels_as_they_were_drawn() {
+    let home = TempDir::new("raw-thumbnail");
+    let dir = home.0.join("thumbs");
+    let (first, second) = ([10u8, 20, 30, 40].repeat(6), [1u8, 2, 3, 255].repeat(6));
+    let raw = write_raw_thumbnail(&dir, 7, &first).unwrap();
+    assert_eq!(raw, dir.join("thumb-7.rgba"));
+    assert_eq!(std::fs::read(&raw).unwrap(), first);
+    let png = write_thumbnail(&dir, 7, first, 3, 2).unwrap();
+    assert_eq!(png, dir.join("thumb-7.png"));
+    write_raw_thumbnail(&dir, 7, &second).unwrap();
+    assert_eq!(std::fs::read(&raw).unwrap(), second);
+    // Nothing half-written is left behind.
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
 }
