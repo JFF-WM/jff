@@ -160,6 +160,7 @@ impl XdgShellHandler for JffState {
         self.focus_before_open.remove(surface.wl_surface());
         self.toplevel_drag_gone(surface.wl_surface());
         self.zones_toplevel_gone(surface.wl_surface());
+        self.publish_now();
     }
 
     // Popups (menus, tooltips, and X11 override-redirect windows via xwayland-satellite).

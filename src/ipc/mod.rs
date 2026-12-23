@@ -3422,6 +3422,12 @@ impl JffState {
         }
     }
 
+    /// Skip the wait of [`Self::publish_paced`] once: watchers should hear about a window that
+    /// opened or closed right away.
+    pub fn publish_now(&mut self) {
+        self.events_published_at = None;
+    }
+
     /// Whether the publishers may run now. If not, a timer wakes the loop when they may.
     fn publish_due(&mut self) -> bool {
         // Watchers (the shell's bar, taskbar, overview) don't need more than ~10 updates a

@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// A window is only announced once it has a size.
+fn has_size(window: &Window) -> bool {
+    let size = window.geometry().size;
+    size.w > 0 && size.h > 0
+}
+
 // ---- wl_compositor / wl_shm / wl_buffer / wl_output -----------------------------------------
 
 impl CompositorHandler for JffState {
@@ -122,7 +128,11 @@ impl CompositorHandler for JffState {
         }
 
         if let Some(entry) = self.desk.find_by(|w| is_window_for(w, &root)) {
+            let had_size = has_size(&entry.window);
             entry.window.on_commit();
+            if has_size(&entry.window) != had_size {
+                self.publish_now();
+            }
             self.toplevel_drag_commit(&root);
             if self.zones.has_pending() && *surface == root {
                 self.zones_commit(&root);
