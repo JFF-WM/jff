@@ -192,7 +192,10 @@ pub(super) fn parse_border(node: &KdlNode) -> anyhow::Result<Border> {
                 config.look = match string_arg(child)?.as_str() {
                     "plain" => BorderLook::Plain,
                     "paper" => BorderLook::Paper,
-                    other => bail!("look takes \"plain\" or \"paper\", not {other:?}"),
+                    "glow" => BorderLook::Glow,
+                    other => bail!(
+                        "look takes \"plain\", \"paper\" or \"glow\", not {other:?}"
+                    ),
                 }
             }
             "color" => config.color = parse_color(&string_arg(child)?)?,

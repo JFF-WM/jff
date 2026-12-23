@@ -128,7 +128,7 @@ fn clock_start() -> Instant {
 
 /// The strength the animation of a window settles at.
 pub fn amount_target(style: &Border, focused: bool) -> f32 {
-    if focused && style.animated() {
+    if focused && (style.animated() || (style.on() && style.look == BorderLook::Glow)) {
         1.0
     } else {
         0.0
@@ -146,6 +146,9 @@ const NEON_REACH: i32 = 18;
 
 /// How high the curtains of an aurora border rise, in pixels.
 const AURORA_REACH: i32 = 34;
+
+/// How far the light of a glowing border reaches, in pixels.
+const GLOW_REACH: i32 = 30;
 
 /// What a ring was made from: when this is the same, the same element does.
 #[derive(PartialEq)]
@@ -251,7 +254,7 @@ pub fn animating(now: Instant) -> bool {
                     || state
                         .ring
                         .as_ref()
-                        .is_some_and(|(key, _)| key.motion.amount > 0.0))
+                        .is_some_and(|(key, _)| key.motion.moves()))
         })
     })
 }
@@ -338,6 +341,14 @@ pub fn border_element(
             RingMotion {
                 paper: true,
                 margin: PAPER_SHADOW,
+                ..RingMotion::default()
+            }
+        } else if amount > 0.0 && style.look == BorderLook::Glow {
+            RingMotion {
+                color2: alpha::faded(style.focus_color_2(), visible),
+                amount,
+                style: RingStyle::Glow,
+                margin: GLOW_REACH,
                 ..RingMotion::default()
             }
         } else if amount > 0.0 {

@@ -194,3 +194,24 @@ fn damage_bands_leave_the_window_alone_and_never_overlap() {
     assert!(!within(&bands, w / 2, h / 2));
     assert!(band_rects((0, 10), 3, 5).is_empty());
 }
+
+#[test]
+fn a_glowing_border_is_lit_only_with_focus_and_stands_still() {
+    use jff_wm::config::{BorderLook, Config};
+    use jff_wm::render::effects::rounded::{RingMotion, RingStyle};
+    let border = Config::parse("border { look \"glow\"; animate \"spin\"; }")
+        .unwrap()
+        .border();
+    assert_eq!(border.look, BorderLook::Glow);
+    assert!(!border.animated());
+    assert_eq!(amount_target(&border, true), 1.0);
+    assert_eq!(amount_target(&border, false), 0.0);
+    let motion = |style| RingMotion {
+        amount: 1.0,
+        style,
+        ..RingMotion::default()
+    };
+    assert!(!motion(RingStyle::Glow).moves());
+    assert!(!motion(RingStyle::Shadow).moves());
+    assert!(motion(RingStyle::Spin).moves());
+}

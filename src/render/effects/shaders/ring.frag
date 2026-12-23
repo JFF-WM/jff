@@ -33,6 +33,8 @@
 //               it moves round another circle with `phase`, so the turn repeats.
 //   5.0  shadow: stands still. The ring is plain `color`, and `color2` falls off through the
 //               `margin` around it, moved down by `phase` times the margin.
+//   6.0  glow: stands still. The ring runs from `color` in the top left corner to `color2` in the
+//               bottom right one, and its light falls off through the `margin` around it.
 // With `animated` at 0.0 (the default the overview passes) the output is just `color`.
 //
 // A window border can also be a sheet of torn paper (`paper` at 1.0): the ring is then a piece
@@ -66,7 +68,7 @@ uniform vec4 color2;
 uniform float phase;
 // How much of the animation shows: 0.0 none, 1.0 all. Scaled by the focus fade.
 uniform float animated;
-// Which animation: 0.0 spin, 1.0 sweep, 2.0 smoke, 3.0 neon, 4.0 aurora, 5.0 shadow.
+// Which animation: 0.0 spin, 1.0 sweep, 2.0 smoke, 3.0 neon, 4.0 aurora, 5.0 shadow, 6.0 glow.
 uniform float style;
 // Room around the ring the element reaches out by, in pixels. 0.0 for everything but smoke
 // and the neon bloom and aurora curtains.
@@ -374,6 +376,19 @@ vec4 shadow(vec2 p, vec2 outer_half, float outer_r) {
     return vec4(color2.rgb * a, a);
 }
 
+// The glowing ring at `p`, premultiplied, with its light around it.
+vec4 glow(vec2 p, vec2 outer_half, float outer_r, float coverage) {
+    vec2 way = p / max(outer_half, vec2(1.0));
+    float t = smoothstep(0.05, 0.95, 0.5 + 0.25 * (way.x + way.y));
+    vec4 paint = mix(color, color2, t * animated);
+    float d = rounded_box(p, outer_half, outer_r);
+    float x = clamp(d / max(margin, 1.0), 0.0, 1.0);
+    float outside = clamp(d + 0.5, 0.0, 1.0);
+    float a = paint.a * 0.55 * animated * outside * (1.0 - x) * (1.0 - x) * (1.0 - x);
+    float ring = paint.a * coverage;
+    return vec4(paint.rgb, 1.0) * (ring + a * (1.0 - ring));
+}
+
 void main() {
     vec2 p = v_coords * size - 0.5 * size;
 
@@ -395,7 +410,8 @@ void main() {
     bool smoking = animated > 0.0 && style > 1.5 && style < 2.5;
     bool glowing = animated > 0.0 && style > 2.5 && style < 3.5;
     bool northern = animated > 0.0 && style > 3.5 && style < 4.5;
-    bool shaded = animated > 0.0 && style > 4.5;
+    bool shaded = animated > 0.0 && style > 4.5 && style < 5.5;
+    bool lit = animated > 0.0 && style > 5.5;
     if (animated > 0.0 && style < 1.5) {
         // Angle around the centre, -pi to pi. Only its cosine is used, which is the same on
         // both sides of the seam, so the colour has no jump where the angle wraps.
@@ -424,6 +440,9 @@ void main() {
 
     if (shaded)
         result += shadow(p, outer_half, outer_r) * alpha * (1.0 - result.a);
+
+    if (lit)
+        result = glow(p, outer_half, outer_r, coverage) * alpha;
 
     if (paper > 0.5)
         result = paper_sheet(p, outer_half, inner, inner_half, inner_r) * alpha;

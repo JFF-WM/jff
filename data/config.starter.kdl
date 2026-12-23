@@ -51,6 +51,7 @@ border {
     look plain
     animate none          // spin, sweep, smoke, neon, aurora, none
     // look "paper"
+    // look "glow"       // the focused border goes from one focus color to the other and glows
 }
 
 // Groups of windows that tile among themselves: drag a window to a screen edge, or use the

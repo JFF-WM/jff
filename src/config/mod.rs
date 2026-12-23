@@ -1417,6 +1417,10 @@ pub enum BorderLook {
     /// A sheet of torn paper `width` pixels deep around the window, with a soft shadow. It
     /// stands still: `animate` does nothing with it. `color` and `focus-color` are the paper.
     Paper,
+    /// The focused window's border runs from `focus-color` to `focus-color-2`, corner to corner,
+    /// and lights up what is around it. It stands still: `animate` does nothing with it. The
+    /// other windows have a plain ring.
+    Glow,
 }
 
 /// The `border { … }` block: an outline drawn just outside every window that isn't fullscreen.

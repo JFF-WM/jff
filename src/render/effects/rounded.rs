@@ -623,6 +623,9 @@ pub enum RingStyle {
     /// Stands still: a plain ring over a shadow in the second colour that fills the `margin`.
     /// `phase` is how far down the shadow falls, as a fraction of the margin.
     Shadow,
+    /// Stands still: the ring runs from the first colour to the second, corner to corner, and
+    /// its light fills the `margin`.
+    Glow,
 }
 
 impl RingStyle {
@@ -635,6 +638,7 @@ impl RingStyle {
             Self::Neon => 3.0,
             Self::Aurora => 4.0,
             Self::Shadow => 5.0,
+            Self::Glow => 6.0,
         }
     }
 }
@@ -658,6 +662,13 @@ pub struct RingMotion {
     pub margin: i32,
     /// A sheet of torn paper instead of a plain ring. It stands still, `amount` is 0.
     pub paper: bool,
+}
+
+impl RingMotion {
+    /// Whether it changes from frame to frame.
+    pub fn moves(&self) -> bool {
+        self.amount > 0.0 && !matches!(self.style, RingStyle::Shadow | RingStyle::Glow)
+    }
 }
 
 /// A new ring element, with its own id: `area` as [`ring_area`] gave it, the rest as in
