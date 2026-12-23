@@ -188,6 +188,9 @@ warp-mouse-to-focus #true
 // a window of a container to the bottom, or `container-tabs`, turns the tabs on or off for that
 // container, and its tiled layout comes back as it was. Every setting is optional.
 tabs {
+    style "flat"        // "flat": plain tabs on a strip, "glass": every tab is a card of its own
+                        // with the blurred wallpaper behind it, larger pictures, and a highlight
+                        // that slides to the tab you change to
     position "left"     // "top", "bottom", "left" (default) or "right"
     height 34           // px, the height of a tab, 12 to 800, 34 by default
     width 220           // px, the most a tab gets along the top or bottom, and the width of the
@@ -200,6 +203,15 @@ tabs {
     //text "#e6e6f0"             // the title on the active tab
     //inactive-text "#9aa0b8"    // the title on the others
     //urgent "#ff6b35"           // the dot and tint of a tab whose window asks for attention
+    // The colours above are for "flat". "glass" has its own, all optional:
+    //glass {
+    //    active "#858cad80"         // the card of the focused window
+    //    inactive "#12121c8c"       // the other cards
+    //    active-rim "#ffffff9e"     // the thin line around the card of the focused window
+    //    rim "#ffffff24"            // and around the others
+    //    text "#ffffff"
+    //    inactive-text "#e8ebf5"
+    //}
 }
 
 // Hold this key and drag with the mouse to move/resize windows. Alt (the default), Super, Ctrl

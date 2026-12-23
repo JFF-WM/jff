@@ -580,6 +580,9 @@ impl JffState {
                                 container,
                                 slid_origin,
                                 tab_scale,
+                                self.config.tabs().radius,
+                                blur,
+                                snapshot.as_ref(),
                                 &mut elements,
                             );
                         }

@@ -90,8 +90,8 @@ mod input;
 mod lifecycle;
 mod plan;
 
-pub(crate) use self::elements::thumb_elements;
 pub use self::elements::{overview_drag_elements, overview_elements, overview_ripple_elements};
+pub(crate) use self::elements::{thumb_elements, thumb_elements_masked, thumb_rounding};
 
 /// Free space around the thumbnails so docks and panels stay visible.
 const MARGIN: i32 = 150;
@@ -533,6 +533,15 @@ impl OverviewPlan {
     }
 }
 
+/// The picture of a window on its tab.
+#[derive(Clone)]
+struct TabThumb {
+    window: Window,
+    thumb: Thumb,
+    /// What of it is seen and the corners of that, on a glass card.
+    clip: Option<(Rect, i32)>,
+}
+
 /// The strip of a tabbed container in its cell.
 struct TabStripPlan {
     picture: MemoryRenderBuffer,
@@ -541,7 +550,7 @@ struct TabStripPlan {
     /// How much the picture is shrunk or grown to fit there.
     zoom: f64,
     /// The windows under the tabs of a strip on a side, placed and shrunk with it.
-    thumbs: Vec<(Window, Thumb)>,
+    thumbs: Vec<TabThumb>,
     /// Below 1.0 while the overview opens or closes, for a container the desk does not draw
     /// because the focused one is in front of it (see `OverviewPlan::behind_container`).
     alpha: f32,
@@ -643,7 +652,7 @@ pub struct WallPlan {
     /// space) and how much its picture is shrunk to fit.
     strips: Vec<(MemoryRenderBuffer, Rect, f64)>,
     /// The windows under the tabs of the strips on a side, shrunk and placed with their strip.
-    tab_thumbs: Vec<(Window, Thumb)>,
+    tab_thumbs: Vec<TabThumb>,
     /// The workspace shown on the overview's monitor.
     current: usize,
     /// The square the pointer is over.
@@ -1079,10 +1088,7 @@ impl JffState {
     /// The strips of the tabbed containers of every workspace and the pictures under their tabs
     /// (strips on a side), shrunk into the squares of the wall like the windows are. Empty with
     /// `thumbnails` off.
-    fn wall_tabs(
-        &self,
-        cells: &[Rect],
-    ) -> (Vec<(MemoryRenderBuffer, Rect, f64)>, Vec<(Window, Thumb)>) {
+    fn wall_tabs(&self, cells: &[Rect]) -> (Vec<(MemoryRenderBuffer, Rect, f64)>, Vec<TabThumb>) {
         let mut strips = Vec::new();
         let mut tab_thumbs = Vec::new();
         let Some(ov) = self.overview.as_ref() else {
@@ -1111,7 +1117,7 @@ impl JffState {
         cell: Rect,
         monitor: Rect,
         strips: &mut Vec<(MemoryRenderBuffer, Rect, f64)>,
-        tab_thumbs: &mut Vec<(Window, Thumb)>,
+        tab_thumbs: &mut Vec<TabThumb>,
     ) {
         for container in self.desk.containers_on(workspace) {
             let (Some(tabs), Some(area)) = (container.tabs(), container.area()) else {
@@ -1144,6 +1150,7 @@ impl JffState {
                 area,
                 at,
                 (thumb.pos.0, thumb.pos.1, thumb.size.0),
+                self.config.tabs().radius,
             ));
         }
     }

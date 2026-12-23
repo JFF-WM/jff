@@ -183,6 +183,74 @@ pub(crate) fn thumb_elements_faded(
     out: &mut Vec<JffElement>,
     snapshot: Option<&WallpaperSnapshot>,
 ) {
+    // The thumbnail's corners shrink with it: its rectangle on screen and the radius times the
+    // scale. Fullscreen windows are square, as they are live.
+    let rounding = if is_flush(window) {
+        None
+    } else {
+        thumb_rounding(
+            renderer,
+            thumb.rect(),
+            origin,
+            (f64::from(radius) * thumb.scale).round() as i32,
+        )
+    };
+    thumb_elements_masked(
+        renderer, window, thumb, origin, blur, rounding, alpha, out, snapshot,
+    );
+}
+
+/// A mask that keeps what is in `rect`, with corners of `radius` pixels on the screen.
+pub(crate) fn thumb_rounding(
+    renderer: &mut GlesRenderer,
+    rect: Rect,
+    origin: Point<i32, Logical>,
+    radius: i32,
+) -> Option<Rounding> {
+    Rounding::new(
+        renderer,
+        Rectangle::new(
+            (rect.0 - origin.x, rect.1 - origin.y).into(),
+            (rect.2, rect.3).into(),
+        ),
+        radius,
+    )
+}
+
+/// The picture of a window on a tab. `radius` is that of the windows.
+fn tab_thumb_elements(
+    renderer: &mut GlesRenderer,
+    tab: &TabThumb,
+    origin: Point<i32, Logical>,
+    radius: i32,
+    alpha: f32,
+    out: &mut Vec<JffElement>,
+) {
+    let (window, thumb) = (&tab.window, &tab.thumb);
+    let Some((clip, corner)) = tab.clip else {
+        thumb_elements_faded(
+            renderer, window, thumb, origin, None, radius, alpha, out, None,
+        );
+        return;
+    };
+    let rounding = thumb_rounding(renderer, clip, origin, corner);
+    thumb_elements_masked(
+        renderer, window, thumb, origin, None, rounding, alpha, out, None,
+    );
+}
+
+/// [`thumb_elements_faded`] with the corners `rounding` cuts.
+pub(crate) fn thumb_elements_masked(
+    renderer: &mut GlesRenderer,
+    window: &Window,
+    thumb: &Thumb,
+    origin: Point<i32, Logical>,
+    blur: Option<config::Blur>,
+    rounding: Option<Rounding>,
+    alpha: f32,
+    out: &mut Vec<JffElement>,
+    snapshot: Option<&WallpaperSnapshot>,
+) {
     let scale = Scale::from(crate::render::effects::frame_scale::get());
     // Draw the window at (0, 0) with its geometry corner, shrink it around that corner, then
     // move the result to its slot.
@@ -192,20 +260,6 @@ pub(crate) fn thumb_elements_faded(
     let slot: Point<i32, Physical> =
         Point::<i32, Logical>::from((thumb.pos.0 - origin.x, thumb.pos.1 - origin.y))
             .to_physical_precise_round(scale);
-    // The thumbnail's corners shrink with it: its rectangle on screen and the radius times the
-    // scale. Fullscreen windows are square, as they are live.
-    let rounding = if is_flush(window) {
-        None
-    } else {
-        Rounding::new(
-            renderer,
-            Rectangle::new(
-                (thumb.pos.0 - origin.x, thumb.pos.1 - origin.y).into(),
-                (thumb.size.0, thumb.size.1).into(),
-            ),
-            (f64::from(radius) * thumb.scale).round() as i32,
-        )
-    };
     // Alpha 1.0 is the thumbnail's own: a client's fade (wp_alpha_modifier_v1) is applied per
     // surface on top, so a faded window stays faded here, as it is what the user sees live.
     // A thumbnail shows the colors of the live window: converted to the monitor's like it.
@@ -356,18 +410,8 @@ fn container_cell_elements(
         if strip.alpha <= 0.0 {
             continue;
         }
-        for (window, thumb) in &strip.thumbs {
-            thumb_elements_faded(
-                renderer,
-                window,
-                thumb,
-                origin,
-                None,
-                plan.radius,
-                strip.alpha,
-                out,
-                snapshot,
-            );
+        for thumb in &strip.thumbs {
+            tab_thumb_elements(renderer, thumb, origin, plan.radius, strip.alpha, out);
         }
         // The picture is drawn at its own size and shrunk or grown by a rescale element: a
         // memory element given a size has its damage in picture pixels, so only a part of the
@@ -736,17 +780,8 @@ pub(super) fn wall_elements(
     }
     // The tabbed containers of the squares: the pictures under the tabs of a strip on a side,
     // then the strips, in front of the windows like on the desk.
-    for (window, thumb) in &wall.tab_thumbs {
-        thumb_elements(
-            renderer,
-            window,
-            thumb,
-            origin,
-            None,
-            plan.radius,
-            out,
-            None,
-        );
+    for thumb in &wall.tab_thumbs {
+        tab_thumb_elements(renderer, thumb, origin, plan.radius, 1.0, out);
     }
     for (buffer, (x, y, _, _), zoom) in &wall.strips {
         // Drawn at its own size and rescaled, see `container_cell_elements`.

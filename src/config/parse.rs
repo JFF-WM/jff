@@ -1294,6 +1294,26 @@ pub(super) fn parse_tabs(node: &KdlNode) -> anyhow::Result<TabsConfig> {
             "text" => config.text = color(child)?,
             "inactive-text" => config.inactive_text = color(child)?,
             "urgent" => config.urgent = color(child)?,
+            "style" => {
+                let name = string_arg(child)?;
+                config.layout.style = TabStyle::from_name(&name)
+                    .with_context(|| format!("style takes \"flat\" or \"glass\", not {name:?}"))?;
+            }
+            "glass" => {
+                let glass = &mut config.glass;
+                for line in child.children().map(KdlDocument::nodes).unwrap_or_default() {
+                    let slot = match line.name().value() {
+                        "active" => &mut glass.active,
+                        "inactive" => &mut glass.inactive,
+                        "active-rim" => &mut glass.active_rim,
+                        "rim" => &mut glass.rim,
+                        "text" => &mut glass.text,
+                        "inactive-text" => &mut glass.inactive_text,
+                        other => bail!("unknown setting {other:?} in glass"),
+                    };
+                    *slot = color(line)?;
+                }
+            }
             other => bail!("unknown tabs setting {other:?}"),
         }
     }

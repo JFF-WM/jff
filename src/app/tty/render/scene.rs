@@ -497,7 +497,16 @@ pub(super) fn collect_scene_elements(
                         tabs.carried(),
                         elements,
                     );
-                    tabs.elements(&mut *renderer, container, slid_origin, scale.x, elements);
+                    tabs.elements(
+                        &mut *renderer,
+                        container,
+                        slid_origin,
+                        scale.x,
+                        config.tabs().radius,
+                        blur,
+                        snapshot.as_ref(),
+                        elements,
+                    );
                 }
                 // nothing below the covering window goes in the frame
                 if is_covering {

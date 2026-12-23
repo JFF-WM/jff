@@ -228,6 +228,9 @@ overview {
 
 // A window snapped to the bottom edge, or Super+Y: the container shown as a strip of tabs.
 tabs {
+    style "flat"        // "flat": plain tabs on a strip, "glass": every tab is a card of its own
+                        // with the blurred wallpaper behind it, larger pictures, and a highlight
+                        // that slides to the tab you change to
     position "left"       // "top", "bottom", "left" or "right"
     height 34             // px, height of one tab, 12 to 800
     width 320             // px, the most a tab gets along top or bottom, the strip's width on a side
@@ -238,6 +241,15 @@ tabs {
     inactive "#ffffff5d"      // the other tabs
     text "#fff"               // title on the active tab
     inactive-text "#000222"   // title on the others
+    // The colours above are for "flat". "glass" has its own, all optional:
+    //glass {
+    //    active "#858cad80"         // the card of the focused window
+    //    inactive "#12121c8c"       // the other cards
+    //    active-rim "#ffffff9e"     // the thin line around the card of the focused window
+    //    rim "#ffffff24"            // and around the others
+    //    text "#ffffff"
+    //    inactive-text "#e8ebf5"
+    //}
 }
 
 // ---------------------------------------------------------------------------------------------

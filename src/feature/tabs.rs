@@ -5,6 +5,10 @@
 //! window, in tree order, with the app's icon and the title. It is painted on the CPU once per
 //! change, like a toast, and drawn as a memory buffer right behind the shown window.
 //!
+//! With `style "glass"` the tabs are cards with the blurred wallpaper behind them, and the
+//! highlight slides from tab to tab. On the desk such a strip is drawn in layers (`Glass`),
+//! everywhere else (the overview, pictures) as the one picture of it all.
+//!
 //! A tab taken with the left button and moved carries its window like a drag by the title bar
 //! (`input::grabs::tile_move`): its tab and picture are left out of the strip while it goes. Let
 //! go over its own strip it moves to the place the bar marks there (the tabs are reordered),
@@ -23,28 +27,31 @@ use smithay::backend::renderer::element::memory::{
     MemoryRenderBuffer, MemoryRenderBufferRenderElement,
 };
 use smithay::backend::renderer::element::utils::RescaleRenderElement;
-use smithay::backend::renderer::element::Kind;
+use smithay::backend::renderer::element::{Id, Kind};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::Window;
 use smithay::input::pointer::GrabStartData;
-use smithay::utils::{Logical, Physical, Point, Serial, Transform};
+use smithay::utils::{Logical, Physical, Point, Rectangle, Serial, Transform};
 
-use crate::config::{Config, TabsConfig};
+use crate::config::{Blur, Config, TabsConfig};
 use crate::desk::{ContainerId, Desk, Entry, WindowMode};
 use crate::feature::app_icons::{icon_for, scale as scale_icon, Icon, ICON_PX};
 use crate::feature::osd::{
     draw_text, elide, half_line, over, sd_round_box, smoothstep, text_width, toplevel_names, Fonts,
     Pixel,
 };
-use crate::feature::overview_mode::thumb_elements;
+use crate::feature::overview_mode::{thumb_elements, thumb_elements_masked, thumb_rounding};
 use crate::input::grabs::tile_move::TileMoveEnd;
 use crate::input::{BTN_LEFT, BTN_MIDDLE};
 use crate::ipc::window_is_urgent;
 use crate::primitives::overview_grid::Thumb;
-use crate::primitives::tab_strip::{self, Tabs};
+use crate::primitives::tab_strip::{self, TabStyle, Tabs};
 use crate::primitives::tile_tree::Rect;
 use crate::protocol::layer_shell::{Under, ABOVE_WINDOWS, BELOW_WINDOWS};
 use crate::protocol::toplevel_icon;
+use crate::render::effects::blur::BlurOptions;
+use crate::render::effects::framebuffer_effect::{FramebufferEffectElement, WallpaperSnapshot};
+use crate::render::effects::rounded::Rounding;
 use crate::render::elements::JffElement;
 use crate::state::JffState;
 
@@ -76,6 +83,44 @@ struct Painted {
     at: Rect,
     /// The size of the picture, in its own pixels (the strip's size at the monitor's scale).
     pixels: (i32, i32),
+    glass: Option<Glass>,
+}
+
+/// A strip of glass cards in layers, front to back: the labels, the highlight, the cards and
+/// their blur.
+struct Glass {
+    /// What the cards were painted from. The titles change far more often than they do.
+    key: u64,
+    labels: MemoryRenderBuffer,
+    highlight: MemoryRenderBuffer,
+    /// The size of `highlight` on the desk: another one is painted when the cards resize.
+    highlight_size: (i32, i32),
+    cards: MemoryRenderBuffer,
+    /// `cards` with the highlight in place, for the picture of the whole strip.
+    canvas: Vec<Pixel>,
+    /// The blur behind each card that is drawn.
+    blurs: Vec<(Id, Rect)>,
+    /// The card with the highlight.
+    active: Option<Rect>,
+    /// Where the highlight comes from and when it left.
+    slide: Option<(Rect, Instant)>,
+}
+
+impl Glass {
+    /// Where the highlight is at `now`.
+    fn highlight_at(&self, now: Instant) -> Option<[f64; 4]> {
+        let to = self.active?;
+        let (from, elapsed) = match self.slide {
+            Some((from, since)) => (from, now.saturating_duration_since(since)),
+            None => (to, tab_strip::SLIDE),
+        };
+        Some(tab_strip::slide(from, to, elapsed))
+    }
+
+    fn sliding(&self, now: Instant) -> bool {
+        self.slide
+            .is_some_and(|(_, since)| now.saturating_duration_since(since) < tab_strip::SLIDE)
+    }
 }
 
 /// What a tab shows.
@@ -149,7 +194,8 @@ impl TabStrips {
                 })
                 .collect();
             let mut hasher = DefaultHasher::new();
-            (strip, tabs, scale.to_bits(), fonts.is_some(), style.radius).hash(&mut hasher);
+            (strip, area, tabs, scale.to_bits(), style.radius).hash(&mut hasher);
+            (fonts.is_some(), config.blur().off).hash(&mut hasher);
             for color in [
                 style.urgent,
                 style.background,
@@ -157,9 +203,19 @@ impl TabStrips {
                 style.inactive,
                 style.text,
                 style.inactive_text,
+                style.glass.active,
+                style.glass.inactive,
+                style.glass.active_rim,
+                style.glass.rim,
+                style.glass.text,
+                style.glass.inactive_text,
             ] {
                 color.map(f32::to_bits).hash(&mut hasher);
             }
+            for label in &labels {
+                (label.active, label.hidden, label.urgent).hash(&mut hasher);
+            }
+            let cards_key = hasher.finish();
             for label in &labels {
                 (
                     &label.app_id,
@@ -183,16 +239,36 @@ impl TabStrips {
                 .zip(&labels)
                 .map(|(entry, label)| icon_of(entry, &label.app_id))
                 .collect();
-            let (rgba, width, height) =
-                paint(fonts, &labels, &icons, strip, tabs, &style, scale as f32);
-            let buffer = MemoryRenderBuffer::from_slice(
-                &rgba,
-                Fourcc::Abgr8888,
-                (width, height),
-                1,
-                Transform::Normal,
-                None,
-            );
+            let look = Look {
+                strip,
+                rects: tab_strip::tab_rects(area, tabs, labels.len()),
+                tabs,
+                style: &style,
+                scale: scale as f32,
+                solid: config.blur().off,
+            };
+            let (canvas, glass, width, height) = if tabs.style == TabStyle::Glass {
+                let before = self.painted.remove(&container.id()).and_then(|p| p.glass);
+                let slides = config.window_animations();
+                let (front, width, height) = paint(fonts, &labels, &icons, &look);
+                let mut glass = match before {
+                    Some(glass) if glass.key == cards_key => glass,
+                    before => paint_glass(&look, &labels, cards_key, before, slides),
+                };
+                glass.labels = buffer_of(&front, width, height);
+                let mut whole = glass.canvas.clone();
+                for (under, above) in whole.iter_mut().zip(&front) {
+                    let keep = 1.0 - above[3];
+                    for (u, a) in under.iter_mut().zip(above) {
+                        *u = a + *u * keep;
+                    }
+                }
+                (whole, Some(glass), width, height)
+            } else {
+                let (canvas, width, height) = paint(fonts, &labels, &icons, &look);
+                (canvas, None, width, height)
+            };
+            let buffer = buffer_of(&canvas, width, height);
             self.painted.insert(
                 container.id(),
                 Painted {
@@ -200,9 +276,18 @@ impl TabStrips {
                     buffer,
                     at: strip,
                     pixels: (width, height),
+                    glass,
                 },
             );
         }
+    }
+
+    /// Whether a highlight is on its way to another tab.
+    pub fn animating(&self, now: Instant) -> bool {
+        self.painted
+            .values()
+            .filter_map(|painted| painted.glass.as_ref())
+            .any(|glass| glass.sliding(now))
     }
 
     /// The window carried by its tab right now, whose picture is left out too.
@@ -222,34 +307,69 @@ impl TabStrips {
     }
 
     /// The strip of `container` as a frame element, if it has one painted. Call it right after
-    /// the elements of the container's shown window: the strip goes behind them.
+    /// the elements of the container's shown window: the strip goes behind them. `blur` is
+    /// what the glass has behind it, of the wallpaper copy in `snapshot` when there is one.
     pub fn elements(
         &self,
         renderer: &mut GlesRenderer,
         container: ContainerId,
         origin: Point<i32, Logical>,
         scale: f64,
+        radius: i32,
+        blur: Option<Blur>,
+        snapshot: Option<&WallpaperSnapshot>,
         out: &mut Vec<JffElement>,
     ) {
         let Some(painted) = self.painted.get(&container) else {
             return;
         };
-        let loc: Point<f64, Physical> = (
-            f64::from(painted.at.0 - origin.x) * scale,
-            f64::from(painted.at.1 - origin.y) * scale,
-        )
-            .into();
-        match MemoryRenderBufferRenderElement::from_buffer(
-            &mut *renderer,
-            loc,
-            &painted.buffer,
-            None,
-            None,
-            None,
-            Kind::Unspecified,
-        ) {
-            Ok(element) => out.push(JffElement::Memory(element)),
-            Err(err) => tracing::warn!("error drawing a tab strip: {err:?}"),
+        let mut push =
+            |renderer: &mut GlesRenderer, buffer: &MemoryRenderBuffer, x: f64, y: f64| {
+                let loc: Point<f64, Physical> = (
+                    (x - f64::from(origin.x)) * scale,
+                    (y - f64::from(origin.y)) * scale,
+                )
+                    .into();
+                match MemoryRenderBufferRenderElement::from_buffer(
+                    &mut *renderer,
+                    loc,
+                    buffer,
+                    None,
+                    None,
+                    None,
+                    Kind::Unspecified,
+                ) {
+                    Ok(element) => out.push(JffElement::Memory(element)),
+                    Err(err) => tracing::warn!("error drawing a tab strip: {err:?}"),
+                }
+            };
+        let (x, y) = (f64::from(painted.at.0), f64::from(painted.at.1));
+        let Some(glass) = &painted.glass else {
+            push(renderer, &painted.buffer, x, y);
+            return;
+        };
+        push(renderer, &glass.labels, x, y);
+        if let Some(at) = glass.highlight_at(Instant::now()) {
+            push(renderer, &glass.highlight, at[0], at[1]);
+        }
+        push(renderer, &glass.cards, x, y);
+        let Some(blur) = blur else {
+            return;
+        };
+        for (id, card) in &glass.blurs {
+            let local = Rectangle::<i32, Logical>::new(
+                (card.0 - origin.x, card.1 - origin.y).into(),
+                (card.2, card.3).into(),
+            );
+            let mask = Rounding::new(renderer, local, radius.min(card.2 / 2).min(card.3 / 2));
+            let element = FramebufferEffectElement::for_rect(
+                id.clone(),
+                local,
+                BlurOptions::from(blur),
+                mask,
+                1.0,
+            );
+            out.push(JffElement::from(element.with_wallpaper_source(snapshot)));
         }
     }
 
@@ -291,7 +411,7 @@ impl TabStrips {
 /// The pictures of the windows of container `container` under their tabs, for a strip on the
 /// left or right (they come in front of the strip, so call it before [`TabStrips::elements`]).
 /// Each is the live window, shrunk to fit the room its tab leaves, the same as a thumbnail in
-/// the overview. `radius` rounds the corners.
+/// the overview. `radius` rounds the corners of the windows, and of the tabs.
 pub fn thumb_elements_of(
     renderer: &mut GlesRenderer,
     desk: &Desk<Window>,
@@ -311,12 +431,23 @@ pub fn thumb_elements_of(
         return;
     }
     let tab_windows = desk.tab_windows(container);
-    let rects = tab_strip::tab_rects(tab_strip::strip_rect(area, tabs), tabs, tab_windows.len());
+    let rects = tab_strip::tab_rects(area, tabs, tab_windows.len());
     // What the windows of a tab fill when it is shown: the picture is that, shrunk.
     let content = tab_strip::content_rect(area, tabs);
     if content.2 <= 0 || content.3 <= 0 {
         return;
     }
+    let mut draw = |renderer: &mut GlesRenderer, window: &Window, thumb: &Thumb, clip: Rect| {
+        if tabs.style == TabStyle::Flat {
+            thumb_elements(renderer, window, thumb, origin, None, radius, out, None);
+            return;
+        }
+        // In glass the corners follow those of the card, however small the picture is.
+        let rounding = thumb_rounding(renderer, clip, origin, card_inner_radius(radius));
+        thumb_elements_masked(
+            renderer, window, thumb, origin, None, rounding, 1.0, out, None,
+        );
+    };
     for (windows, rect) in tab_windows.iter().zip(rects) {
         let Some(room) = tab_strip::thumb_area(rect, tabs) else {
             continue;
@@ -331,30 +462,13 @@ pub fn thumb_elements_of(
             if size.w <= 0 || size.h <= 0 {
                 continue;
             }
-            let scale =
-                (f64::from(room.2) / f64::from(size.w)).min(f64::from(room.3) / f64::from(size.h));
-            let shown = (
-                ((f64::from(size.w) * scale).round() as i32).max(1),
-                ((f64::from(size.h) * scale).round() as i32).max(1),
-            );
+            let (at, scale) = tab_strip::picture(room, (size.w, size.h), tabs.style);
             let thumb = Thumb {
-                pos: (
-                    room.0 + (room.2 - shown.0) / 2,
-                    room.1 + (room.3 - shown.1) / 2,
-                ),
-                size: shown,
+                pos: (at.0, at.1),
+                size: (at.2, at.3),
                 scale,
             };
-            thumb_elements(
-                renderer,
-                &member.window,
-                &thumb,
-                origin,
-                None,
-                radius,
-                out,
-                None,
-            );
+            draw(renderer, &member.window, &thumb, room);
             continue;
         }
         // A group of tiled windows: the picture is the whole tab, every window where it sits in
@@ -389,16 +503,8 @@ pub fn thumb_elements_of(
                 size: shown,
                 scale: fit,
             };
-            thumb_elements(
-                renderer,
-                &member.window,
-                &thumb,
-                origin,
-                None,
-                radius,
-                out,
-                None,
-            );
+            let clip = (thumb.pos.0, thumb.pos.1, shown.0, shown.1);
+            draw(renderer, &member.window, &thumb, clip);
         }
     }
 }
@@ -423,29 +529,256 @@ fn icon_of(entry: &Entry<Window>, app_id: &str) -> Option<Arc<Icon>> {
     }
 }
 
-/// The strip as premultiplied RGBA, `strip` painted at `scale` physical pixels per logical one.
+/// What a strip is painted with.
+struct Look<'a> {
+    strip: Rect,
+    /// The tabs in `strip`.
+    rects: Vec<Rect>,
+    tabs: Tabs,
+    style: &'a TabsConfig,
+    /// Pixels per logical pixel.
+    scale: f32,
+    /// Nothing is blurred behind the glass: it has to be denser for the titles to be read.
+    solid: bool,
+}
+
+/// The corner of a picture on a card with corners of `radius`.
+pub fn card_inner_radius(radius: i32) -> i32 {
+    (radius - tab_strip::CARD_PAD).max(4)
+}
+
+fn buffer_of(canvas: &[Pixel], width: i32, height: i32) -> MemoryRenderBuffer {
+    let mut rgba = Vec::with_capacity(canvas.len() * 4);
+    for pixel in canvas {
+        for channel in pixel {
+            rgba.push((channel.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        }
+    }
+    MemoryRenderBuffer::from_slice(
+        &rgba,
+        Fourcc::Abgr8888,
+        (width, height),
+        1,
+        Transform::Normal,
+        None,
+    )
+}
+
+/// A glass card in the pixels of `canvas` (`width` wide): `fill`, lit from above, a thin `rim`
+/// and, with `shadow`, a soft one around it.
+struct Card {
+    /// x, y, width and height.
+    at: [f32; 4],
+    radius: f32,
+    scale: f32,
+    fill: [f32; 4],
+    rim: [f32; 4],
+    shadow: bool,
+}
+
+impl Card {
+    fn paint(&self, canvas: &mut [Pixel], width: i32) {
+        let height = canvas.len() as i32 / width.max(1);
+        let [x, y, w, h] = self.at;
+        let (hw, hh) = (w / 2.0, h / 2.0);
+        let reach = if self.shadow { 5.0 * self.scale } else { 1.0 };
+        let radius = self.radius.min(hw).min(hh);
+        let rows = ((y - reach).floor() as i32).max(0)..((y + h + reach).ceil() as i32).min(height);
+        let cols = ((x - reach).floor() as i32).max(0)..((x + w + reach).ceil() as i32).min(width);
+        let line = self.scale.max(1.0);
+        for py in rows {
+            // lighter towards the top, as glass is under a light
+            let light = 1.0 - ((py as f32 + 0.5 - y) / h).clamp(0.0, 1.0);
+            for px in cols.clone() {
+                let d = sd_round_box(
+                    px as f32 + 0.5,
+                    py as f32 + 0.5,
+                    x + hw,
+                    y + hh,
+                    hw,
+                    hh,
+                    radius,
+                );
+                let pixel = &mut canvas[(py * width + px) as usize];
+                let cover = (0.5 - d).clamp(0.0, 1.0);
+                if self.shadow && cover < 1.0 {
+                    let fade = (1.0 - d.max(0.0) / reach).clamp(0.0, 1.0);
+                    over(pixel, [0.0; 3], 0.22 * fade * fade * (1.0 - cover));
+                }
+                if cover <= 0.0 {
+                    continue;
+                }
+                let [r, g, b, a] = self.fill;
+                over(pixel, [r, g, b], a * cover);
+                over(pixel, [1.0; 3], 0.07 * light * light * cover);
+                let ring = (cover - (0.5 - (d + line)).clamp(0.0, 1.0)).max(0.0);
+                let [r, g, b, a] = self.rim;
+                over(pixel, [r, g, b], a * (0.55 + 0.45 * light) * ring);
+            }
+        }
+    }
+}
+
+/// The layers of a glass strip under its labels. `before` is the strip as it was: its
+/// highlight slides from where it is when `slides`, and its blurs keep their ids.
+fn paint_glass(
+    look: &Look<'_>,
+    labels: &[Label],
+    key: u64,
+    before: Option<Glass>,
+    slides: bool,
+) -> Glass {
+    let (strip, scale, style) = (look.strip, look.scale, look.style);
+    let width = ((strip.2 as f32 * scale).round() as i32).max(1);
+    let height = ((strip.3 as f32 * scale).round() as i32).max(1);
+    let glass = &style.glass;
+    let dense = |mut color: [f32; 4]| {
+        if look.solid {
+            color[3] = 1.0 - (1.0 - color[3]) * 0.25;
+        }
+        color
+    };
+    let radius = style.radius as f32 * scale;
+    let place = |rect: Rect| {
+        [
+            (rect.0 - strip.0) as f32 * scale,
+            (rect.1 - strip.1) as f32 * scale,
+            rect.2 as f32 * scale,
+            rect.3 as f32 * scale,
+        ]
+    };
+    let mut cards: Vec<Pixel> = vec![[0.0; 4]; (width * height) as usize];
+    let mut active = None;
+    let mut shown = Vec::new();
+    for (rect, label) in look.rects.iter().zip(labels) {
+        if label.hidden {
+            continue;
+        }
+        Card {
+            at: place(*rect),
+            radius,
+            scale,
+            fill: dense(glass.inactive),
+            rim: glass.rim,
+            shadow: true,
+        }
+        .paint(&mut cards, width);
+        if label.urgent {
+            let [r, g, b, a] = style.urgent;
+            Card {
+                at: place(*rect),
+                radius,
+                scale,
+                fill: [r, g, b, a * URGENT_TINT],
+                rim: [r, g, b, a * 0.7],
+                shadow: false,
+            }
+            .paint(&mut cards, width);
+        }
+        shown.push(*rect);
+        if label.active {
+            active = Some(*rect);
+        }
+    }
+    let highlight = |at: [f32; 4]| Card {
+        at,
+        radius,
+        scale,
+        fill: dense(glass.active),
+        rim: glass.active_rim,
+        shadow: false,
+    };
+    let size = active.map_or((1, 1), |rect| (rect.2, rect.3));
+    let (hw, hh) = (
+        ((size.0 as f32 * scale).ceil() as i32).max(1),
+        ((size.1 as f32 * scale).ceil() as i32).max(1),
+    );
+    let mut lit: Vec<Pixel> = vec![[0.0; 4]; (hw * hh) as usize];
+    let mut canvas = cards.clone();
+    if let Some(rect) = active {
+        highlight([0.0, 0.0, size.0 as f32 * scale, size.1 as f32 * scale]).paint(&mut lit, hw);
+        highlight(place(rect)).paint(&mut canvas, width);
+    }
+    let now = Instant::now();
+    let from = before
+        .as_ref()
+        .filter(|before| slides && before.active != active && before.highlight_size == size)
+        .and_then(|before| before.highlight_at(now))
+        .map(|at| at.map(|v| v.round() as i32))
+        .map(|at| (at[0], at[1], at[2], at[3]));
+    let slide = match (&before, from) {
+        (_, Some(from)) if active.is_some() => Some((from, now)),
+        // The cards were painted again on the way: it goes on.
+        (Some(before), _) if before.active == active => before.slide,
+        _ => None,
+    };
+    let mut ids = before
+        .map(|before| before.blurs)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(id, _)| id);
+    let blurs = shown
+        .into_iter()
+        .map(|rect| (ids.next().unwrap_or_else(Id::new), rect))
+        .collect();
+    Glass {
+        key,
+        labels: buffer_of(&[[0.0; 4]], 1, 1),
+        highlight: buffer_of(&lit, hw, hh),
+        highlight_size: size,
+        cards: buffer_of(&cards, width, height),
+        canvas,
+        blurs,
+        active,
+        slide,
+    }
+}
+
+/// The strip as premultiplied RGBA at the scale of `look`. Of a glass strip only what is in
+/// front of the cards: the icons, the titles and the room of the pictures.
 fn paint(
     fonts: Option<&Fonts>,
     labels: &[Label],
     icons: &[Option<Arc<Icon>>],
-    strip: Rect,
-    tabs: Tabs,
-    style: &TabsConfig,
-    scale: f32,
-) -> (Vec<u8>, i32, i32) {
+    look: &Look<'_>,
+) -> (Vec<Pixel>, i32, i32) {
+    let (strip, tabs, style, scale) = (look.strip, look.tabs, look.style, look.scale);
+    let is_glass = tabs.style == TabStyle::Glass;
     let cw = ((strip.2 as f32 * scale).round() as i32).max(1);
     let ch = ((strip.3 as f32 * scale).round() as i32).max(1);
     let mut canvas: Vec<Pixel> = vec![[0.0; 4]; (cw * ch) as usize];
-    let bg = style.background;
-    for pixel in &mut canvas {
-        over(pixel, [bg[0], bg[1], bg[2]], bg[3]);
+    if !is_glass {
+        let bg = style.background;
+        for pixel in &mut canvas {
+            over(pixel, [bg[0], bg[1], bg[2]], bg[3]);
+        }
     }
-    let rects = tab_strip::tab_rects(strip, tabs, labels.len());
-    for ((rect, label), icon) in rects.iter().zip(labels).zip(icons) {
+    for ((rect, label), icon) in look.rects.iter().zip(labels).zip(icons) {
         if label.hidden {
             continue;
         }
-        let fill = if label.active {
+        if is_glass {
+            // Seen around a picture of another shape, and through a translucent window.
+            if let Some(room) = tab_strip::thumb_area(*rect, tabs) {
+                Card {
+                    at: [
+                        (room.0 - strip.0) as f32 * scale,
+                        (room.1 - strip.1) as f32 * scale,
+                        room.2 as f32 * scale,
+                        room.3 as f32 * scale,
+                    ],
+                    radius: card_inner_radius(style.radius) as f32 * scale,
+                    scale,
+                    fill: [0.0, 0.0, 0.0, 0.24],
+                    rim: [0.0; 4],
+                    shadow: false,
+                }
+                .paint(&mut canvas, cw);
+            }
+        }
+        let fill = if is_glass {
+            [0.0; 4]
+        } else if label.active {
             style.active
         } else {
             style.inactive
@@ -494,7 +827,7 @@ fn paint(
 
         // A window that asks for attention tints its tab, and a dot at the end of the label row
         // says so where a hidden tab would not.
-        if label.urgent {
+        if label.urgent && !is_glass {
             let tint = style.urgent;
             for py in (y0.floor() as i32 - 1).max(0)..(y1.ceil() as i32 + 1).min(ch) {
                 for px in (x0.floor() as i32 - 1).max(0)..(x1.ceil() as i32 + 1).min(cw) {
@@ -578,10 +911,11 @@ fn paint(
             };
             if room > px && !title.is_empty() {
                 let shown = elide(title, room, |s| text_width(font, s, px));
-                let color = if label.active {
-                    style.text
-                } else {
-                    style.inactive_text
+                let color = match (is_glass, label.active) {
+                    (true, true) => style.glass.text,
+                    (true, false) => style.glass.inactive_text,
+                    (false, true) => style.text,
+                    (false, false) => style.inactive_text,
                 };
                 draw_text(
                     &mut canvas,
@@ -627,13 +961,7 @@ fn paint(
         }
     }
 
-    let mut rgba = Vec::with_capacity(canvas.len() * 4);
-    for pixel in &canvas {
-        for channel in pixel {
-            rgba.push((channel.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-        }
-    }
-    (rgba, cw, ch)
+    (canvas, cw, ch)
 }
 
 /// How long after a tab change the wheel is ignored, so a spin changes one tab.
@@ -719,7 +1047,7 @@ pub fn strip_hit(
                     let strip = tab_strip::strip_rect(area, tabs);
                     if tab_strip::contains(strip, at) {
                         let members = desk.tab_members(id);
-                        let rects = tab_strip::tab_rects(strip, tabs, members.len());
+                        let rects = tab_strip::tab_rects(area, tabs, members.len());
                         return Some(match tab_strip::tab_at(&rects, at) {
                             Some(index) => match members.get(index) {
                                 Some(member) if container.group_of(member.id).is_some() => {
@@ -784,7 +1112,7 @@ pub fn tab_slot(desk: &Desk<Window>, id: ContainerId, p: (f64, f64)) -> Option<(
             (x - MARK / 2, tab.1, MARK, tab.3)
         }
     };
-    let rects = tab_strip::tab_rects(strip, tabs, views.len());
+    let rects = tab_strip::tab_rects(area, tabs, views.len());
     match tab_strip::tab_at(&rects, p) {
         Some(i) => {
             let tab = rects[i];
@@ -814,6 +1142,19 @@ impl JffState {
         };
         let on = self.desk.container(id).is_some_and(|c| c.tabs().is_none());
         self.set_container_tabs(id, on);
+    }
+
+    /// The strips that are there take the `tabs` block of a new config.
+    pub(crate) fn apply_tabs_config(&mut self) {
+        let tabbed: Vec<ContainerId> = self
+            .desk
+            .containers()
+            .filter(|container| container.tabs().is_some())
+            .map(|container| container.id())
+            .collect();
+        for id in tabbed {
+            self.set_container_tabs(id, true);
+        }
     }
 
     /// Show container `id` as tabs (`on`) or tile it by its tree, and lay it out again.

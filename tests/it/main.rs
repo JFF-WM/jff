@@ -76,6 +76,7 @@ mod startup;
 mod stats;
 mod suspend;
 mod swipe;
+mod tab_strip;
 mod tile_anim;
 mod tile_tree;
 mod toplevel_icon;

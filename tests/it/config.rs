@@ -554,6 +554,24 @@ fn end_session_on_deadlock_is_off_by_default() {
 }
 
 #[test]
+fn tabs_can_be_glass_with_colours_of_their_own() {
+    use jff_wm::primitives::tab_strip::TabStyle;
+    let flat = Config::parse(r##"tabs { active "#000" }"##).unwrap().tabs();
+    assert_eq!(flat.layout.style, TabStyle::Flat);
+    let text = r##"tabs {
+        active "#000"
+        style "glass"
+        glass { rim "#ff000080"; }
+    }"##;
+    let tabs = Config::parse(text).unwrap().tabs();
+    assert_eq!(tabs.layout.style, TabStyle::Glass);
+    assert_eq!(tabs.glass.rim[0], 1.0);
+    assert_eq!(tabs.glass.active, flat.glass.active);
+    assert!(Config::parse(r#"tabs { style "paper"; }"#).is_err());
+    assert!(Config::parse(r##"tabs { glass { shine "#fff"; } }"##).is_err());
+}
+
+#[test]
 fn late_render_is_off_by_default() {
     assert!(!Config::parse("").unwrap().late_render());
     assert!(Config::parse("late-render").unwrap().late_render());

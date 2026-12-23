@@ -1457,6 +1457,9 @@ impl JffState {
                         container,
                         origin,
                         scale_factor,
+                        self.config.tabs().radius,
+                        blur_config,
+                        snapshot.as_ref(),
                         &mut elements,
                     );
                 }

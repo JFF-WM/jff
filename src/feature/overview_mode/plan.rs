@@ -482,8 +482,14 @@ impl JffState {
                 if let Some(container) = self.desk.container(group.id) {
                     if let (Some(tabs), Some(area)) = (container.tabs(), container.area()) {
                         let members = self.desk.tab_members(group.id);
-                        thumbs =
-                            side_tab_thumbs(&members, tabs, area, at, (x + pan, y, thumb.size.0));
+                        thumbs = side_tab_thumbs(
+                            &members,
+                            tabs,
+                            area,
+                            at,
+                            (x + pan, y, thumb.size.0),
+                            self.config.tabs().radius,
+                        );
                     }
                 }
                 tab_strips.push(TabStripPlan {
@@ -719,19 +725,30 @@ impl JffState {
 
 /// The windows under the tabs of a strip on a side, as thumbnails in the overview. `strip` is
 /// where the strip is on the desk, `shown` where its picture goes in the overview and how wide.
+/// `radius` is that of the tabs.
 pub(super) fn side_tab_thumbs(
     members: &[&crate::desk::Entry<Window>],
     tabs: crate::primitives::tab_strip::Tabs,
     area: Rect,
     strip: Rect,
     shown: (i32, i32, i32),
-) -> Vec<(Window, Thumb)> {
+    radius: i32,
+) -> Vec<TabThumb> {
     use crate::primitives::tab_strip;
     if !tabs.position.vertical() || strip.2 <= 0 {
         return Vec::new();
     }
     let ratio = f64::from(shown.2) / f64::from(strip.2);
-    let rects = tab_strip::tab_rects(tab_strip::strip_rect(area, tabs), tabs, members.len());
+    let small = |length: i32| ((f64::from(length) * ratio).round() as i32).max(1);
+    let place = |rect: Rect| {
+        (
+            shown.0 + (f64::from(rect.0 - strip.0) * ratio).round() as i32,
+            shown.1 + (f64::from(rect.1 - strip.1) * ratio).round() as i32,
+            small(rect.2),
+            small(rect.3),
+        )
+    };
+    let rects = tab_strip::tab_rects(area, tabs, members.len());
     let mut out = Vec::new();
     for (member, rect) in members.iter().zip(rects) {
         let Some(room) = tab_strip::thumb_area(rect, tabs) else {
@@ -741,26 +758,20 @@ pub(super) fn side_tab_thumbs(
         if size.w <= 0 || size.h <= 0 {
             continue;
         }
-        let fit =
-            (f64::from(room.2) / f64::from(size.w)).min(f64::from(room.3) / f64::from(size.h));
-        let width = (f64::from(size.w) * fit).round().max(1.0);
-        let height = (f64::from(size.h) * fit).round().max(1.0);
-        let left = f64::from(room.0) + (f64::from(room.2) - width) / 2.0;
-        let top = f64::from(room.1) + (f64::from(room.3) - height) / 2.0;
-        out.push((
-            member.window.clone(),
-            Thumb {
-                pos: (
-                    shown.0 + ((left - f64::from(strip.0)) * ratio).round() as i32,
-                    shown.1 + ((top - f64::from(strip.1)) * ratio).round() as i32,
-                ),
-                size: (
-                    ((width * ratio).round() as i32).max(1),
-                    ((height * ratio).round() as i32).max(1),
-                ),
-                scale: fit * ratio,
+        let (at, scale) = tab_strip::picture(room, (size.w, size.h), tabs.style);
+        let at = place(at);
+        out.push(TabThumb {
+            window: member.window.clone(),
+            thumb: Thumb {
+                pos: (at.0, at.1),
+                size: (at.2, at.3),
+                scale: scale * ratio,
             },
-        ));
+            clip: (tabs.style == tab_strip::TabStyle::Glass).then(|| {
+                let corner = crate::feature::tabs::card_inner_radius(radius);
+                (place(room), small(corner))
+            }),
+        });
     }
     out
 }

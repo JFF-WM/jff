@@ -1649,6 +1649,7 @@ impl JffState {
                 let old_keyboard = self.config.keyboard().clone();
                 let old_input = self.config.input().clone();
                 let old_cursor = self.config.cursor().clone();
+                let old_tabs = self.config.tabs().layout;
                 self.config = config;
                 crate::render::effects::rounded::set_maximize_fill(self.config.maximize_fill());
                 crate::logging::apply(self.config.log());
@@ -1677,6 +1678,9 @@ impl JffState {
                 }
                 self.desk.set_output_splits(self.config.output_splits());
                 self.apply_workspace_count();
+                if self.config.tabs().layout != old_tabs {
+                    self.apply_tabs_config();
+                }
                 self.reconcile_outputs();
                 crate::protocol::color_management::sync_output_color(self);
                 self.apply_decoration_mode();

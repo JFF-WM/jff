@@ -1,5 +1,7 @@
 //! Where the strip of a tabbed container sits, and where each tab is in it.
 
+use std::time::Duration;
+
 use crate::primitives::tile_tree::Rect;
 
 /// The side of a tabbed container its strip is on.
@@ -29,6 +31,30 @@ impl TabPosition {
     }
 }
 
+/// How the tabs look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TabStyle {
+    /// Plain tabs on a strip, side by side without room between them.
+    #[default]
+    Flat,
+    /// Each tab is a glass card of its own, with the blurred wallpaper behind it.
+    Glass,
+}
+
+impl TabStyle {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "flat" => Some(Self::Flat),
+            "glass" => Some(Self::Glass),
+            _ => None,
+        }
+    }
+}
+
+/// Glass: room around the cards and between them, and between a card and its picture.
+pub const CARD_GAP: i32 = 6;
+pub const CARD_PAD: i32 = 5;
+
 /// Room between a thumbnail and the edge of its tab, in a strip on the left or right.
 pub const THUMB_GAP: i32 = 6;
 /// A thumbnail smaller than this (either way) is not drawn.
@@ -47,6 +73,7 @@ pub struct Tabs {
     pub width: i32,
     /// Room between the strip and the windows, in pixels.
     pub gap: i32,
+    pub style: TabStyle,
 }
 
 impl Default for Tabs {
@@ -56,6 +83,7 @@ impl Default for Tabs {
             height: DEFAULT_TAB_HEIGHT,
             width: DEFAULT_TAB_WIDTH,
             gap: 0,
+            style: TabStyle::default(),
         }
     }
 }
@@ -97,16 +125,34 @@ pub fn content_rect(area: Rect, tabs: Tabs) -> Rect {
     }
 }
 
-/// The rectangles of `count` tabs in `strip`, first to last: left to right, or top to bottom
-/// in a vertical strip. Tabs shrink to share a strip that is too short for them.
-pub fn tab_rects(strip: Rect, tabs: Tabs, count: usize) -> Vec<Rect> {
+/// The rectangles of `count` tabs in the strip of `area`, first to last: left to right, or top
+/// to bottom in a vertical strip. Tabs shrink to share a strip that is too short for them.
+pub fn tab_rects(area: Rect, tabs: Tabs, count: usize) -> Vec<Rect> {
     let Ok(n) = i32::try_from(count) else {
         return Vec::new();
     };
     if n == 0 {
         return Vec::new();
     }
-    let (x, y, w, h) = strip;
+    let (x, y, w, h) = strip_rect(area, tabs);
+    if tabs.style == TabStyle::Glass {
+        let gap = CARD_GAP;
+        let (x, y) = (x + gap, y + gap);
+        let (w, h) = ((w - 2 * gap).max(1), (h - 2 * gap).max(1));
+        let gaps = gap * (n - 1);
+        return if tabs.position.vertical() {
+            // The picture has the shape of the windows, so it fills its card evenly.
+            let shape = content_rect(area, tabs);
+            let picture = i64::from((w - 2 * CARD_PAD).max(0)) * i64::from(shape.3.max(0))
+                / i64::from(shape.2.max(1));
+            let natural = i64::from(tabs.height + CARD_PAD) + picture;
+            let each = natural.min(i64::from((h - gaps) / n)).max(1) as i32;
+            (0..n).map(|i| (x, y + i * (each + gap), w, each)).collect()
+        } else {
+            let each = tabs.width.min((w - gaps) / n).max(1);
+            (0..n).map(|i| (x + i * (each + gap), y, each, h)).collect()
+        };
+    }
     if tabs.position.vertical() {
         // A tab on the side is its label (`height` tall) and a 16:9 picture of its window.
         let each = (tabs.height + thumb_height(w)).min(h / n).max(1);
@@ -128,14 +174,53 @@ pub fn thumb_area(tab: Rect, tabs: Tabs) -> Option<Rect> {
     if !tabs.position.vertical() {
         return None;
     }
+    let pad = match tabs.style {
+        TabStyle::Flat => THUMB_GAP,
+        TabStyle::Glass => CARD_PAD,
+    };
     let (x, y, w, h) = tab;
-    let area = (
-        x + THUMB_GAP,
-        y + tabs.height,
-        w - 2 * THUMB_GAP,
-        h - tabs.height - THUMB_GAP,
-    );
+    let area = (x + pad, y + tabs.height, w - 2 * pad, h - tabs.height - pad);
     (area.2 >= MIN_THUMB && area.3 >= MIN_THUMB).then_some(area)
+}
+
+/// The picture of a window of `size` in `room`: where it goes, its size and its scale. A flat
+/// tab shows all of it, in the middle. On a glass card it is as wide as the room, and what does
+/// not fit below is cut off there.
+pub fn picture(room: Rect, size: (i32, i32), style: TabStyle) -> (Rect, f64) {
+    let (across, down) = (
+        f64::from(room.2) / f64::from(size.0.max(1)),
+        f64::from(room.3) / f64::from(size.1.max(1)),
+    );
+    let scale = match style {
+        TabStyle::Flat => across.min(down),
+        TabStyle::Glass => across,
+    };
+    let w = ((f64::from(size.0) * scale).round() as i32).max(1);
+    let h = ((f64::from(size.1) * scale).round() as i32).max(1);
+    let y = room.1
+        + ((room.3 - h) / 2).max(if style == TabStyle::Glass {
+            0
+        } else {
+            i32::MIN
+        });
+    ((room.0 + (room.2 - w) / 2, y, w, h), scale)
+}
+
+/// How long the highlight takes to slide to another tab.
+pub const SLIDE: Duration = Duration::from_millis(220);
+
+/// The highlight on its way from the tab at `from` to the one at `to`, `elapsed` after it left:
+/// quick at first, then settling.
+pub fn slide(from: Rect, to: Rect, elapsed: Duration) -> [f64; 4] {
+    let t = (elapsed.as_secs_f64() / SLIDE.as_secs_f64()).clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - t).powi(3);
+    let mix = |a: i32, b: i32| f64::from(a) + f64::from(b - a) * eased;
+    [
+        mix(from.0, to.0),
+        mix(from.1, to.1),
+        mix(from.2, to.2),
+        mix(from.3, to.3),
+    ]
 }
 
 pub fn contains(rect: Rect, p: (f64, f64)) -> bool {

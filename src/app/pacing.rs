@@ -115,6 +115,10 @@ impl JffState {
         if self.tile_anim.active(Instant::now()) {
             return true;
         }
+        // the highlight of a tab strip sliding to another tab
+        if self.tab_strips.animating(Instant::now()) {
+            return true;
+        }
         // fading windows that were closed, toasts (they fade and expire while drawn)
         if !self.closing.is_empty() || !self.osd.is_empty() {
             return true;
