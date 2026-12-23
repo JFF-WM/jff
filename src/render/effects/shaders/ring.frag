@@ -31,6 +31,8 @@
 //               needs `margin` pixels around the ring for the curtains (0 for the ring alone).
 //               The noise is read round a circle, so it has no seam where the ring closes, and
 //               it moves round another circle with `phase`, so the turn repeats.
+//   5.0  shadow: stands still. The ring is plain `color`, and `color2` falls off through the
+//               `margin` around it, moved down by `phase` times the margin.
 // With `animated` at 0.0 (the default the overview passes) the output is just `color`.
 //
 // A window border can also be a sheet of torn paper (`paper` at 1.0): the ring is then a piece
@@ -64,7 +66,7 @@ uniform vec4 color2;
 uniform float phase;
 // How much of the animation shows: 0.0 none, 1.0 all. Scaled by the focus fade.
 uniform float animated;
-// Which animation: 0.0 spin, 1.0 sweep, 2.0 smoke, 3.0 neon, 4.0 aurora.
+// Which animation: 0.0 spin, 1.0 sweep, 2.0 smoke, 3.0 neon, 4.0 aurora, 5.0 shadow.
 uniform float style;
 // Room around the ring the element reaches out by, in pixels. 0.0 for everything but smoke
 // and the neon bloom and aurora curtains.
@@ -361,6 +363,17 @@ vec4 paper_sheet(vec2 p, vec2 outer_half, float hole, vec2 hole_half, float hole
     return sheet + vec4(0.0, 0.0, 0.0, shadow) * (1.0 - sheet.a);
 }
 
+// The shadow around the ring at `p`, premultiplied. Nothing inside the ring's outer edge, so it
+// does not show through a translucent window.
+vec4 shadow(vec2 p, vec2 outer_half, float outer_r) {
+    float drop = phase * margin;
+    float d = rounded_box(p - vec2(0.0, drop), outer_half, outer_r);
+    float x = clamp(d / max(margin - drop, 1.0), 0.0, 1.0);
+    float outside = clamp(rounded_box(p, outer_half, outer_r) + 0.5, 0.0, 1.0);
+    float a = color2.a * animated * outside * (1.0 - x) * (1.0 - x) * (1.0 - x);
+    return vec4(color2.rgb * a, a);
+}
+
 void main() {
     vec2 p = v_coords * size - 0.5 * size;
 
@@ -381,7 +394,8 @@ void main() {
     vec4 paint = color;
     bool smoking = animated > 0.0 && style > 1.5 && style < 2.5;
     bool glowing = animated > 0.0 && style > 2.5 && style < 3.5;
-    bool northern = animated > 0.0 && style > 3.5;
+    bool northern = animated > 0.0 && style > 3.5 && style < 4.5;
+    bool shaded = animated > 0.0 && style > 4.5;
     if (animated > 0.0 && style < 1.5) {
         // Angle around the centre, -pi to pi. Only its cosine is used, which is the same on
         // both sides of the seam, so the colour has no jump where the angle wraps.
@@ -407,6 +421,9 @@ void main() {
 
     if (northern)
         result = aurora(p, outer_half, outer_r, coverage) * alpha;
+
+    if (shaded)
+        result += shadow(p, outer_half, outer_r) * alpha * (1.0 - result.a);
 
     if (paper > 0.5)
         result = paper_sheet(p, outer_half, inner, inner_half, inner_r) * alpha;

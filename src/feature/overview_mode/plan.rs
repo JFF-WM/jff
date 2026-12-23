@@ -134,7 +134,15 @@ impl JffState {
                 at.x += pan;
             }
         }
-        let style = *self.config.overview();
+        let mut style = *self.config.overview();
+        let glass = self.overview.as_ref()?.glass();
+        if glass {
+            style.container_background_color[3] = 0.0;
+            style.container_border_width = 0;
+            style.selection_color = Some(self.config.border())
+                .filter(|border| border.on())
+                .map_or(GLASS_SELECTED, |border| border.focus_color);
+        }
         let cell_radius = style.container_radius.unwrap_or(self.config.radius() / 2);
         // Rounded cells draw their fill through the corner mask, from a pixel of its colour.
         let cell_fill_pixel = if cell_radius > 0 && style.container_background_color[3] > 0.0 {
@@ -538,10 +546,8 @@ impl JffState {
             carry_badge,
             title: None,
             wall,
-            outline: {
-                let config = self.config.overview();
-                (config.selection_width, config.selection_color)
-            },
+            outline: (style.selection_width, style.selection_color),
+            glass,
             highlight,
         };
         plan.title = self.selected_title(&plan);

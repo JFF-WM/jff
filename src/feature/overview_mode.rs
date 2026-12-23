@@ -81,7 +81,9 @@ use crate::render::effects::blur::BlurOptions;
 use crate::render::effects::framebuffer_effect::{FramebufferEffectElement, WallpaperSnapshot};
 use crate::render::effects::gamut;
 use crate::render::effects::ripple::ripple_element;
-use crate::render::effects::rounded::{is_flush, ring_element, Rounding};
+use crate::render::effects::rounded::{
+    is_flush, ring_element, soft_ring, RingMotion, RingStyle, Rounding,
+};
 use crate::render::elements::JffElement;
 use crate::state::JffState;
 
@@ -114,6 +116,18 @@ const STAGE_DIM_ALPHA: f32 = 0.45;
 /// How long the slide to a neighbouring workspace takes. Also the wheel's pause after a step
 /// (`wheel_paced`): notches during it are dropped, so a long slide made scrolling feel stuck.
 const PAN_DURATION: Duration = Duration::from_millis(150);
+/// The glass style: the rim and the light of the selected window, the shadow under every one.
+const GLASS_EDGE: [f32; 4] = [1.0, 1.0, 1.0, 0.14];
+const GLASS_RIM: [f32; 4] = [1.0, 1.0, 1.0, 0.16];
+const GLASS_RIM_WIDTH: i32 = 8;
+/// Room around each window of a container.
+const GLASS_PAD: i32 = 7;
+const GLASS_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
+const GLASS_SHADOW_REACH: i32 = 44;
+/// How far down the shadow falls, as a fraction of its reach.
+const GLASS_SHADOW_DROP: f32 = 0.3;
+/// Outline of the selected window in the glass style when windows have no border.
+const GLASS_SELECTED: [f32; 4] = [0.95, 0.93, 0.87, 1.0];
 /// Colour (straight alpha) of the ripples at the top-left corner when the overview opens.
 const RIPPLE_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 0.9];
 /// How far the pointer moves with the left button held before it's a drag, not a click.
@@ -369,6 +383,8 @@ const MAX_CELL_LABELS: usize = 32;
 /// The overview, while open or animating closed.
 pub struct Overview {
     pub(crate) output: Output,
+    /// How it looks (`overview { style }` when it opened).
+    style: config::OverviewStyle,
     /// Windows in a stable order (most recently used first at open time). Windows that come and
     /// go are appended or dropped, the rest never reshuffles, so raising a window on exit
     /// doesn't move thumbnails around during the closing animation.
@@ -458,6 +474,11 @@ impl Overview {
     /// Whether this overview is on `output`.
     pub fn shows(&self, output: &Output) -> bool {
         self.output == *output
+    }
+
+    /// The windows float (`style "glass"`). Not in the switcher.
+    fn glass(&self) -> bool {
+        self.style == config::OverviewStyle::Glass && self.switcher.is_none()
     }
 
     /// Work out `visible` again, after the query or the windows changed.
@@ -632,6 +653,8 @@ pub struct OverviewPlan {
     /// Width and colour (straight alpha) of the outline of the selected thumbnail, from the
     /// `overview` block of the config.
     outline: (i32, [f32; 4]),
+    /// The windows float, see `Overview::glass`.
+    glass: bool,
     highlight: Id,
 }
 
@@ -1620,6 +1643,11 @@ fn overview_arrangement(
                 let inside =
                     container_view::leaf_thumbs(slot, group.area, &rects, !group.label.is_empty());
                 for ((leaf, _), thumb) in group.leaves.iter().zip(inside) {
+                    let thumb = if ov.glass() {
+                        overview::framed(thumb, GLASS_PAD, 0)
+                    } else {
+                        thumb
+                    };
                     if let Some(i) = ov.visible.iter().position(|w| w == leaf) {
                         thumbs[i] = thumb;
                     }
@@ -1682,7 +1710,14 @@ fn search_layout(ov: &Overview) -> SearchLayout {
     };
     let width = search_ui::BOX_WIDTH.min(zone_w - 80).max(200);
     let x = rect.0 + zone_x + (zone_w - width) / 2;
-    let y = rect.1 + zone_y + search_ui::TOP_OFFSET;
+    // Floating windows have the box in the middle of the room above them.
+    let offset = if ov.glass() {
+        let room = stage_rect(rect).1 - rect.1 - zone_y;
+        ((room - search_ui::BOX_HEIGHT) / 2).max(search_ui::TOP_OFFSET)
+    } else {
+        search_ui::TOP_OFFSET
+    };
+    let y = rect.1 + zone_y + offset;
     let box_rect = (x, y, width, search_ui::BOX_HEIGHT);
 
     let count = ov.search.apps.len().min(apps::MAX_RESULTS);
@@ -1698,7 +1733,7 @@ fn search_layout(ov: &Overview) -> SearchLayout {
         box_rect,
         list_rect,
         top: zone_y
-            + search_ui::TOP_OFFSET
+            + offset
             + search_ui::BOX_HEIGHT
             + if rows > 0 {
                 search_ui::GAP + list_height

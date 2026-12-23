@@ -447,3 +447,26 @@ fn urgent_badge_sits_in_the_top_left_corner_opposite_the_close_button() {
     // Too small a thumbnail carries none.
     assert_eq!(urgent_rect((0, 0, 40, 40)), None);
 }
+
+#[test]
+fn a_framed_thumb_leaves_the_room_asked_for_and_keeps_its_shape() {
+    use jff_wm::primitives::overview_grid::framed;
+    let slot = Thumb {
+        pos: (100, 200),
+        size: (800, 600),
+        scale: 0.5,
+    };
+    assert_eq!(framed(slot, 0, 0), slot);
+    let thumb = framed(slot, 8, 34);
+    assert!(thumb.pos.0 >= 108 && thumb.pos.0 + thumb.size.0 <= 892);
+    assert!(thumb.pos.1 >= 200 + 8 + 34 && thumb.pos.1 + thumb.size.1 <= 792);
+    let ratio = f64::from(thumb.size.0) / 800.0;
+    assert!((thumb.scale - 0.5 * ratio).abs() < 0.001);
+    assert!((f64::from(thumb.size.1) / 600.0 - ratio).abs() < 0.005);
+    // Never collapses, however small the slot is.
+    let tiny = Thumb {
+        size: (30, 20),
+        ..slot
+    };
+    assert_eq!(framed(tiny, 8, 34).size, (15, 10));
+}

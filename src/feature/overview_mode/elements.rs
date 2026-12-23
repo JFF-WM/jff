@@ -526,12 +526,21 @@ pub fn overview_elements(
         } else {
             1.0
         };
+        let blur = plan.blur_windows.apply(blur, &app_id_of(window));
+        if plan.glass {
+            let radius = glass_radius(plan, window);
+            let rounding = thumb_rounding(renderer, thumb.rect(), origin, radius);
+            thumb_elements_masked(
+                renderer, window, thumb, origin, blur, rounding, alpha, &mut out, snapshot,
+            );
+            continue;
+        }
         thumb_elements_faded(
             renderer,
             window,
             thumb,
             origin,
-            plan.blur_windows.apply(blur, &app_id_of(window)),
+            blur,
             plan.radius,
             alpha,
             &mut out,
@@ -557,7 +566,9 @@ pub fn overview_elements(
     // outline following the thumbnail's corners (`radius` shrunk with the thumbnail, fullscreen
     // windows are square), hollow so a translucent window shows no tint behind it.
     let (outline_width, outline_color) = plan.outline;
-    if let Some(cell) = plan.selected_cell.filter(|_| outline_width > 0) {
+    if plan.glass {
+        glass_elements(renderer, plan, origin, &mut out);
+    } else if let Some(cell) = plan.selected_cell.filter(|_| outline_width > 0) {
         let local = Rectangle::<i32, Logical>::new(
             (cell.0 - origin.x, cell.1 - origin.y).into(),
             (cell.2, cell.3).into(),
@@ -618,6 +629,85 @@ pub fn overview_elements(
         wall_elements(renderer, plan, origin, blur, snapshot, &mut out);
     }
     out
+}
+
+/// Corner radius of a floating window: that of the live one, however small it is shown. One that is
+/// square on the desk (fullscreen) gets rounder as the overview opens.
+fn glass_radius(plan: &OverviewPlan, window: &Window) -> i32 {
+    if is_flush(window) {
+        (plan.radius as f32 * plan.cell_alpha.clamp(0.0, 1.0)).round() as i32
+    } else {
+        plan.radius
+    }
+}
+
+/// What makes the windows of the glass style float: the outline and the rim of the selected one,
+/// then the shadows of all of them, so no shadow falls on a neighbour.
+fn glass_elements(
+    renderer: &mut GlesRenderer,
+    plan: &OverviewPlan,
+    origin: Point<i32, Logical>,
+    out: &mut Vec<JffElement>,
+) {
+    let shown = plan.cell_alpha.clamp(0.0, 1.0);
+    if shown <= 0.01 {
+        return;
+    }
+    let faded = |[r, g, b, a]: [f32; 4]| [r, g, b, a * shown];
+    let place = |(window, thumb): &(Window, Thumb)| {
+        let rect = Rectangle::<i32, Logical>::new(
+            (thumb.pos.0 - origin.x, thumb.pos.1 - origin.y).into(),
+            thumb.size.into(),
+        );
+        (rect, glass_radius(plan, window))
+    };
+    // While a thumbnail is carried the others are hidden.
+    let drawn = |i: usize| {
+        !plan.hidden_tabs.contains(&i)
+            && (plan.dragged.is_none() || plan.dragged == Some(i) || plan.dragged_with.contains(&i))
+    };
+    let (width, color) = plan.outline;
+    if let Some(thumb) = plan
+        .selected
+        .filter(|i| drawn(*i))
+        .and_then(|i| plan.thumbs.get(i))
+    {
+        let (rect, radius) = place(thumb);
+        let still = RingMotion::default();
+        if width > 0 {
+            out.extend(
+                soft_ring(renderer, rect, width, radius, faded(color), still).map(JffElement::Ring),
+            );
+        }
+        let around = layout::grow((rect.loc.x, rect.loc.y, rect.size.w, rect.size.h), width);
+        let around = Rectangle::new((around.0, around.1).into(), (around.2, around.3).into());
+        let corner = if radius > 0 { radius + width } else { 0 };
+        out.extend(
+            soft_ring(
+                renderer,
+                around,
+                GLASS_RIM_WIDTH,
+                corner,
+                faded(GLASS_RIM),
+                still,
+            )
+            .map(JffElement::Ring),
+        );
+    }
+    let shadow = RingMotion {
+        color2: faded(GLASS_SHADOW),
+        phase: GLASS_SHADOW_DROP,
+        amount: 1.0,
+        style: RingStyle::Shadow,
+        margin: GLASS_SHADOW_REACH,
+        paper: false,
+    };
+    for (_, thumb) in plan.thumbs.iter().enumerate().filter(|(i, _)| drawn(*i)) {
+        let (rect, radius) = place(thumb);
+        out.extend(
+            soft_ring(renderer, rect, 1, radius, faded(GLASS_EDGE), shadow).map(JffElement::Ring),
+        );
+    }
 }
 
 /// The cells of the containers: the name in front, then the outline, then the fill, all behind
@@ -703,7 +793,7 @@ pub(super) fn cell_elements(
         // The blur goes right behind the fill: after it in the list, so it is drawn first and
         // the tinted fill sits on top, like frosted glass. It follows the cell's rounded
         // corners and fades with it. The windows in the cell are in front of it.
-        if let Some(blur) = blur {
+        if let Some(blur) = blur.filter(|_| !plan.glass) {
             let mask = Rounding::new(renderer, local, radius);
             let element = FramebufferEffectElement::for_rect(
                 cell.blur_id.clone(),

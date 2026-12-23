@@ -169,6 +169,26 @@ pub fn shifted(thumb: Thumb, dx: i32) -> Thumb {
     }
 }
 
+/// `slot` shrunk to leave `pad` px free on every side and `bar` px above it, for windows that
+/// float with a title bar on top. Keeps the shape and at least half of the size.
+pub fn framed(slot: Thumb, pad: i32, bar: i32) -> Thumb {
+    let (w, h) = (f64::from(slot.size.0.max(1)), f64::from(slot.size.1.max(1)));
+    let room = (w - f64::from(2 * pad), h - f64::from(2 * pad + bar));
+    let ratio = (room.0 / w).min(room.1 / h).clamp(0.5, 1.0);
+    let size = (
+        ((w * ratio).round() as i32).max(1),
+        ((h * ratio).round() as i32).max(1),
+    );
+    Thumb {
+        pos: (
+            slot.pos.0 + (slot.size.0 - size.0) / 2,
+            slot.pos.1 + (slot.size.1 - size.1 + bar) / 2,
+        ),
+        size,
+        scale: slot.scale * ratio,
+    }
+}
+
 /// Where a slide from `from` to `to` is `elapsed` into its `total` time: fast start, gentle stop.
 pub fn slide_at(from: f64, to: f64, elapsed: Duration, total: Duration) -> f64 {
     lerp(from, to, ease_out_cubic(progress(elapsed, total)))

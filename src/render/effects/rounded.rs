@@ -549,6 +549,53 @@ pub fn ring_element(
     Some(element)
 }
 
+/// Most rings [`soft_ring`] remembers. The list is emptied when it grows past this.
+const MAX_SOFT_RINGS: usize = 64;
+
+thread_local! {
+    /// The rings [`soft_ring`] made, handed out again while nothing about them changed.
+    static SOFT_RINGS: RefCell<Vec<(RingKey, RingMotion, PixelShaderElement)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// [`ring_element`] for more than one ring at a time, with a `motion` (its margin is added
+/// around the ring). Two rings of the same place and look are one element: ask for one only.
+pub fn soft_ring(
+    renderer: &mut GlesRenderer,
+    inner: Rectangle<i32, Logical>,
+    border: i32,
+    radius: i32,
+    color: [f32; 4],
+    motion: RingMotion,
+) -> Option<PixelShaderElement> {
+    let area = ring_area(inner, border + motion.margin);
+    let key = RingKey {
+        area,
+        border,
+        radius,
+        color,
+        working: super::gamut::working().is_some(),
+    };
+    if let Some(element) = SOFT_RINGS.with(|rings| {
+        rings
+            .borrow()
+            .iter()
+            .find(|(had, moving, _)| *had == key && *moving == motion)
+            .map(|(_, _, element)| element.clone())
+    }) {
+        return Some(element);
+    }
+    let element = make_ring(renderer, area, border, radius, color, motion)?;
+    SOFT_RINGS.with(|rings| {
+        let mut rings = rings.borrow_mut();
+        if rings.len() >= MAX_SOFT_RINGS {
+            rings.clear();
+        }
+        rings.push((key, motion, element.clone()));
+    });
+    Some(element)
+}
+
 /// The area a ring around `inner` covers: `inner` grown by `border` on every side.
 pub fn ring_area(inner: Rectangle<i32, Logical>, border: i32) -> Rectangle<i32, Logical> {
     Rectangle::new(
@@ -573,6 +620,9 @@ pub enum RingStyle {
     /// Soft ribbons of light: three colours drift round the ring, and curtains of light rise off
     /// its outer edge, tall where a ribbon is (give it a `margin` for them).
     Aurora,
+    /// Stands still: a plain ring over a shadow in the second colour that fills the `margin`.
+    /// `phase` is how far down the shadow falls, as a fraction of the margin.
+    Shadow,
 }
 
 impl RingStyle {
@@ -584,6 +634,7 @@ impl RingStyle {
             Self::Smoke => 2.0,
             Self::Neon => 3.0,
             Self::Aurora => 4.0,
+            Self::Shadow => 5.0,
         }
     }
 }

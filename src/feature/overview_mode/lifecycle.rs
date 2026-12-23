@@ -261,6 +261,7 @@ impl JffState {
         let grab_serial = SERIAL_COUNTER.next_serial();
         self.overview = Some(Overview {
             output,
+            style: self.config.overview().style,
             visible: windows.clone(),
             windows,
             selected,

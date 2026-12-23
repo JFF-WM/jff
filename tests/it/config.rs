@@ -64,6 +64,19 @@ fn overview_container_background_leaves_the_other_settings_alone() {
 }
 
 #[test]
+fn overview_style_is_plain_unless_asked_for() {
+    use jff_wm::config::OverviewStyle;
+    let style = |text: &str| Config::parse(text).map(|config| config.overview().style);
+    assert_eq!(style("").unwrap(), OverviewStyle::Plain);
+    assert_eq!(style("overview { blur; }").unwrap(), OverviewStyle::Plain);
+    assert_eq!(
+        style("overview { style \"glass\"; }").unwrap(),
+        OverviewStyle::Glass
+    );
+    assert!(style("overview { style \"shiny\"; }").is_err());
+}
+
+#[test]
 fn overview_container_border_keeps_the_old_look_by_default() {
     let overview = *Config::parse("").unwrap().overview();
     assert_eq!(

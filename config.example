@@ -386,6 +386,9 @@ blur {
 
 // Overview (and switcher): how the selected thumbnail is outlined.
 overview {
+    //style "glass"             // "plain" by default. "glass" floats every window with a soft shadow, without
+                              // the cell behind a container's windows, and the selected one is outlined
+                              // in the border's focus-color (selection-color is not used then)
     selection-color "#333567" // "#rrggbbaa", a translucent blue by default
     selection-width 3         // px, 0 for no outline, 4 by default
     auto-open #true           // open the overview when the monitor in use has no windows, so you

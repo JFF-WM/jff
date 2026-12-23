@@ -1156,6 +1156,13 @@ pub(super) fn parse_overview(node: &KdlNode) -> anyhow::Result<OverviewConfig> {
     let mut config = OverviewConfig::default();
     for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
         match child.name().value() {
+            "style" => {
+                config.style = match string_arg(child)?.as_str() {
+                    "plain" => OverviewStyle::Plain,
+                    "glass" => OverviewStyle::Glass,
+                    other => bail!("style takes \"plain\" or \"glass\", not {other:?}"),
+                }
+            }
             "selection-width" => config.selection_width = int_arg(child, MAX_BORDER_WIDTH)?,
             "selection-color" => config.selection_color = parse_color(&string_arg(child)?)?,
             "border" => config.border_width = int_arg(child, MAX_BORDER_WIDTH)?,

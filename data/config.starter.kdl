@@ -210,6 +210,7 @@ switcher {
 }
 
 overview {
+    //style "glass"       // windows float with a shadow, "plain" by default
     backdrop-color "#22222299"
     border 1
     border-color "#241f31ff"
