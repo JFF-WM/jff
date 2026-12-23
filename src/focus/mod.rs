@@ -273,6 +273,7 @@ impl JffState {
             // a menu raised in the overview took its pointer grab, and has let go of it
             self.restore_overview_grab();
         }
+        self.keep_released_layer_focus();
         self.forget_stale_on_demand_focus();
 
         let layout = self.layout_focus();
@@ -447,6 +448,16 @@ impl JffState {
             && !self.layer_covered_by_fullscreen(surface);
         if !good {
             self.layer_on_demand_focus = None;
+        }
+    }
+
+    /// A launcher that wanted every key and now takes them on demand keeps the keyboard, like a
+    /// panel that was clicked: until a window is clicked or opens.
+    fn keep_released_layer_focus(&mut self) {
+        let exclusive = self.exclusive_layer_surface();
+        let before = std::mem::replace(&mut self.layer_exclusive_focus, exclusive);
+        if self.layer_exclusive_focus.is_none() && self.layer_on_demand_focus.is_none() {
+            self.layer_on_demand_focus = before;
         }
     }
 

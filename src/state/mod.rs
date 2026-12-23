@@ -519,6 +519,9 @@ pub struct JffState {
     pub warped_focus: Option<Window>,
     /// A panel the user clicked that takes keys when asked (`on_demand`).
     pub layer_on_demand_focus: Option<WlSurface>,
+    /// The launcher that wanted every key in the last focus pass, see
+    /// [`JffState::keep_released_layer_focus`].
+    pub(crate) layer_exclusive_focus: Option<WlSurface>,
     /// Panels and launchers `layer-all hide` took out of their monitor's layer map, in the order
     /// they were taken (see `protocol/layer_shell.rs`).
     pub hidden_layers: Vec<crate::protocol::layer_shell::HiddenLayer>,
@@ -922,6 +925,7 @@ impl JffState {
             focused_window: None,
             warped_focus: None,
             layer_on_demand_focus: None,
+            layer_exclusive_focus: None,
             hidden_layers: Vec::new(),
             input_serials: Default::default(),
             popup_grab: None,
