@@ -942,7 +942,7 @@ impl JffState {
 
     /// Move a window to `output` for a fullscreen request that names it, keeping its offset on
     /// the monitor it was on. Gives the rect of `output`, `None` when the window stays where it
-    /// is (a member of a container fills its container, a window that is gone).
+    /// is (a member of a container covers the monitor of its container, a window that is gone).
     pub(super) fn move_for_fullscreen(
         &mut self,
         surface: &ToplevelSurface,
@@ -950,7 +950,7 @@ impl JffState {
     ) -> Option<layout::Rect> {
         let root = surface.wl_surface();
         let is_this = |w: &Window| is_window_for(w, root);
-        if self.desk.container_of(is_this).is_some() {
+        if self.desk.container_of(is_this).is_some() || self.desk.is_parked(is_this) {
             return None;
         }
         let pos = self.desk.pos_of(is_this)?;
@@ -982,7 +982,9 @@ impl JffState {
         let is_this = |w: &Window| is_window_for(w, wl_surface);
         // A member of a container is placed by its tree: maximize fills the container.
         if let Some(window) = self.desk.find_by(is_this).map(|e| e.window.clone()) {
-            if self.set_member_mode(&window, target) {
+            if self.leave_fullscreen_to_container(&window, target)
+                || self.set_member_mode(&window, target)
+            {
                 return;
             }
             // Snapping starts a container that fills the usable area (with `tiling-containers`).
@@ -1012,11 +1014,22 @@ impl JffState {
                 ),
                 _ => self.usable_rect(monitor),
             };
+            // A member leaves its container while it is fullscreen, so the others stay usable.
+            let left = (target == WindowMode::Fullscreen)
+                .then(|| self.desk.park_where(is_this))
+                .flatten();
             self.desk
                 .set_mode_where(is_this, target, (x, y), (size.w, size.h));
-            // A fullscreen member covers its container too: on top of the other members.
-            if target == WindowMode::Fullscreen && self.desk.container_of(is_this).is_some() {
-                self.desk.raise_where(is_this);
+            if let Some(id) = left {
+                // Where it floats should its container be out of reach later.
+                let middle = (
+                    f64::from(x) + f64::from(w) / 2.0,
+                    f64::from(y) + f64::from(h) / 2.0,
+                );
+                let floating = crate::input::grabs::r#move::shrunk_geometry(monitor, middle.into());
+                self.desk.set_restore_where(is_this, floating);
+                self.retile_container(id);
+                tracing::info!("fullscreen window left container {}", id.get());
             }
             // A fullscreen window with a `scale-resolution` is told to draw at that size, and
             // the renderer stretches it to the monitor.

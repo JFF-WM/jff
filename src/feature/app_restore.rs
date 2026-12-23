@@ -814,15 +814,17 @@ impl JffState {
             .containers()
             .filter_map(|c| c.name().map(str::to_owned))
             .collect();
-        for container in self.desk.containers() {
-            let name = match container.name() {
-                Some(name) => name.to_owned(),
-                None => unnamed_container_key(container.id().get(), &taken),
+        // A fullscreen window is out of its container but is saved as being in it.
+        let containers = self.desk.whole_containers();
+        for container in &containers {
+            let name = match &container.name {
+                Some(name) => name.clone(),
+                None => unnamed_container_key(container.id.get(), &taken),
             };
-            let layout = Template::from_tree(container.tree(), |_| None)
+            let layout = Template::from_tree(&container.tree, |_| None)
                 .map(|t| t.to_text())
                 .unwrap_or_default();
-            container_facts.insert(container.id(), (name, layout));
+            container_facts.insert(container.id, (name, layout));
         }
         let starting = !self.app_restore.starting.is_empty();
         sorted(windows.iter().filter_map(|surface| {
@@ -840,15 +842,16 @@ impl JffState {
                     .is_some_and(|t| t.wl_surface() == surface)
             });
             if let Some(entry) = entry {
-                if let Some(id) = entry.container {
-                    if let Some((name, text)) = container_facts.get(&id) {
+                if let Some(whole) = containers.iter().find(|c| c.tree.contains(entry.id)) {
+                    if let Some((name, text)) = container_facts.get(&whole.id) {
                         container = name.clone();
                         layout = text.clone();
-                        tabs = self.desk.container(id).is_some_and(|c| c.tabs().is_some());
-                        let wid = Some(entry.id);
-                        slot = self.desk.container(id).and_then(|c| {
-                            c.tree().leaves().iter().position(|leaf| Some(*leaf) == wid)
-                        });
+                        tabs = whole.tabbed;
+                        slot = whole
+                            .tree
+                            .leaves()
+                            .iter()
+                            .position(|leaf| *leaf == entry.id);
                     }
                 }
             }

@@ -1352,6 +1352,10 @@ impl JffState {
         if self.desk.container_of(|w| w == window).is_some() {
             return self.start_tile_move(window, start_data, serial, TileMoveEnd::Release, false);
         }
+        // Nor is one that is out of its container while fullscreen.
+        if self.desk.is_parked(|w| w == window) {
+            return false;
+        }
         let Some((pos, size)) = self
             .desk
             .find_by(|w| w == window)

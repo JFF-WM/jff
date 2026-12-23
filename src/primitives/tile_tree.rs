@@ -85,6 +85,30 @@ pub enum Removal<W> {
     Removed { focus: W },
 }
 
+/// The place of a leaf in a tree, to put it back there after it was taken out: every split
+/// around it, the nearest first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Slot<W> {
+    splits: Vec<SlotSplit<W>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SlotSplit<W> {
+    axis: Axis,
+    ratio: f64,
+    /// The leaf was in the first half.
+    first: bool,
+    /// The leaves of the other half.
+    others: Vec<W>,
+}
+
+impl<W: Copy + Eq> Slot<W> {
+    /// Whether `window` was in the tree next to the leaf.
+    pub fn knows(&self, window: W) -> bool {
+        self.splits.iter().any(|s| s.others.contains(&window))
+    }
+}
+
 /// A tree of splits, empty only after its last leaf was removed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TileTree<W> {
@@ -233,6 +257,39 @@ impl<W: Copy + Eq> TileTree<W> {
         }
     }
 
+    /// Where `window` is, `None` when it is not in the tree.
+    pub fn slot(&self, window: W) -> Option<Slot<W>> {
+        let mut splits = Vec::new();
+        slot_in(self.root.as_ref()?, window, &mut splits).then_some(Slot { splits })
+    }
+
+    /// Put `window` back at `slot`: beside what is left of the half it shared a split with, on
+    /// the same side and with the same ratio. When that half is gone the next split around it
+    /// counts. Returns false, and changes nothing, when nothing of the slot is left or
+    /// `window` is in the tree.
+    pub fn put_back(&mut self, window: W, slot: &Slot<W>) -> bool {
+        if self.contains(window) {
+            return false;
+        }
+        for split in &slot.splits {
+            let left: Vec<W> = split
+                .others
+                .iter()
+                .copied()
+                .filter(|w| self.contains(*w))
+                .collect();
+            if left.is_empty() {
+                continue;
+            }
+            let Some(root) = self.root.take() else {
+                return false;
+            };
+            self.root = Some(split_around(root, &left, window, split));
+            return true;
+        }
+        false
+    }
+
     /// Drag the `edge` of `leaf` to the coordinate `to` (x for the left and right edges, y for
     /// the top and bottom ones), in the same space as `area`. `area` and `gap` are what
     /// [`layout`](Self::layout) was given, they say how long the split is.
@@ -379,6 +436,72 @@ fn node_contains<W: Copy + Eq>(node: &Node<W>, target: W) -> bool {
         Node::Leaf(w) => *w == target,
         Node::Split { first, second, .. } => {
             node_contains(first, target) || node_contains(second, target)
+        }
+    }
+}
+
+/// Collect the splits around `target` under `node`, the nearest first. Whether it was found.
+fn slot_in<W: Copy + Eq>(node: &Node<W>, target: W, out: &mut Vec<SlotSplit<W>>) -> bool {
+    let (axis, ratio, a, b) = match node {
+        Node::Leaf(w) => return *w == target,
+        Node::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => (*axis, *ratio, first, second),
+    };
+    let first = slot_in(a, target, out);
+    if !first && !slot_in(b, target, out) {
+        return false;
+    }
+    let mut others = Vec::new();
+    collect_leaves(if first { b } else { a }, &mut others);
+    out.push(SlotSplit {
+        axis,
+        ratio,
+        first,
+        others,
+    });
+    true
+}
+
+/// `node` with `window` split off the smallest part that holds all of `near`, as `at` says.
+fn split_around<W: Copy + Eq>(node: Node<W>, near: &[W], window: W, at: &SlotSplit<W>) -> Node<W> {
+    let holds = |node: &Node<W>| near.iter().all(|w| node_contains(node, *w));
+    match node {
+        Node::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } if holds(&first) => Node::Split {
+            axis,
+            ratio,
+            first: Box::new(split_around(*first, near, window, at)),
+            second,
+        },
+        Node::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } if holds(&second) => Node::Split {
+            axis,
+            ratio,
+            first,
+            second: Box::new(split_around(*second, near, window, at)),
+        },
+        node => {
+            let leaf = Box::new(Node::Leaf(window));
+            let node = Box::new(node);
+            let (first, second) = if at.first { (leaf, node) } else { (node, leaf) };
+            Node::Split {
+                axis: at.axis,
+                ratio: at.ratio,
+                first,
+                second,
+            }
         }
     }
 }

@@ -2359,3 +2359,100 @@ fn only_a_tab_of_a_tabbed_container_moves_in_its_strip() {
     );
     assert!(d.container(tiled).is_some());
 }
+
+fn go_fullscreen(d: &mut TestDesk, window: &'static str) -> Option<ContainerId> {
+    let from = d.park_where(|w| *w == window);
+    d.set_mode_where(
+        |w| *w == window,
+        WindowMode::Fullscreen,
+        (0, 0),
+        (1000, 500),
+    );
+    from
+}
+
+#[test]
+fn a_fullscreen_window_leaves_its_container_and_comes_back() {
+    let (mut d, c) = container_of(&["a", "b", "c", "x"], &["a", "b", "c"], Axis::Horizontal);
+    let before = d.tile_container(c, (0, 0, 1000, 500), 0);
+    assert_eq!(go_fullscreen(&mut d, "b"), Some(c));
+    assert_eq!(leaves(&d, c), ["a", "c"]);
+    assert!(d.is_parked(|w| *w == "b"));
+    // what is saved still has it in there
+    assert_eq!(d.whole_containers()[0].tree.len(), 3);
+    // the others can be brought up over it
+    d.raise_where(|w| *w == "a");
+    assert_eq!(top_down(&d).last(), Some(&"x"));
+    assert_ne!(top_down(&d)[0], "b");
+    assert_eq!(d.unpark_where(|w| *w == "b", true), Some(c));
+    assert_eq!(d.tile_container(c, (0, 0, 1000, 500), 0), before);
+    assert_eq!(d.mode_of(|w| *w == "b"), WindowMode::Floating);
+    assert_eq!(window_of(&d, d.container(c).unwrap().focused()), "b");
+    assert!(!d.is_parked(|w| *w == "b"));
+}
+
+#[test]
+fn a_fullscreen_tab_comes_back_to_its_place_in_the_strip() {
+    let (mut d, c) = container_of(&["a", "b", "c"], &["a", "b", "c"], Axis::Horizontal);
+    d.set_container_tabs(c, Some(Tabs::default()));
+    d.set_container_focus(|w| *w == "b");
+    go_fullscreen(&mut d, "b");
+    let tabs = |d: &TestDesk| -> Vec<&'static str> {
+        let views = d.container(c).unwrap().tab_views();
+        views.iter().map(|t| window_of(d, t.window)).collect()
+    };
+    assert_eq!(tabs(&d), ["a", "c"]);
+    // not focused, it does not take the shown tab
+    let shown = d.container(c).unwrap().focused();
+    d.unpark_where(|w| *w == "b", false);
+    assert_eq!(tabs(&d), ["a", "b", "c"]);
+    assert_eq!(d.container(c).unwrap().focused(), shown);
+}
+
+#[test]
+fn two_fullscreen_windows_of_a_container_both_come_back() {
+    for back in [["a", "b"], ["b", "a"]] {
+        let (mut d, c) = container_of(&["a", "b"], &["a", "b"], Axis::Horizontal);
+        d.set_container_name(c, Some("work".into()));
+        let before = d.tile_container(c, (0, 0, 1000, 500), 0);
+        go_fullscreen(&mut d, "a");
+        go_fullscreen(&mut d, "b");
+        assert!(d.container(c).is_none());
+        for window in back {
+            assert_eq!(d.unpark_where(|w| *w == window, true), Some(c));
+        }
+        assert_eq!(d.container(c).unwrap().name(), Some("work"));
+        assert_eq!(
+            d.tile_container(c, (0, 0, 1000, 500), 0).len(),
+            before.len()
+        );
+    }
+}
+
+#[test]
+fn a_fullscreen_window_moved_away_or_of_a_container_taken_apart_stays_out() {
+    let (mut d, c) = container_of(&["a", "b"], &["a", "b"], Axis::Horizontal);
+    go_fullscreen(&mut d, "b");
+    d.move_to_workspace(|w| *w == "b", 1);
+    assert_eq!(d.unpark_where(|w| *w == "b", true), None);
+    assert_eq!(leaves(&d, c), ["a"]);
+    assert!(d.float_where(|w| *w == "b").is_some());
+
+    let (mut d, c) = container_of(&["a", "b"], &["a", "b"], Axis::Horizontal);
+    go_fullscreen(&mut d, "b");
+    d.forget_parked(c);
+    assert!(!d.is_parked(|w| *w == "b"));
+    assert_eq!(
+        d.mode_after_fullscreen(|w| *w == "b"),
+        WindowMode::Maximized
+    );
+}
+
+#[test]
+fn closing_a_fullscreen_window_leaves_the_container_alone() {
+    let (mut d, c) = container_of(&["a", "b"], &["a", "b"], Axis::Horizontal);
+    go_fullscreen(&mut d, "b");
+    d.remove_where(|w| *w == "b");
+    assert_eq!(leaves(&d, c), ["a"]);
+    assert_eq!(d.whole_containers()[0].tree.len(), 1);
+}

@@ -911,3 +911,37 @@ fn insert_beside_puts_a_tree_before_or_after_a_leaf() {
     assert!(!t.insert_beside(NEW, Axis::Horizontal, TileTree::new(D), true));
     assert_eq!(t.leaves(), [A, B, C]);
 }
+
+#[test]
+fn a_leaf_goes_back_to_the_place_it_was_taken_from() {
+    let mut tree = TileTree::new(1);
+    tree.split(1, Axis::Horizontal, 2).unwrap();
+    tree.split(2, Axis::Vertical, 3).unwrap();
+    tree.split(1, Axis::Vertical, 4).unwrap();
+    tree.resize(1, Edge::Right, 300, (0, 0, 1000, 800), 10, 50);
+    tree.resize(3, Edge::Top, 200, (0, 0, 1000, 800), 10, 50);
+    for window in tree.leaves() {
+        let mut other = tree.clone();
+        let slot = other.slot(window).unwrap();
+        other.remove(window);
+        assert!(other.put_back(window, &slot));
+        assert_eq!(other, tree, "{window}");
+        assert!(!other.put_back(window, &slot), "it is there already");
+    }
+}
+
+#[test]
+fn a_leaf_whose_neighbour_is_gone_goes_beside_the_next_one() {
+    let mut tree = TileTree::new(1);
+    tree.split(1, Axis::Horizontal, 2).unwrap();
+    tree.split(2, Axis::Vertical, 3).unwrap();
+    let slot = tree.slot(3).unwrap();
+    tree.remove(3);
+    tree.remove(2);
+    assert!(tree.put_back(3, &slot));
+    assert_eq!(tree.leaves(), [1, 3]);
+    let mut stranger = TileTree::new(9);
+    assert!(!stranger.put_back(3, &slot));
+    assert_eq!(stranger.leaves(), [9]);
+    assert!(tree.slot(7).is_none());
+}

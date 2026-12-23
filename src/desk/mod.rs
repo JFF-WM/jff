@@ -11,6 +11,7 @@
 
 pub mod container;
 pub mod layout_store;
+mod parked;
 pub mod session_store;
 
 use std::collections::HashMap;
@@ -21,6 +22,8 @@ use std::time::Duration;
 pub use container::{
     Container, ContainerError, ContainerId, Group, LayoutApplied, TabView, WindowId,
 };
+
+pub use parked::{Parked, WholeContainer};
 
 use crate::primitives::container_drop::{
     axis_for, in_rect, snapped_is_first, split_axis, LeafDrop,
@@ -97,6 +100,8 @@ pub struct Entry<W> {
     /// those of its container, and its `pos` is derived from the container's tree
     /// ([`Desk::tile_container`]).
     pub container: Option<ContainerId>,
+    /// Where a fullscreen window goes back to in a container, see [`Desk::park_where`].
+    pub parked: Option<Box<Parked>>,
     /// Set while the window is out of sight on purpose (minimized, or put away in the
     /// scratchpad): the number says how recently, higher is later. It keeps its workspace and
     /// monitor, but is not shown, drawn or reachable, see [`Desk::is_visible`].
@@ -311,6 +316,7 @@ impl<W> Desk<W> {
             output: output.to_owned(),
             id,
             container: None,
+            parked: None,
             hidden: None,
             scratch: false,
             opacity: 1.0,
@@ -902,6 +908,9 @@ impl<W> Desk<W> {
         if mode == WindowMode::Fullscreen && e.mode != WindowMode::Fullscreen {
             e.before_fullscreen = e.mode;
         }
+        if mode != WindowMode::Fullscreen {
+            e.parked = None;
+        }
         e.mode = mode;
         e.pos = area_pos;
         true
@@ -910,6 +919,7 @@ impl<W> Desk<W> {
     pub fn float_where(&mut self, pred: impl Fn(&W) -> bool) -> Option<(i32, i32)> {
         let e = self.entries.iter_mut().find(|e| pred(&e.window))?;
         let (pos, size) = e.restore.take()?;
+        e.parked = None;
         e.pos = pos;
         e.mode = WindowMode::Floating;
         e.before_fullscreen = WindowMode::Floating;
@@ -918,6 +928,7 @@ impl<W> Desk<W> {
 
     pub fn float_in_place_where(&mut self, pred: impl Fn(&W) -> bool) -> Option<(Pos, (i32, i32))> {
         let e = self.entries.iter_mut().find(|e| pred(&e.window))?;
+        e.parked = None;
         e.mode = WindowMode::Floating;
         e.before_fullscreen = WindowMode::Floating;
         e.restore.take()
@@ -1534,6 +1545,7 @@ impl<W> Desk<W> {
             }
         }
         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == new) {
+            entry.parked = None;
             entry.mode = WindowMode::Floating;
             entry.before_fullscreen = WindowMode::Floating;
             entry.restore = None;

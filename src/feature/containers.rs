@@ -1586,6 +1586,7 @@ impl JffState {
     fn dissolve_container(&mut self, id: ContainerId, keep: &Window) {
         // The windows come back as a container later: remember how this one is arranged.
         self.remember_container_layout(id);
+        self.desk.forget_parked(id);
         let members: Vec<Window> = self
             .desk
             .members(id)
@@ -1954,6 +1955,45 @@ impl JffState {
         if let Some(window) = next {
             self.focus_window(&window);
         }
+    }
+
+    /// `window` is fullscreen, out of its container, and gets the mode `target`: put it back
+    /// where it was and return true. Returns false when it has no container to go back to, the
+    /// caller goes on as for any window then.
+    pub(crate) fn leave_fullscreen_to_container(
+        &mut self,
+        window: &Window,
+        target: WindowMode,
+    ) -> bool {
+        if !self.desk.is_parked(|w| w == window) {
+            return false;
+        }
+        match target {
+            WindowMode::Fullscreen => return false,
+            // A member is never maximized, and asking for it does not end fullscreen. Still
+            // answered with a configure, as the protocol requires.
+            WindowMode::Maximized => {
+                if let Some(toplevel) = window
+                    .toplevel()
+                    .filter(|toplevel| toplevel.is_initial_configure_sent())
+                {
+                    toplevel.send_configure();
+                }
+                return true;
+            }
+            WindowMode::Floating | WindowMode::Snapped(_) => {}
+        }
+        let monitor = self.rect_for_window(
+            self.desk.pos_of(|w| w == window).unwrap_or_default(),
+            window.geometry().size.into(),
+        );
+        let focused = self.focused_window.as_ref() == Some(window);
+        let Some(id) = self.desk.unpark_where(|w| w == window, focused) else {
+            return false;
+        };
+        self.tile_and_configure(id, self.container_area(monitor));
+        tracing::info!("window back in container {}", id.get());
+        true
     }
 
     /// Carry out a maximize or a put back (`target`) for `window` when it is a member of a
