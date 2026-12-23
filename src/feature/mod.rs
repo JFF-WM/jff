@@ -31,6 +31,7 @@ pub mod portals;
 pub mod power;
 pub mod screenshot;
 pub mod spell;
+pub mod startup;
 pub mod stash;
 pub mod stats;
 pub mod tabs;

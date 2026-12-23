@@ -114,6 +114,7 @@ impl CompositorHandler for JffState {
 
         // The stats overlay counts the frames of the window it follows (one bool when off).
         self.stats_commit(surface, &root);
+        self.startup_commit(surface);
         // Windows with `content-frame-rate "auto"` time their commits (one bool when none).
         self.auto_rate_commit(surface, &root);
 
@@ -204,6 +205,7 @@ impl SecurityContextHandler for JffState {
                 let data = ClientState {
                     pidfd: crate::protocol::ext_foreign_toplevel_pidfd::peer_pidfd(&stream),
                     security_context: Some(security_context.clone()),
+                    start: Some(crate::feature::startup::ClientStart::of(&stream)),
                     ..ClientState::default()
                 };
                 if let Err(err) = state.display_handle.insert_client(stream, Arc::new(data)) {

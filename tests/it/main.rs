@@ -72,6 +72,7 @@ mod screenshot_area;
 mod screenshot_capture;
 mod screenshot_save;
 mod scroll_steps;
+mod startup;
 mod stats;
 mod suspend;
 mod swipe;

@@ -52,6 +52,7 @@ pub mod region;
 pub mod scroll_steps;
 pub mod spell_dict;
 pub mod spell_text;
+pub mod startup;
 pub mod stats;
 pub mod suggest_picker;
 pub mod suspend;

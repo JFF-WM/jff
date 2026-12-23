@@ -39,6 +39,7 @@ use std::time::Duration;
 
 use super::color::{ImageDescription, NamedPrimaries, NamedTf, TransferFunction};
 use super::gpu_load::GpuLoad;
+use super::startup::{Startup, StartupInfo};
 
 /// The span rates are counted over.
 pub const RATE_SPAN: Duration = Duration::from_secs(1);
@@ -774,6 +775,9 @@ pub struct Snapshot {
     /// stamped flips to tell by, and with VRR.
     pub tearing: Option<TearingSummary>,
 
+    /// How long the window's app took to start.
+    pub startup: Option<StartupInfo>,
+
     // what the client asked for
     pub fullscreen: bool,
     pub wants_tearing: bool,
@@ -1245,6 +1249,77 @@ fn cursor_row(s: &Snapshot) -> Row {
     }
 }
 
+/// The startup of an app in one line, for the log.
+pub fn startup_text(s: &Startup) -> String {
+    let rows = startup_rows(&StartupInfo::First(*s));
+    let values: Vec<String> = rows.into_iter().map(|row| row.value).collect();
+    values.join(", ")
+}
+
+fn startup_rows(info: &StartupInfo) -> Vec<Row> {
+    let startup = match info {
+        StartupInfo::First(startup) => startup,
+        StartupInfo::AlreadyRunning => {
+            return vec![row(
+                "Window",
+                "not measured: the app was already running",
+                Tone::Neutral,
+            )]
+        }
+        StartupInfo::X11 => {
+            return vec![row("Window", "not measured for X11 windows", Tone::Neutral)]
+        }
+    };
+    let Some(total) = startup.total() else {
+        return Vec::new();
+    };
+    let whole = |d: Duration| format!("{:.0} ms", d.as_secs_f64() * 1000.0);
+    let from = if startup.launched.is_some() {
+        "launch"
+    } else {
+        "connecting"
+    };
+    let to = if startup.on_screen.is_some() {
+        "screen"
+    } else {
+        "first frame"
+    };
+    let mut rows = vec![row(
+        "Window",
+        format!("{} from {from} to {to}", whole(total)),
+        Tone::Neutral,
+    )];
+    let steps: Vec<String> = [
+        (startup.connecting(), "to connect"),
+        (startup.drawing(), "to first frame"),
+        (startup.presenting(), "to screen"),
+    ]
+    .into_iter()
+    .filter_map(|(time, what)| Some(format!("{} {what}", whole(time?))))
+    .collect();
+    rows.push(row("Steps", steps.join(" + "), Tone::Neutral));
+    rows
+}
+
+fn json_startup(info: &Option<StartupInfo>) -> String {
+    let Some(StartupInfo::First(s)) = info else {
+        return "null".to_owned();
+    };
+    let ms = |d: Option<Duration>| {
+        d.map_or("null".to_owned(), |d| {
+            format!("{:.2}", d.as_secs_f64() * 1000.0)
+        })
+    };
+    format!(
+        "{{\"total_ms\":{},\"connect_ms\":{},\"first_frame_ms\":{},\"screen_ms\":{},\"launched_by_jff\":{}}}",
+        ms(s.total()),
+        ms(s.connecting()),
+        ms(s.drawing()),
+        ms(s.presenting()),
+        s.by_jff
+    )
+}
+
 /// The lines of the overlay, in groups: the frame rates, what the client asked for, what the
 /// compositor decided and what the hardware did.
 pub fn sections(s: &Snapshot) -> Vec<Section> {
@@ -1306,6 +1381,14 @@ pub fn sections(s: &Snapshot) -> Vec<Section> {
         title: "Latency",
         rows: latency_rows(s),
     });
+
+    // ---- app startup --------------------------------------------------------------------
+    if let Some(info) = &s.startup {
+        out.push(Section {
+            title: "Startup",
+            rows: startup_rows(info),
+        });
+    }
 
     // ---- what the frames cost jff -------------------------------------------------------
     out.push(Section {
@@ -1743,7 +1826,7 @@ pub fn to_json(s: &Snapshot) -> String {
         )
     });
     format!(
-        "{{\"app_id\":{},\"output\":{},\"client\":{},\"shown\":{},\"display_hz\":{:.2},\"cost\":{},\"gpu\":{},\"sync\":{},\"latency\":{},\"blame\":{},\
+        "{{\"app_id\":{},\"output\":{},\"client\":{},\"shown\":{},\"display_hz\":{:.2},\"cost\":{},\"gpu\":{},\"sync\":{},\"latency\":{},\"startup\":{},\"blame\":{},\
          \"client_asked\":{{\"fullscreen\":{},\"tearing\":{},\"game\":{},\"content\":{},\"buffer\":{},\"buffer_modifier\":{},\"sync_protocols\":{},\"buffer_size\":{},\"window_size\":{},\"colors\":{}}},\
          \"compositor\":{{\"path\":\"{}\",\"reason\":{},\"scanout_without_overlay\":{},\"allow_tearing\":{},\"adaptive_sync_policy\":{},\"cursor\":{}}},\
          \"hardware\":{{\"vrr\":\"{}\",\"hdr\":{},\"async_flip\":{},\"tearing_observed\":{},\"content_type_game\":{},\"content_type\":{}}}}}",
@@ -1756,6 +1839,7 @@ pub fn to_json(s: &Snapshot) -> String {
         json_gpu(&s.gpu),
         json_sync(&s.sync),
         json_latency(&s.latency),
+        json_startup(&s.startup),
         match blame(s) {
             Some(Blame::Compositor) => "\"compositor\"",
             Some(Blame::Client) => "\"client\"",

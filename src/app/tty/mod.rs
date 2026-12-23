@@ -449,6 +449,7 @@ fn stats_snapshot(
         display_hz: 0.0,
         cost: None,
         gpu: Vec::new(),
+        startup: crate::feature::startup::info(surface),
         sync: None,
         latency: None,
         tearing: None,

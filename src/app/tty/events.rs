@@ -126,9 +126,11 @@ impl JffState {
             Err(err) => tracing::warn!("error marking frame as submitted: {err}"),
         }
         let output = lit.output.clone();
+        let shown_at = lit.last_vblank.unwrap_or_default();
         if std::mem::take(&mut lit.locked_frame) {
             self.session_lock.presented_locked(&output);
         }
+        self.startup_on_screen(&output.name(), shown_at);
         // the frame is on screen, so clients waiting on a fifo barrier may commit again
         self.release_fifo_barriers(&output);
 

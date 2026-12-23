@@ -513,6 +513,7 @@ impl JffState {
             // A new cycle starts: each surface gets one callback per cycle, which keeps a client
             // that commits without damage from spinning.
             advance_frame_sequence(&output);
+            self.startup_drawn(&output);
             self.image_copy.output_drawn(&output);
             self.wlr_screencopy.output_drawn(&output);
             self.send_frame_callbacks(&output);
@@ -728,6 +729,7 @@ impl JffState {
                 redraw_needed: false,
             };
             advance_frame_sequence(&output);
+            self.startup_drawn(&output);
             self.image_copy.output_drawn(&output);
             self.wlr_screencopy.output_drawn(&output);
             self.send_frame_callbacks(&output);

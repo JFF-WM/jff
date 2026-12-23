@@ -69,7 +69,8 @@
 //! stats                      what happened to the focused window on its way to the screen, as
 //!                            JSON (client, shown and display frame rates, what the frames cost
 //!                            jff against the refresh interval, sync, commit-to-screen latency
-//!                            and drift from the predicted vblank, the buffer's format and
+//!                            and drift from the predicted vblank, how long the app took to start,
+//!                            the buffer's format and
 //!                            modifier, whether the client uses fifo, commit timing or explicit
 //!                            sync, VRR, HDR,
 //!                            direct scanout and why not). Starts counting for 10 seconds after

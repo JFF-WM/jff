@@ -218,8 +218,10 @@ pub(crate) fn spawn_detached_pid(argv: &[String], cwd: Option<&str>) -> std::io:
     if let Some(dir) = cwd.filter(|dir| Path::new(dir).is_dir()) {
         command.current_dir(dir);
     }
+    let at = crate::protocol::presentation::monotonic_now();
     let mut child = command.spawn()?;
     let pid = child.id();
+    crate::feature::startup::note_launch(pid, at);
     // Nobody else waits for it, a child that exits unwatched becomes a zombie until the
     // compositor does.
     let reaper = std::thread::Builder::new()

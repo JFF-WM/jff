@@ -77,6 +77,7 @@ impl XdgShellHandler for JffState {
         // The first configure waits for the app's first commit (`send_initial_configure`): an
         // app that asks for its window to be restored does so before that, and the restored
         // state has to be in the first configure.
+        self.startup_new_window(surface.wl_surface());
         let window = Window::new_wayland_window(surface);
         self.assign_window_id(&window);
         // New windows open on the monitor the pointer is on, on the workspace it shows.

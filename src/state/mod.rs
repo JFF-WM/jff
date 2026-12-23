@@ -246,6 +246,8 @@ pub struct JffState {
     pub layout_memory: crate::primitives::layout_memory::LayoutMemory<crate::desk::WindowId>,
     /// The stats overlay and its counters (`toggle-stats`, see `feature/stats.rs`).
     pub stats: crate::feature::stats::StatsOverlay,
+    /// First windows of apps that are not on the screen yet, for their startup time.
+    pub openings: Vec<crate::feature::startup::Opening>,
     /// Windows with `content-frame-rate "auto"` (see `feature/auto_rate.rs`).
     pub auto_rate: crate::feature::auto_rate::AutoRate,
     /// The screen magnifier (`zoom-in`, see `feature/zoom.rs`).
@@ -808,6 +810,7 @@ impl JffState {
             freezer: crate::feature::freeze::Freezer::default(),
             layout_memory: crate::primitives::layout_memory::LayoutMemory::default(),
             stats: crate::feature::stats::StatsOverlay::new(),
+            openings: Vec::new(),
             auto_rate: crate::feature::auto_rate::AutoRate::default(),
             zoom: crate::feature::zoom::ZoomState::new(),
             app_index: crate::feature::app_index::AppIndex::new(),
@@ -940,6 +943,7 @@ impl JffState {
             // Taken now, from the socket, so the pid can't have been reused yet.
             pidfd: crate::protocol::ext_foreign_toplevel_pidfd::peer_pidfd(&stream),
             single_output,
+            start: Some(crate::feature::startup::ClientStart::of(&stream)),
             ..ClientState::default()
         };
         if let Err(err) = self.display_handle.insert_client(stream, Arc::new(data)) {
@@ -962,6 +966,8 @@ pub struct ClientState {
     /// `JFF_SINGLE_OUTPUT` in its environment (or Wine, with `wine-single-output`) has no
     /// other monitor to open on. `None` for everybody else, they see all of them.
     pub single_output: Option<String>,
+    /// When its process started and it connected.
+    pub start: Option<crate::feature::startup::ClientStart>,
 }
 
 /// What a client's `JFF_SINGLE_OUTPUT` asks for.
@@ -1188,7 +1194,7 @@ fn geom_intersects(area: (i32, i32, i32, i32), output: &Output) -> bool {
     crate::primitives::layout::intersects(area, crate::feature::outputs::output_rect(output))
 }
 
-fn is_window_for(window: &Window, surface: &WlSurface) -> bool {
+pub(crate) fn is_window_for(window: &Window, surface: &WlSurface) -> bool {
     window
         .toplevel()
         .map(|t| t.wl_surface() == surface)

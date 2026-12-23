@@ -129,6 +129,7 @@ fn snapshot() -> Snapshot {
         display_hz: 144.0,
         cost: None,
         gpu: Vec::new(),
+        startup: None,
         sync: None,
         latency: None,
         tearing: None,
@@ -1332,4 +1333,25 @@ fn the_gpu_is_in_the_json() {
     s.gpu[0].engines = None;
     let json = to_json(&s);
     assert!(json.contains("\"busy_percent\":null") && json.contains("\"jff_engine_share\":null"));
+}
+
+#[test]
+fn the_startup_of_the_app_is_shown_and_in_the_json() {
+    use jff_wm::primitives::startup::{Startup, StartupInfo};
+    let mut s = snapshot();
+    assert!(to_json(&s).contains("\"startup\":null"));
+    s.startup = Some(StartupInfo::First(Startup {
+        launched: Some(ms(1000)),
+        by_jff: false,
+        connected: ms(1120),
+        first_frame: Some(ms(1400)),
+        on_screen: Some(ms(1412)),
+    }));
+    assert_eq!(find(&s, "Window").value, "412 ms from launch to screen");
+    assert!(to_json(&s).contains(
+        "\"startup\":{\"total_ms\":412.00,\"connect_ms\":120.00,\"first_frame_ms\":280.00,\
+         \"screen_ms\":12.00,\"launched_by_jff\":false}"
+    ));
+    s.startup = Some(StartupInfo::AlreadyRunning);
+    assert!(find(&s, "Window").value.contains("already running"));
 }

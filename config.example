@@ -1095,7 +1095,8 @@ window-rule { match app-id="kitty"; opacity 0.9; }
 //                                 through logind. With no panel the monitor under the pointer is set over DDC/CI with `ddcutil`
 //                                 (needs ddcutil and read/write access to /dev/i2c-*).
 //   toggle-stats                  show or hide "statistics for nerds" for the focused window: client / shown /
-//                                 display FPS, frame sync (vsync, VRR, tearing), HDR, direct scanout and why not.
+//                                 display FPS, frame sync (vsync, VRR, tearing), HDR, direct scanout and why not,
+//                                 and how long its app took from the launch to its first window on screen.
 //                                 While shown the window is composited (the overlay is drawn over it), so direct
 //                                 scanout and tearing are off, and the overlay says so. `jff msg stats` reads the
 //                                 same numbers without drawing anything.

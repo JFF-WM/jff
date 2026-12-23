@@ -753,6 +753,12 @@ impl JffState {
 
         if let Some(output) = self.outputs.first().cloned() {
             advance_frame_sequence(&output);
+            // no vblank to wait for: submitted is as good as shown
+            self.startup_drawn(&output);
+            self.startup_on_screen(
+                &output.name(),
+                crate::protocol::presentation::monotonic_now(),
+            );
             self.send_frame_callbacks(&output);
             self.release_fifo_barriers(&output);
         }

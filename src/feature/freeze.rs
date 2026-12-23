@@ -834,7 +834,7 @@ impl JffState {
 
     /// Whether `surface` belongs to the connection of jff's X11 bridge (xwayland-satellite),
     /// which carries every X11 window.
-    fn surface_client_is_bridge(&self, surface: &WlSurface) -> bool {
+    pub(crate) fn surface_client_is_bridge(&self, surface: &WlSurface) -> bool {
         surface
             .client()
             .and_then(|client| client.get_credentials(&self.display_handle).ok())
