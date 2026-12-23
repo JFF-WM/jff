@@ -61,6 +61,7 @@ use smithay::wayland::shell::wlr_layer::Layer;
 
 use crate::config;
 use crate::desk::{ContainerId, WindowMode};
+use crate::feature::app_icons::Icon;
 use crate::feature::osd::{
     draw_text, half_line, over, sd_round_box, text_width, toplevel_names, Fonts, Picture, Pixel,
     SHADOW,
@@ -122,6 +123,10 @@ const GLASS_RIM: [f32; 4] = [1.0, 1.0, 1.0, 0.16];
 const GLASS_RIM_WIDTH: i32 = 8;
 /// Room around each window of a container.
 const GLASS_PAD: i32 = 7;
+/// Height of the title bar on top of each window.
+const GLASS_BAR: i32 = 32;
+/// Most painted title bars remembered.
+const MAX_BARS: usize = 64;
 const GLASS_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
 const GLASS_SHADOW_REACH: i32 = 44;
 /// How far down the shadow falls, as a fraction of its reach.
@@ -453,6 +458,10 @@ pub struct Overview {
     /// A second copy of each of `badges`, with its own render id, for the icon being carried:
     /// it moves alone, while the shared copy sits still on the other thumbnails of its app.
     carry_badges: HashMap<(String, u64), MemoryRenderBuffer>,
+    /// The icon and the name of the app of each of `badges`, for the title bars.
+    app_faces: HashMap<(String, u64), (Option<Arc<Icon>>, String)>,
+    /// The painted title bars, by what is on them.
+    bars: HashMap<u64, MemoryRenderBuffer>,
     /// The icon of the dragged thumbnail moving to its centre.
     carry: Carry,
     /// When the slide from the previous workspace started and how far sideways it began.
@@ -577,6 +586,16 @@ struct TabStripPlan {
     alpha: f32,
 }
 
+/// The title bar of a floating window.
+struct BarPlan {
+    /// `None` while the icons are not there yet.
+    picture: Option<MemoryRenderBuffer>,
+    /// Height on screen now.
+    height: i32,
+    /// How much the picture is shrunk or grown.
+    zoom: f64,
+}
+
 /// What a renderer needs for one frame of the overview.
 pub struct OverviewPlan {
     /// The monitor showing the overview. Others draw as usual.
@@ -655,6 +674,8 @@ pub struct OverviewPlan {
     outline: (i32, [f32; 4]),
     /// The windows float, see `Overview::glass`.
     glass: bool,
+    /// The title bar of each of `thumbs` (same order). Empty without `glass`.
+    bars: Vec<BarPlan>,
     highlight: Id,
 }
 
@@ -1636,6 +1657,7 @@ fn overview_arrangement(
     let mut cells = Vec::new();
     for (item, slot) in items.iter().zip(slots) {
         match item {
+            Item::Window(i) if ov.glass() => thumbs[*i] = overview::framed(slot, 0, GLASS_BAR),
             Item::Window(i) => thumbs[*i] = slot,
             Item::Group(g) => {
                 let group = &groups[*g];
@@ -1644,7 +1666,7 @@ fn overview_arrangement(
                     container_view::leaf_thumbs(slot, group.area, &rects, !group.label.is_empty());
                 for ((leaf, _), thumb) in group.leaves.iter().zip(inside) {
                     let thumb = if ov.glass() {
-                        overview::framed(thumb, GLASS_PAD, 0)
+                        overview::framed(thumb, GLASS_PAD, GLASS_BAR)
                     } else {
                         thumb
                     };

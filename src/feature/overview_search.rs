@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 use crate::feature::app_icons::{Icon, ICON_PX};
 use crate::feature::osd::{
-    draw_text, half_line, over, sd_round_box, smoothstep, text_width, Fonts, Picture, Pixel, SHADOW,
+    draw_text, elide, half_line, over, sd_round_box, smoothstep, text_width, Fonts, Picture, Pixel,
+    SHADOW,
 };
 
 /// Width of the search box and the list, as long as the monitor is wide enough.
@@ -591,6 +592,234 @@ pub fn paint_close_button(body: i32, hot: bool) -> Picture {
         }
     }
     into_picture(canvas, side, side)
+}
+
+/// What a title bar looks like, besides what it says.
+#[derive(Clone, Copy)]
+pub struct BarLook {
+    pub width: i32,
+    pub height: i32,
+    /// Of the two corners at the top.
+    pub radius: i32,
+    /// Fill of the selected window's bar, `None` for the dark one of the others.
+    pub fill: Option<[f32; 4]>,
+    /// Colour of the dot of a window that asked for attention.
+    pub urgent: Option<[f32; 4]>,
+    /// The pointer is on the close button.
+    pub hot: bool,
+}
+
+impl BarLook {
+    /// For the cache of painted bars.
+    pub fn key(&self) -> impl std::hash::Hash {
+        (
+            self.width,
+            self.height,
+            self.radius,
+            self.fill.map(|c| c.map(f32::to_bits)),
+            self.urgent.map(|c| c.map(f32::to_bits)),
+            self.hot,
+        )
+    }
+}
+
+/// `title` without the app's own `name` at its end, which the bar shows in front of it.
+pub fn bar_title<'a>(name: &str, title: &'a str) -> &'a str {
+    let title = title.trim();
+    if name.is_empty() {
+        return title;
+    }
+    match title.strip_suffix(name) {
+        Some("") => "",
+        Some(rest) => {
+            let cut = rest
+                .trim_end()
+                .trim_end_matches(['-', '\u{2013}', '\u{2014}', '|', '\u{b7}']);
+            if cut.len() == rest.trim_end().len() {
+                title
+            } else {
+                cut.trim_end()
+            }
+        }
+        None => title,
+    }
+}
+
+const BAR_PX: f32 = 14.0;
+const BAR_ICON: i32 = 18;
+
+/// `icon` shrunk to `side` px at (`x`, `y`).
+fn blit_icon_small(canvas: &mut [Pixel], cw: i32, x: i32, y: i32, side: i32, icon: &Icon) {
+    let step = ICON_PX as f32 / side as f32;
+    for py in 0..side {
+        for px in 0..side {
+            let span = |at: i32| {
+                let from = (at as f32 * step) as i32;
+                from..((((at + 1) as f32) * step).ceil() as i32).clamp(from + 1, ICON_PX)
+            };
+            let (mut sum, mut count) = ([0.0f32; 4], 0.0f32);
+            for iy in span(py) {
+                for ix in span(px) {
+                    let i = ((iy * ICON_PX + ix) * 4) as usize;
+                    let Some(c) = icon.rgba.get(i..i + 4) else {
+                        continue;
+                    };
+                    let a = c[3] as f32 / 255.0;
+                    for (to, from) in sum.iter_mut().zip([c[0], c[1], c[2]]) {
+                        *to += from as f32 / 255.0 * a;
+                    }
+                    sum[3] += a;
+                    count += 1.0;
+                }
+            }
+            if sum[3] > 0.0 {
+                let rgb = [sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3]];
+                if let Some(pixel) = canvas.get_mut(((y + py) * cw + x + px) as usize) {
+                    over(pixel, rgb, sum[3] / count);
+                }
+            }
+        }
+    }
+}
+
+/// The title bar of a floating window: icon, app, title and a close button.
+pub fn paint_bar(
+    fonts: Option<&Fonts>,
+    icon: Option<&Icon>,
+    name: &str,
+    title: &str,
+    look: BarLook,
+) -> Picture {
+    let (w, h) = (look.width.max(1), look.height.max(1));
+    let mut canvas: Vec<Pixel> = vec![[0.0; 4]; (w * h) as usize];
+    let (fill, alpha) = match look.fill {
+        Some([r, g, b, _]) => ([r, g, b], 1.0),
+        None => (FILL, 0.92),
+    };
+    let light = 0.299 * fill[0] + 0.587 * fill[1] + 0.114 * fill[2] > 0.55;
+    let ink = if light { [0.10, 0.10, 0.11] } else { TEXT };
+    let radius = look.radius.clamp(0, h.min(w / 2)) as f32;
+    // Twice as tall as it is, so the corners at the bottom are out of the picture.
+    let (half_w, tall) = (w as f32 / 2.0, h as f32);
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let d = sd_round_box(fx, fy, half_w, tall, half_w, tall, radius);
+            over(
+                &mut canvas[(y * w + x) as usize],
+                fill,
+                (0.5 - d).clamp(0.0, 1.0) * alpha,
+            );
+        }
+    }
+
+    let middle = h as f32 / 2.0;
+    // The close button.
+    let cross = (w as f32 - middle, middle);
+    let strength = if look.hot { 1.0 } else { 0.65 };
+    if w >= 2 * h {
+        for y in 0..h {
+            for x in (w - h)..w {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let pixel = &mut canvas[(y * w + x) as usize];
+                let mut color = ink;
+                if look.hot {
+                    let d = ((fx - cross.0).powi(2) + (fy - cross.1).powi(2)).sqrt();
+                    over(pixel, CLOSE_HOT, (tall * 0.34 + 0.5 - d).clamp(0.0, 1.0));
+                    color = [1.0; 3];
+                }
+                let arm = 4.5;
+                for flip in [1.0f32, -1.0] {
+                    let d = distance_to_segment(
+                        fx,
+                        fy,
+                        (cross.0 - arm, cross.1 - arm * flip),
+                        (cross.0 + arm, cross.1 + arm * flip),
+                    );
+                    over(pixel, color, (1.2 - d).clamp(0.0, 1.0) * strength);
+                }
+            }
+        }
+    }
+
+    let mut x = 10;
+    let end = w - h;
+    if let Some(color) = look.urgent.filter(|_| x + 14 < end) {
+        let [r, g, b, _] = color;
+        disc(&mut canvas, w, h, x as f32 + 4.0, middle, 4.0, [r, g, b]);
+        x += 16;
+    }
+    if x + BAR_ICON < end {
+        let centre = x as f32 + BAR_ICON as f32 / 2.0;
+        if let Some(icon) = icon {
+            blit_icon_small(&mut canvas, w, x, (h - BAR_ICON) / 2, BAR_ICON, icon);
+        } else {
+            let color = BADGES[name.chars().map(|c| c as usize).sum::<usize>() % BADGES.len()];
+            disc(
+                &mut canvas,
+                w,
+                h,
+                centre,
+                middle,
+                BAR_ICON as f32 / 2.0,
+                color,
+            );
+            if let (Some(f), Some(first)) = (fonts, name.chars().find(|c| c.is_alphanumeric())) {
+                let first = first.to_uppercase().to_string();
+                let left = centre - text_width(&f.medium, &first, 11.0) / 2.0;
+                let base = middle + half_line(&f.medium, 11.0);
+                draw_text(
+                    &mut canvas,
+                    w,
+                    h,
+                    &f.medium,
+                    &first,
+                    11.0,
+                    left,
+                    base,
+                    [1.0; 3],
+                );
+            }
+        }
+        x += BAR_ICON + 8;
+    }
+    let Some(fonts) = fonts else {
+        return into_picture(canvas, w, h);
+    };
+    let title = bar_title(name, title);
+    let baseline = middle + half_line(&fonts.medium, BAR_PX);
+    let room = (end - x) as f32;
+    let name = if name.is_empty() { title } else { name };
+    let shown = elide(name, room, |text| text_width(&fonts.medium, text, BAR_PX));
+    draw_text(
+        &mut canvas,
+        w,
+        h,
+        &fonts.medium,
+        &shown,
+        BAR_PX,
+        x as f32,
+        baseline,
+        ink,
+    );
+    let after = x as f32 + text_width(&fonts.medium, &shown, BAR_PX) + 9.0;
+    let left = end as f32 - after;
+    if title != name && left > 24.0 {
+        let soft = |i: usize| ink[i] * 0.62 + fill[i] * 0.38;
+        let shown = elide(title, left, |text| text_width(&fonts.regular, text, BAR_PX));
+        draw_text(
+            &mut canvas,
+            w,
+            h,
+            &fonts.regular,
+            &shown,
+            BAR_PX,
+            after,
+            baseline,
+            [soft(0), soft(1), soft(2)],
+        );
+    }
+    into_picture(canvas, w, h)
 }
 
 /// The badge of a window that asked for attention, on its thumbnail: the close button's dark disc

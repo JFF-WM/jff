@@ -70,7 +70,23 @@ impl JffState {
             .as_ref()
             .filter(|ov| ov.shows_close_button())?;
         let selected = ov.selected.clone()?;
+        let glass = ov.glass();
         let slots = self.overview_slots();
+        if glass {
+            // Every title bar has one.
+            return slots
+                .into_iter()
+                .filter(|(_, thumb)| {
+                    let rect = overview::bar_close_rect(thumb.rect(), GLASS_BAR);
+                    layout::contains(rect, (p.x, p.y))
+                })
+                .map(|(window, _)| window)
+                .find(|window| {
+                    self.desk
+                        .find_by(|w| w == window)
+                        .is_some_and(|entry| !self.desk.inactive_tab(entry))
+                });
+        }
         let (_, thumb) = slots.iter().find(|(window, _)| *window == selected)?;
         let rect = overview::close_rect(thumb.rect())?;
         layout::contains(rect, (p.x, p.y)).then_some(selected)
@@ -79,7 +95,15 @@ impl JffState {
     /// The window whose thumbnail is under `p`.
     pub(super) fn overview_hit(&self, p: Point<f64, Logical>) -> Option<Window> {
         let slots = self.overview_slots();
-        let thumbs: Vec<Thumb> = slots.iter().map(|(_, t)| *t).collect();
+        let bar = if self.overview.as_ref().is_some_and(Overview::glass) {
+            GLASS_BAR
+        } else {
+            0
+        };
+        let thumbs: Vec<Thumb> = slots
+            .iter()
+            .map(|(_, t)| overview::with_bar(*t, bar))
+            .collect();
         if let Some(i) = overview::hit_test(&thumbs, (p.x, p.y)) {
             let hit = &slots[i].0;
             // The tabs of a container all sit in one place: the hit is the shown one.

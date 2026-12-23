@@ -189,6 +189,20 @@ pub fn framed(slot: Thumb, pad: i32, bar: i32) -> Thumb {
     }
 }
 
+/// `thumb` with the title bar `bar` px tall that sits on top of it.
+pub fn with_bar(thumb: Thumb, bar: i32) -> Thumb {
+    Thumb {
+        pos: (thumb.pos.0, thumb.pos.1 - bar),
+        size: (thumb.size.0, thumb.size.1 + bar),
+        ..thumb
+    }
+}
+
+/// The close button at the right end of the title bar on top of `thumb`.
+pub fn bar_close_rect(thumb: Rect, bar: i32) -> Rect {
+    (thumb.0 + thumb.2 - bar, thumb.1 - bar, bar, bar)
+}
+
 /// Where a slide from `from` to `to` is `elapsed` into its `total` time: fast start, gentle stop.
 pub fn slide_at(from: f64, to: f64, elapsed: Duration, total: Duration) -> f64 {
     lerp(from, to, ease_out_cubic(progress(elapsed, total)))

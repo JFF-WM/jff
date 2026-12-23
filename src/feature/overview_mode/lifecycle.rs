@@ -290,6 +290,8 @@ impl JffState {
             badges: HashMap::new(),
             badges_for: (version, self.osd.fonts().is_some()),
             carry_badges: HashMap::new(),
+            app_faces: HashMap::new(),
+            bars: HashMap::new(),
             carry: Carry::new(),
             pan: None,
             stage_dim: None,

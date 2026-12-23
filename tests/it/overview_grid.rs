@@ -470,3 +470,25 @@ fn a_framed_thumb_leaves_the_room_asked_for_and_keeps_its_shape() {
     };
     assert_eq!(framed(tiny, 8, 34).size, (15, 10));
 }
+
+#[test]
+fn the_title_bar_sits_on_top_of_its_window() {
+    use jff_wm::primitives::overview_grid::{bar_close_rect, with_bar};
+    let thumb = Thumb {
+        pos: (100, 200),
+        size: (400, 300),
+        scale: 0.5,
+    };
+    assert_eq!(with_bar(thumb, 32).rect(), (100, 168, 400, 332));
+    assert_eq!(with_bar(thumb, 0), thumb);
+    assert_eq!(bar_close_rect(thumb.rect(), 32), (468, 168, 32, 32));
+}
+
+#[test]
+fn a_title_does_not_repeat_the_app_name() {
+    use jff_wm::feature::overview_search::bar_title;
+    assert_eq!(bar_title("Firefox", "News \u{2014} Firefox"), "News");
+    assert_eq!(bar_title("Firefox", "Firefox"), "");
+    assert_eq!(bar_title("Files", "My Files"), "My Files");
+    assert_eq!(bar_title("", " notes.txt "), "notes.txt");
+}

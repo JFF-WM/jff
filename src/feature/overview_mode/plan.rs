@@ -1,5 +1,7 @@
 //! Working out what the overview shows this frame: the plan the render elements are made from.
 
+use smithay::reexports::wayland_server::Resource;
+
 use super::*;
 
 impl JffState {
@@ -361,7 +363,7 @@ impl JffState {
             .and_then(|s| thumbs.iter().position(|(w, _)| w == s));
 
         let close = selected
-            .filter(|_| ov.shows_close_button())
+            .filter(|_| !glass && ov.shows_close_button())
             .and_then(|index| {
                 let rect = overview::close_rect(thumbs.get(index)?.1.rect())?;
                 let (rest, hot) = ov.close_buttons.get(&rect.2)?.clone();
@@ -377,7 +379,7 @@ impl JffState {
         let urgent = thumbs
             .iter()
             .enumerate()
-            .filter(|(_, (window, _))| window_is_urgent(window))
+            .filter(|(_, (window, _))| !glass && window_is_urgent(window))
             .filter_map(|(index, (_, thumb))| {
                 let rect = overview::urgent_rect(thumb.rect())?;
                 Some((index, ov.urgent_badges.get(&rect.2)?.clone()))
@@ -548,9 +550,14 @@ impl JffState {
             wall,
             outline: (style.selection_width, style.selection_color),
             glass,
+            bars: Vec::new(),
             highlight,
         };
-        plan.title = self.selected_title(&plan);
+        if glass {
+            plan.bars = self.title_bars(&plan);
+        } else {
+            plan.title = self.selected_title(&plan);
+        }
         Some(plan)
     }
 
@@ -598,6 +605,67 @@ impl JffState {
         Some((index, buffer.clone(), *size))
     }
 
+    /// The title bars of the floating windows, painted again only when what is on them changes.
+    /// They are painted as wide as the window ends up, and shrunk or grown with it on the way.
+    fn title_bars(&mut self, plan: &OverviewPlan) -> Vec<BarPlan> {
+        let slots = self.overview_slots();
+        let urgent_color = self.config.tabs().urgent;
+        let pointer = self.seat.get_pointer().map(|p| p.current_location());
+        let hot = pointer.and_then(|at| self.overview_close_hit(at));
+        let fonts = self.osd.fonts();
+        let Some(ov) = self.overview.as_mut() else {
+            return Vec::new();
+        };
+        if ov.bars.len() > MAX_BARS {
+            ov.bars.clear();
+        }
+        let mut bars = Vec::with_capacity(plan.thumbs.len());
+        for (i, (window, thumb)) in plan.thumbs.iter().enumerate() {
+            let width = slots
+                .iter()
+                .find(|(w, _)| w == window)
+                .map_or(thumb.size.0, |(_, slot)| slot.size.0);
+            let zoom = f64::from(thumb.size.0) / f64::from(width.max(1));
+            let title = window
+                .toplevel()
+                .map(|toplevel| toplevel_names(toplevel.wl_surface()).1)
+                .unwrap_or_default();
+            let (icon, name) = match ov.app_faces.get(&badge_key(window)) {
+                Some((icon, name)) => (icon.as_deref(), name.as_str()),
+                None => (None, ""),
+            };
+            let look = search_ui::BarLook {
+                width,
+                height: GLASS_BAR,
+                radius: plan.radius,
+                fill: (plan.selected == Some(i)).then_some(plan.outline.1),
+                urgent: window_is_urgent(window).then_some(urgent_color),
+                hot: hot.as_ref() == Some(window),
+            };
+            // The window is part of it: two bars that look the same are two pictures.
+            let key = hash_of((
+                window
+                    .toplevel()
+                    .map(|toplevel| Resource::id(toplevel.wl_surface())),
+                &title,
+                name,
+                icon.map(|icon| &icon.source),
+                look.key(),
+                fonts.is_some(),
+            ));
+            if !ov.bars.contains_key(&key) {
+                let picture = search_ui::paint_bar(fonts, icon, name, &title, look);
+                ov.bars.insert(key, buffer_of(&picture));
+            }
+            bars.push(BarPlan {
+                picture: ov.bars.get(&key).cloned(),
+                height: (f64::from(GLASS_BAR) * zoom).round() as i32,
+                zoom,
+            });
+        }
+        bars
+    }
+
     /// Paint the app icon badge of every app with a window in the overview that has none yet.
     /// The icon is the one of the installed app the window's app id belongs to, or one named
     /// like the app id, or else a lettered badge.
@@ -627,6 +695,8 @@ impl JffState {
         if ov.badges_for != stamp {
             ov.badges.clear();
             ov.carry_badges.clear();
+            ov.app_faces.clear();
+            ov.bars.clear();
             ov.badges_for = stamp;
         }
         for window in &ov.windows {
@@ -657,7 +727,9 @@ impl JffState {
                 .or(own_blurry);
             let name = entry.map_or(app_id, |entry| entry.name.as_str());
             let picture = search_ui::paint_badge(fonts, icon.as_deref(), name);
+            let face = (icon, name.to_owned());
             ov.carry_badges.insert(key.clone(), buffer_of(&picture));
+            ov.app_faces.insert(key.clone(), face);
             ov.badges.insert(key, buffer_of(&picture));
         }
     }

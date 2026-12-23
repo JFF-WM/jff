@@ -517,9 +517,13 @@ pub fn overview_elements(
             continue;
         }
         let (window, thumb) = &plan.thumbs[i];
-        close_elements(renderer, plan, i, origin, &mut out);
-        urgent_elements(renderer, plan, i, origin, &mut out);
-        badge_elements(renderer, plan, i, origin, &mut out);
+        if plan.glass {
+            bar_elements(renderer, plan, i, origin, &mut out);
+        } else {
+            close_elements(renderer, plan, i, origin, &mut out);
+            urgent_elements(renderer, plan, i, origin, &mut out);
+            badge_elements(renderer, plan, i, origin, &mut out);
+        }
         // A window the desk leaves out behind the focused container fades with the overview.
         let alpha = if plan.behind_container.contains(&i) {
             plan.cell_alpha.clamp(0.0, 1.0)
@@ -529,7 +533,7 @@ pub fn overview_elements(
         let blur = plan.blur_windows.apply(blur, &app_id_of(window));
         if plan.glass {
             let radius = glass_radius(plan, window);
-            let rounding = thumb_rounding(renderer, thumb.rect(), origin, radius);
+            let rounding = thumb_rounding(renderer, glass_rect(plan, i), origin, radius);
             thumb_elements_masked(
                 renderer, window, thumb, origin, blur, rounding, alpha, &mut out, snapshot,
             );
@@ -631,6 +635,55 @@ pub fn overview_elements(
     out
 }
 
+/// How much the title bars show. They come last and go first: near the desk's size they are blown
+/// up and lie over the windows above them.
+fn bar_alpha(plan: &OverviewPlan) -> f32 {
+    ((plan.cell_alpha - 0.7) / 0.3).clamp(0.0, 1.0)
+}
+
+/// Thumbnail `i` with its title bar. While the bar fades it counts for as much as it shows, so the
+/// corners of the window turn square under it bit by bit.
+fn glass_rect(plan: &OverviewPlan, i: usize) -> Rect {
+    let shown = bar_alpha(plan);
+    let bar = plan
+        .bars
+        .get(i)
+        .map_or(0, |bar| (bar.height as f32 * shown).round() as i32);
+    overview::with_bar(plan.thumbs[i].1, bar).rect()
+}
+
+/// Push the title bar of thumbnail `i`, right on top of it.
+fn bar_elements(
+    renderer: &mut GlesRenderer,
+    plan: &OverviewPlan,
+    i: usize,
+    origin: Point<i32, Logical>,
+    out: &mut Vec<JffElement>,
+) {
+    let (Some(bar), Some((_, thumb))) = (plan.bars.get(i), plan.thumbs.get(i)) else {
+        return;
+    };
+    let Some(picture) = &bar.picture else {
+        return;
+    };
+    let corner =
+        Point::<i32, Physical>::from((thumb.pos.0 - origin.x, thumb.pos.1 - bar.height - origin.y));
+    match MemoryRenderBufferRenderElement::from_buffer(
+        &mut *renderer,
+        corner.to_f64(),
+        picture,
+        Some(bar_alpha(plan)),
+        None,
+        None,
+        Kind::Unspecified,
+    ) {
+        Ok(element) => out.push(JffElement::ScaledMemory(
+            RescaleRenderElement::from_element(element, corner, bar.zoom),
+        )),
+        Err(err) => tracing::warn!("error drawing a title bar in the overview: {err:?}"),
+    }
+}
+
 /// Corner radius of a floating window: that of the live one, however small it is shown. One that is
 /// square on the desk (fullscreen) gets rounder as the overview opens.
 fn glass_radius(plan: &OverviewPlan, window: &Window) -> i32 {
@@ -654,12 +707,11 @@ fn glass_elements(
         return;
     }
     let faded = |[r, g, b, a]: [f32; 4]| [r, g, b, a * shown];
-    let place = |(window, thumb): &(Window, Thumb)| {
-        let rect = Rectangle::<i32, Logical>::new(
-            (thumb.pos.0 - origin.x, thumb.pos.1 - origin.y).into(),
-            thumb.size.into(),
-        );
-        (rect, glass_radius(plan, window))
+    let place = |i: usize| {
+        let (x, y, w, h) = glass_rect(plan, i);
+        let rect =
+            Rectangle::<i32, Logical>::new((x - origin.x, y - origin.y).into(), (w, h).into());
+        (rect, glass_radius(plan, &plan.thumbs[i].0))
     };
     // While a thumbnail is carried the others are hidden.
     let drawn = |i: usize| {
@@ -667,12 +719,8 @@ fn glass_elements(
             && (plan.dragged.is_none() || plan.dragged == Some(i) || plan.dragged_with.contains(&i))
     };
     let (width, color) = plan.outline;
-    if let Some(thumb) = plan
-        .selected
-        .filter(|i| drawn(*i))
-        .and_then(|i| plan.thumbs.get(i))
-    {
-        let (rect, radius) = place(thumb);
+    if let Some(i) = plan.selected.filter(|i| drawn(*i)) {
+        let (rect, radius) = place(i);
         let still = RingMotion::default();
         if width > 0 {
             out.extend(
@@ -702,8 +750,8 @@ fn glass_elements(
         margin: GLASS_SHADOW_REACH,
         paper: false,
     };
-    for (_, thumb) in plan.thumbs.iter().enumerate().filter(|(i, _)| drawn(*i)) {
-        let (rect, radius) = place(thumb);
+    for i in (0..plan.thumbs.len()).filter(|i| drawn(*i)) {
+        let (rect, radius) = place(i);
         out.extend(
             soft_ring(renderer, rect, 1, radius, faded(GLASS_EDGE), shadow).map(JffElement::Ring),
         );
@@ -1162,7 +1210,11 @@ pub fn overview_drag_elements(
             continue;
         };
         if layout::intersects(thumb.rect(), rect) {
-            badge_elements(renderer, plan, i, origin, &mut out);
+            if plan.glass {
+                bar_elements(renderer, plan, i, origin, &mut out);
+            } else {
+                badge_elements(renderer, plan, i, origin, &mut out);
+            }
             thumb_elements(
                 renderer,
                 window,
