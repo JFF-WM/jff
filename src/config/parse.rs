@@ -196,9 +196,18 @@ pub(super) fn parse_border(node: &KdlNode) -> anyhow::Result<Border> {
                 }
             }
             "color" => config.color = parse_color(&string_arg(child)?)?,
-            "focus-color" => config.focus_color = parse_color(&string_arg(child)?)?,
+            "focus-color" => {
+                let value = string_arg(child)?;
+                config.accent = value == "wallpaper";
+                if !config.accent {
+                    config.focus_color = parse_color(&value)?;
+                }
+            }
             "fade-ms" => config.fade_ms = int_arg(child, MAX_BORDER_FADE_MS)?,
-            "focus-color-2" => config.focus_color_2 = Some(parse_color(&string_arg(child)?)?),
+            "focus-color-2" => {
+                config.focus_color_2 = Some(parse_color(&string_arg(child)?)?);
+                config.accent_keeps_second = true;
+            }
             "animate" => {
                 config.animate = match string_arg(child)?.as_str() {
                     "none" => BorderAnimation::None,

@@ -327,6 +327,7 @@ border {
     width 3                    // px, 0 to 64
     color "#333567"            // unfocused windows
     focus-color "#333436"      // the focused window
+    //focus-color "wallpaper"  // ...or the strongest colors of the wallpaper, focus-color-2 too when left out
     focus-color-2 "#ff3c36"    // a second color: the focused border blends between the two
     fade-ms 300                // time to change color, 0 to 5000, 150 by default
     animate "none"             // "none" (default), spin, sweep, smoke, neon, aurora

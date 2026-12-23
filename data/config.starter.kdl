@@ -44,6 +44,7 @@ border {
     width 3
     color "#54493bff"
     focus-color "#f2eedeff"
+    // focus-color "wallpaper"   // colors taken from the wallpaper
     focus-color-2 "#865e3cff"
     fade-ms 500
     period-ms 6000

@@ -1000,6 +1000,7 @@ impl JffState {
         let Some(layer) = layer else {
             return true;
         };
+        self.accent_commit(layer.layer());
 
         let configured = with_states(root, |states| {
             states

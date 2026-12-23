@@ -1,5 +1,6 @@
 //! Pure code: no dependency on anything else in the crate.
 
+pub mod accent;
 pub mod accent_picker;
 pub mod alpha;
 pub mod app_picks;

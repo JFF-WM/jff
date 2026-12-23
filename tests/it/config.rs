@@ -706,3 +706,23 @@ fn dpms_timeout_per_output_is_off_unless_asked_for() {
         .dpms_timeout_per_output());
     assert!(Config::parse(r#"dpms-timeout-per-output "yes""#).is_err());
 }
+
+#[test]
+fn border_colours_from_the_wallpaper() {
+    let accent = [[1.0, 0.5, 0.2, 1.0], [0.2, 0.5, 1.0, 1.0]];
+    let border = |text: &str| {
+        let mut config = Config::parse(text).unwrap();
+        config.set_accent(accent);
+        config.border()
+    };
+    let both = border("border { focus-color \"wallpaper\"; }");
+    assert_eq!(both.focus_color, accent[0]);
+    assert_eq!(both.focus_color_2(), accent[1]);
+    let first = border("border { focus-color \"wallpaper\"; focus-color-2 \"#ffffff\"; }");
+    assert_eq!(first.focus_color, accent[0]);
+    assert_eq!(first.focus_color_2(), [1.0; 4]);
+    let own = border("border { focus-color \"#ffffff\"; }");
+    assert_eq!(own.focus_color, [1.0; 4]);
+    assert_eq!(own.focus_color_2, None);
+    assert!(Config::parse("border { color \"wallpaper\"; }").is_err());
+}

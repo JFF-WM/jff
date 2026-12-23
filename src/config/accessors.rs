@@ -19,6 +19,16 @@ impl Config {
         self.border
     }
 
+    /// The colours of the wallpaper, for a border that takes its focus colours from it.
+    pub fn set_accent(&mut self, [first, second]: [[f32; 4]; 2]) {
+        if self.border.accent {
+            self.border.focus_color = first;
+            if !self.border.accent_keeps_second {
+                self.border.focus_color_2 = Some(second);
+            }
+        }
+    }
+
     /// Pixels kept free on each side of a maximized window: `gaps`, but at least the border
     /// width, which is drawn outside the window and would otherwise be cut off by the screen.
     pub fn maximize_inset(&self) -> i32 {

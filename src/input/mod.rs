@@ -1651,6 +1651,7 @@ impl JffState {
                 let old_cursor = self.config.cursor().clone();
                 let old_tabs = self.config.tabs().layout;
                 self.config = config;
+                self.apply_accent();
                 crate::render::effects::rounded::set_maximize_fill(self.config.maximize_fill());
                 crate::logging::apply(self.config.log());
                 self.osd.set_family(&self.config.osd().font);

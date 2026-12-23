@@ -228,6 +228,8 @@ pub struct JffState {
     pub osd: crate::feature::osd::Osd,
     /// The strips of the containers shown as tabs (`feature/tabs.rs`).
     pub tab_strips: crate::feature::tabs::TabStrips,
+    /// The border colours taken from the wallpaper (`feature/accent.rs`).
+    pub accent: crate::feature::accent::Accent,
     /// Scroll over a tab strip not yet turned into a tab change (`feature/tabs.rs`, `tab_scroll`).
     pub tab_scroll_acc: crate::primitives::scroll_steps::ScrollSteps,
     /// The accent popup, drawn by the compositor (see `feature/key_popup.rs`).
@@ -805,6 +807,7 @@ impl JffState {
             tile_carry: None,
             osd: crate::feature::osd::Osd::new(config.osd().font.clone()),
             tab_strips: crate::feature::tabs::TabStrips::default(),
+            accent: Default::default(),
             tab_scroll_acc: Default::default(),
             key_popup: crate::feature::key_popup::KeyPopup::default(),
             spell,

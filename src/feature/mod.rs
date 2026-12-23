@@ -1,5 +1,6 @@
 //! User-visible features.
 
+pub mod accent;
 pub mod app_icons;
 pub mod app_index;
 pub mod app_restore;
