@@ -1664,7 +1664,11 @@ impl JffState {
                 let old_input = self.config.input().clone();
                 let old_cursor = self.config.cursor().clone();
                 let old_tabs = self.config.tabs().layout;
+                let old_blur_off = self.config.blur().off;
                 self.config = config;
+                if self.config.blur().off != old_blur_off {
+                    self.send_blur_capability();
+                }
                 self.apply_accent();
                 crate::render::effects::rounded::set_maximize_fill(self.config.maximize_fill());
                 crate::primitives::theme::set(*self.config.theme());

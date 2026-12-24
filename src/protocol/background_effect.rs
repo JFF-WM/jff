@@ -17,7 +17,9 @@
 
 use std::sync::{Arc, Mutex};
 
+use smithay::reexports::wayland_protocols::ext::background_effect::v1::server::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{Logical, Rectangle};
 use smithay::wayland::background_effect::{
     self, BackgroundEffectSurfaceCachedState, ExtBackgroundEffectHandler,
@@ -116,9 +118,36 @@ fn mark_pending(surface: &WlSurface) {
     });
 }
 
+impl JffState {
+    /// Tell the clients that ask for blur whether they get it, when the config turned it on or
+    /// off: one that draws see-through for it can go back to a solid background.
+    pub(crate) fn send_blur_capability(&self) {
+        let handle = self.display_handle.backend_handle();
+        // The backend is locked while it lists: collect first, then send.
+        let mut objects = Vec::new();
+        for client in crate::state::connected_clients() {
+            let _ = handle.with_all_objects_for(client, |object| {
+                if object.interface().name == ExtBackgroundEffectManagerV1::interface().name {
+                    objects.push(object);
+                }
+            });
+        }
+        for object in objects {
+            if let Ok(manager) = ExtBackgroundEffectManagerV1::from_id(&self.display_handle, object)
+            {
+                manager.capabilities(self.capabilities());
+            }
+        }
+    }
+}
+
 impl ExtBackgroundEffectHandler for JffState {
     fn capabilities(&self) -> background_effect::Capability {
-        background_effect::Capability::Blur
+        if self.config.blur().off {
+            background_effect::Capability::empty()
+        } else {
+            background_effect::Capability::Blur
+        }
     }
 
     fn set_blur_region(&mut self, surface: WlSurface, _region: RegionAttributes) {
