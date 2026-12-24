@@ -183,6 +183,40 @@ warp-mouse-to-focus #true
 // A window above the container, or one only partly behind it, stays.
 // hide-behind-containers #false
 
+// theme: the colours of jff and of the programs that belong to it, such as jfconnect. They ask for
+// them with `jff msg theme`. Borders, tabs, notices, popups and the overview start with these,
+// a colour set in their own block wins. The lines below are the built-in colours, name only the
+// ones you want to change.
+//theme {
+//    mode "dark"                // "dark" or "light": which of the two is in use
+//    dark {
+//        base "#14171f"         // the background of a window
+//        surface "#1c1c23"      // cards, lists and notices
+//        raised "#2a2b36"       // buttons
+//        border "#4a4c5c"
+//        text "#f2f2f7"
+//        text-dim "#a3a3b2"     // text that matters less
+//        accent "#6b9bf5"       // the focused window, what is selected
+//        on-accent "#0b1020"    // text on the accent
+//        success "#73d98c"
+//        warning "#fac24d"
+//        error "#f07070"
+//    }
+//    light {
+//        base "#e9eaf0"
+//        surface "#fafafc"
+//        raised "#e1e3eb"
+//        border "#8a8d9e"
+//        text "#1c1c23"
+//        text-dim "#5a5b6b"
+//        accent "#2857bd"
+//        on-accent "#ffffff"
+//        success "#1a6b35"
+//        warning "#855700"
+//        error "#b52828"
+//    }
+//}
+
 // Tabbed containers (need `tiling-containers`). Snapping a window to the bottom (`snap-bottom`, or
 // dragging it to the bottom edge) puts every window of that monitor in a container shown as
 // tabs: one window fills the container, a strip with an icon and the title of every window sits
@@ -199,11 +233,11 @@ tabs {
                         // strip on the left or right, 12 to 800, 220 by default
     gap 0               // px, room between the strip and the window, 0 to 64, 0 by default
     radius 6            // px, corner of a tab, 0 to 64
-    //background "#16161ecc"     // the strip
-    //active "#3b4261"           // the tab of the focused window
+    //background "#14171fcc"     // the strip
+    //active "#38486d"           // the tab of the focused window
     //inactive "#ffffff0d"       // the other tabs
-    //text "#e6e6f0"             // the title on the active tab
-    //inactive-text "#9aa0b8"    // the title on the others
+    //text "#f2f2f7"             // the title on the active tab
+    //inactive-text "#a3a3b2"    // the title on the others
     //urgent "#ff6b35"           // the dot and tint of a tab whose window asks for attention
     // The colours above are for "flat". "glass" has its own, all optional:
     //glass {

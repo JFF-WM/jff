@@ -27,6 +27,7 @@ use smithay::wayland::compositor::{get_parent, with_states};
 use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
 
 use crate::feature::outputs::output_rect;
+use crate::primitives::theme;
 use crate::render::elements::JffElement;
 use crate::state::JffState;
 
@@ -53,9 +54,6 @@ const STACK_GAP: i32 = 8;
 const TOP_MARGIN: i32 = 16;
 const SLIDE: f32 = 10.0;
 
-const FILL: [f32; 3] = [0.110, 0.110, 0.137];
-const TITLE_COLOR: [f32; 3] = [0.95, 0.95, 0.97];
-const SUBTITLE_COLOR: [f32; 3] = [0.62, 0.62, 0.68];
 const BELL_DISC: [f32; 3] = [0.29, 0.24, 0.157];
 const BELL_GLYPH: [f32; 3] = [0.96, 0.72, 0.18];
 const INFO_DISC: [f32; 3] = [0.15, 0.21, 0.31];
@@ -507,6 +505,7 @@ fn error_mark(x: f32, y: f32) -> bool {
 
 /// With no `fonts` only the badge is painted.
 pub fn paint(fonts: Option<&Fonts>, title: &str, subtitle: &str, icon: Icon) -> Picture {
+    let theme = theme::colors();
     let (title, subtitle, text_w) = match fonts {
         Some(f) => {
             let max = if icon == Icon::Error {
@@ -548,7 +547,7 @@ pub fn paint(fonts: Option<&Fonts>, title: &str, subtitle: &str, icon: Icon) -> 
             let d = sd_round_box(fx, fy, half_w, half_h, half_w, half_h, radius);
             let cover = (0.5 - d).clamp(0.0, 1.0);
             if cover > 0.0 {
-                over(pixel, FILL, cover);
+                over(pixel, theme.surface, cover);
                 let inner = (0.5 - (d + 1.0)).clamp(0.0, 1.0);
                 over(pixel, [1.0; 3], (cover - inner).max(0.0) * 0.08);
             }
@@ -615,7 +614,7 @@ pub fn paint(fonts: Option<&Fonts>, title: &str, subtitle: &str, icon: Icon) -> 
                 TITLE_PX,
                 x,
                 base,
-                TITLE_COLOR,
+                theme.text,
             );
         } else {
             let base = top + 19.0 + half_line(&f.medium, TITLE_PX);
@@ -628,7 +627,7 @@ pub fn paint(fonts: Option<&Fonts>, title: &str, subtitle: &str, icon: Icon) -> 
                 TITLE_PX,
                 x,
                 base,
-                TITLE_COLOR,
+                theme.text,
             );
             let base = top + 37.5 + half_line(&f.regular, SUBTITLE_PX);
             draw_text(
@@ -640,7 +639,7 @@ pub fn paint(fonts: Option<&Fonts>, title: &str, subtitle: &str, icon: Icon) -> 
                 SUBTITLE_PX,
                 x,
                 base,
-                SUBTITLE_COLOR,
+                theme.text_dim,
             );
         }
     }

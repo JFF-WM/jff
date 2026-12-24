@@ -3,7 +3,6 @@
 use jff_wm::config::{
     Action, Config, DEFAULT_CONTAINER_BACKGROUND_COLOR, DEFAULT_CONTAINER_BORDER_COLOR,
     DEFAULT_CONTAINER_BORDER_WIDTH, DEFAULT_CONTAINER_FONT_COLOR, DEFAULT_OVERVIEW_BORDER_WIDTH,
-    DEFAULT_SELECTION_COLOR,
 };
 use jff_wm::protocol::xx_hotkey::{mods_state, CTRL, SHIFT};
 use smithay::input::keyboard::Keysym;
@@ -60,7 +59,8 @@ fn overview_container_background_leaves_the_other_settings_alone() {
     .unwrap();
     assert_eq!(config.overview().selection_width, 7);
     assert!(config.overview().blur);
-    assert_eq!(config.overview().selection_color, DEFAULT_SELECTION_COLOR);
+    let [r, g, b] = config.theme().palette().accent;
+    assert_eq!(config.overview().selection_color, [r, g, b, 0.6]);
 }
 
 #[test]

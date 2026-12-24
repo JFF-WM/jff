@@ -1666,6 +1666,7 @@ impl JffState {
                 self.config = config;
                 self.apply_accent();
                 crate::render::effects::rounded::set_maximize_fill(self.config.maximize_fill());
+                crate::primitives::theme::set(*self.config.theme());
                 crate::logging::apply(self.config.log());
                 self.osd.set_family(&self.config.osd().font);
                 let offered = !self.config.color_management().off;

@@ -15,6 +15,7 @@ use crate::feature::osd::{
     draw_text, elide, half_line, over, sd_round_box, smoothstep, text_width, Fonts, Picture, Pixel,
     SHADOW,
 };
+use crate::primitives::theme::{self, with_alpha, DARK, LIGHT};
 
 /// Width of the search box and the list, as long as the monitor is wide enough.
 pub const BOX_WIDTH: i32 = 520;
@@ -40,12 +41,8 @@ const TILE_RADIUS: i32 = 16;
 /// Space from the top of a tile to its icon.
 const ICON_TOP: i32 = 12;
 
-const FILL: [f32; 3] = [0.110, 0.110, 0.137];
 /// How much of the fill's opacity a translucent panel keeps.
 const TRANSLUCENT_FILL: f32 = 0.45;
-const TEXT: [f32; 3] = [0.95, 0.95, 0.97];
-const HINT: [f32; 3] = [0.52, 0.52, 0.58];
-const SELECTED: [f32; 3] = [0.35, 0.55, 0.95];
 const BADGES: [[f32; 3]; 6] = [
     [0.26, 0.46, 0.80],
     [0.30, 0.64, 0.46],
@@ -69,32 +66,40 @@ impl Colors {
     /// The fill's colour and opacity. Built in, the box lets what is behind show through when
     /// `translucent` and the list is opaque, a colour of the user's is as opaque as its alpha.
     fn fill(self, translucent: bool) -> ([f32; 3], f32) {
+        let theme = theme::colors();
         match self.background {
             Some([r, g, b, a]) => ([r, g, b], a),
-            None => (FILL, if translucent { TRANSLUCENT_FILL } else { 1.0 }),
+            None => (
+                theme.surface,
+                if translucent { TRANSLUCENT_FILL } else { 1.0 },
+            ),
         }
     }
 
     /// The colour of the text, mixed with the fill by its alpha.
     fn text(self) -> [f32; 3] {
+        let theme = theme::colors();
         match self.font {
             Some([r, g, b, a]) => mix(self.fill(false).0, [r, g, b], a),
-            None => TEXT,
+            None => theme.text,
         }
     }
 
     /// The hint, the placeholder and the magnifier: the text's colour, half faded into the fill.
     fn hint(self) -> [f32; 3] {
+        let theme = theme::colors();
         match self.font {
             Some(_) => mix(self.fill(false).0, self.text(), 0.55),
-            None => HINT,
+            None => mix(theme.surface, theme.text, 0.5),
         }
     }
 
     /// What goes into the key of a painted picture, so a change of colour paints it again.
     pub fn key(self) -> [u32; 8] {
-        let [a, b, c, d] = self.background.unwrap_or([-1.0; 4]);
-        let [e, f, g, h] = self.font.unwrap_or([-1.0; 4]);
+        let theme = theme::colors();
+        // The alpha tells a built-in colour from the same one of the user.
+        let [a, b, c, d] = self.background.unwrap_or(with_alpha(theme.surface, -1.0));
+        let [e, f, g, h] = self.font.unwrap_or(with_alpha(theme.text, -1.0));
         [a, b, c, d, e, f, g, h].map(f32::to_bits)
     }
 }
@@ -430,6 +435,7 @@ pub fn paint_list(
     width: i32,
     colors: Colors,
 ) -> Picture {
+    let theme = theme::colors();
     let text = colors.text();
     let cols = columns_for_width(width) as usize;
     let lines = rows.len().div_ceil(cols.max(1)) as i32;
@@ -463,7 +469,7 @@ pub fn paint_list(
                 TILE_W - 4,
                 TILE_H - 4,
                 TILE_RADIUS,
-                SELECTED,
+                theme.accent,
                 0.32,
             );
         }
@@ -555,6 +561,7 @@ const CLOSE_HOT: [f32; 3] = [0.86, 0.22, 0.22];
 /// The disc is `body` pixels wide and the picture adds `close_margin(body)` around it, so the
 /// picture maps 1:1 to screen pixels and is never resampled.
 pub fn paint_close_button(body: i32, hot: bool) -> Picture {
+    let theme = theme::colors();
     let margin = close_margin(body);
     let side = body + 2 * margin;
     let mut canvas: Vec<Pixel> = vec![[0.0; 4]; (side * side) as usize];
@@ -575,7 +582,11 @@ pub fn paint_close_button(body: i32, hot: bool) -> Picture {
             let d = (fx * fx + fy * fy).sqrt() - radius;
             let cover = (0.5 - d).clamp(0.0, 1.0);
             if cover > 0.0 {
-                over(pixel, if hot { CLOSE_HOT } else { FILL }, cover * 0.94);
+                over(
+                    pixel,
+                    if hot { CLOSE_HOT } else { theme.surface },
+                    cover * 0.94,
+                );
                 let inner = (0.5 - (d + 1.0)).clamp(0.0, 1.0);
                 over(pixel, [1.0; 3], (cover - inner).max(0.0) * 0.12);
             }
@@ -587,7 +598,8 @@ pub fn paint_close_button(body: i32, hot: bool) -> Picture {
                 let t = (((fx - ax) * dx + (fy - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
                 let (qx, qy) = (ax + t * dx, ay + t * dy);
                 let dist = ((fx - qx) * (fx - qx) + (fy - qy) * (fy - qy)).sqrt();
-                over(pixel, [1.0; 3], (half_stroke + 0.5 - dist).clamp(0.0, 1.0));
+                let ink = if hot { [1.0; 3] } else { theme.text };
+                over(pixel, ink, (half_stroke + 0.5 - dist).clamp(0.0, 1.0));
             }
         }
     }
@@ -690,14 +702,15 @@ pub fn paint_bar(
     title: &str,
     look: BarLook,
 ) -> Picture {
+    let theme = theme::colors();
     let (w, h) = (look.width.max(1), look.height.max(1));
     let mut canvas: Vec<Pixel> = vec![[0.0; 4]; (w * h) as usize];
     let (fill, alpha) = match look.fill {
         Some([r, g, b, _]) => ([r, g, b], 1.0),
-        None => (FILL, 0.92),
+        None => (theme.surface, 0.92),
     };
     let light = 0.299 * fill[0] + 0.587 * fill[1] + 0.114 * fill[2] > 0.55;
-    let ink = if light { [0.10, 0.10, 0.11] } else { TEXT };
+    let ink = if light { LIGHT.text } else { DARK.text };
     let radius = look.radius.clamp(0, h.min(w / 2)) as f32;
     // Twice as tall as it is, so the corners at the bottom are out of the picture.
     let (half_w, tall) = (w as f32 / 2.0, h as f32);
@@ -826,6 +839,7 @@ pub fn paint_bar(
 /// with its soft shadow, and a white exclamation mark. Same size and margin as the close button, so it maps
 /// 1:1 to screen pixels.
 pub fn paint_urgent_badge(body: i32) -> Picture {
+    let theme = theme::colors();
     let margin = close_margin(body);
     let side = body + 2 * margin;
     let mut canvas: Vec<Pixel> = vec![[0.0; 4]; (side * side) as usize];
@@ -850,14 +864,14 @@ pub fn paint_urgent_badge(body: i32) -> Picture {
             let d = (dx * dx + dy * dy).sqrt() - radius;
             let cover = (0.5 - d).clamp(0.0, 1.0);
             if cover > 0.0 {
-                over(pixel, FILL, cover * 0.94);
+                over(pixel, theme.surface, cover * 0.94);
                 let inner = (0.5 - (d + 1.0)).clamp(0.0, 1.0);
                 over(pixel, [1.0; 3], (cover - inner).max(0.0) * 0.12);
             }
             let bar = sd_round_box(fx, fy, center, bar_y, bar_half_w, bar_half_h, bar_half_w);
-            over(pixel, [1.0; 3], (0.5 - bar).clamp(0.0, 1.0));
+            over(pixel, theme.text, (0.5 - bar).clamp(0.0, 1.0));
             let dot = ((fx - center).powi(2) + (fy - dot_y).powi(2)).sqrt() - dot_r;
-            over(pixel, [1.0; 3], (0.5 - dot).clamp(0.0, 1.0));
+            over(pixel, theme.text, (0.5 - dot).clamp(0.0, 1.0));
         }
     }
     into_picture(canvas, side, side)
@@ -867,6 +881,7 @@ pub fn paint_urgent_badge(body: i32) -> Picture {
 /// with a soft shadow. Without an icon, the lettered round badge of the search grid, with
 /// `name`'s first letter (the letter is skipped while there's no font).
 pub fn paint_badge(fonts: Option<&Fonts>, icon: Option<&Icon>, name: &str) -> Picture {
+    let theme = theme::colors();
     let side = BADGE_PICTURE;
     let mut canvas: Vec<Pixel> = vec![[0.0; 4]; (side * side) as usize];
     let center = side as f32 / 2.0;
@@ -880,7 +895,7 @@ pub fn paint_badge(fonts: Option<&Fonts>, icon: Option<&Icon>, name: &str) -> Pi
             let d = sd_round_box(fx, fy, center, center, half, half, BADGE_RADIUS);
             let cover = (0.5 - d).clamp(0.0, 1.0);
             if cover > 0.0 {
-                over(pixel, FILL, cover * 0.92);
+                over(pixel, theme.surface, cover * 0.92);
                 let inner = (0.5 - (d + 1.0)).clamp(0.0, 1.0);
                 over(pixel, [1.0; 3], (cover - inner).max(0.0) * 0.10);
             }

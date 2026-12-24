@@ -75,6 +75,7 @@ use crate::primitives::container_view;
 use crate::primitives::geom::Size;
 use crate::primitives::layout::{self, Rect};
 use crate::primitives::overview_grid::{self as overview, Dir, Held, Thumb};
+use crate::primitives::theme;
 use crate::protocol::layer_shell::{layer_body_elements, ABOVE_WINDOWS, BELOW_WINDOWS};
 use crate::protocol::toplevel_icon;
 use crate::render::effects::background_effect::render_for_surface_faded;
@@ -804,7 +805,6 @@ const TITLE_SIDE_GAP: i32 = 8;
 /// Space between the title's text and the edge of the pill behind it, and the pill's colour.
 const TITLE_PAD_X: i32 = 8;
 const TITLE_PAD_Y: i32 = 3;
-const TITLE_FILL: [f32; 3] = [0.110, 0.110, 0.137];
 const TITLE_FILL_ALPHA: f32 = 0.78;
 
 impl JffState {
@@ -1514,9 +1514,9 @@ fn paint_text(fonts: &Fonts, text: &str, px: f32, color: [f32; 4]) -> Picture {
     }
 }
 
-/// `text` for a thumbnail's title, `px` tall: white on a dark translucent pill so it reads on
-/// any window, light ones included.
+/// `text` for a thumbnail's title, `px` tall, on a translucent pill so it reads on any window.
 fn paint_title(fonts: &Fonts, text: &str, px: f32) -> Picture {
+    let theme = theme::colors();
     let width = text_width(&fonts.medium, text, px).ceil() as i32 + 2 * TITLE_PAD_X;
     let height = (px * 1.4).ceil() as i32 + 2 * TITLE_PAD_Y;
     let mut canvas: Vec<Pixel> = vec![[0.0; 4]; (width * height) as usize];
@@ -1536,7 +1536,7 @@ fn paint_title(fonts: &Fonts, text: &str, px: f32) -> Picture {
             if cover > 0.0 {
                 over(
                     &mut canvas[(y * width + x) as usize],
-                    TITLE_FILL,
+                    theme.surface,
                     cover * TITLE_FILL_ALPHA,
                 );
             }
@@ -1552,7 +1552,7 @@ fn paint_title(fonts: &Fonts, text: &str, px: f32) -> Picture {
         px,
         TITLE_PAD_X as f32,
         baseline,
-        [1.0; 3],
+        theme.text,
     );
     let mut rgba = Vec::with_capacity(canvas.len() * 4);
     for pixel in &canvas {

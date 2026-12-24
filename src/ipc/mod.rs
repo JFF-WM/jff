@@ -86,6 +86,7 @@
 //! output create [WxH]        make a virtual monitor (a transient output, 1920x1080 without a size) that stays until `output remove`, reply `{"ok":true,"output":"TRANSIENT-0","width":1920,"height":1080}`
 //! output remove NAME         remove a virtual monitor `output create` made, its windows move to the other monitors
 //! output-scale MONITOR [SCALE]  the scale of a monitor (0.25 to 10): read it, or set it, reply `{"ok":true,"output":"DP-1","scale":1.5}`. Only the picture is drawn again at the new scale: the monitor is not lit again (no blink, nothing leaves it) and windows and panels are fitted to the new size. It is the `scale` of `output "NAME" { }` at runtime, so it lasts until the config is reloaded (put it in the config to keep it)
+//! theme                      the colours of the `theme` block of the config, for programs that draw like jff
 //! hotkeys                    the global hotkeys clients bound (xx-hotkey-v1): who, which trigger, whether it is held
 //! keyboard-layouts           the layouts of the keyboard's keymap and the one in use
 //! switch-layout next|prev|N|CODE  make another layout the one in use (N counts from 1, CODE is `us`, `br`, ...)
@@ -239,6 +240,11 @@
 //! below (`name`, `x`, `y`, `width`, `height`, `workspace`, `scanout`, `adaptive_sync`, `powered`, `idle_held`, `color`, `hdr`), as it is
 //! now, plus `focused`: true on the monitor the user is working on (the one the pointer is on), false on the others, and only here, not in `watch` or the snapshot. A script that wants one answer gets it here, a panel that wants to follow the changes
 //! uses `watch outputs`.
+//!
+//! `theme` replies `{"ok":true,"theme":{"mode":"dark","dark":{COLORS},"light":{COLORS}}}`, COLORS
+//! being every colour of the `theme` block as `"#rrggbb"` (`base`, `surface`, `raised`, `border`,
+//! `text`, `text-dim`, `accent`, `on-accent`, `success`, `warning`, `error`), with the built-in one
+//! where the config names none. Ask again after a `config-reload` event.
 //!
 //! `hotkeys` replies `{"ok":true,"enabled":true,"hotkeys":[HOTKEY,...]}`, `enabled` being whether
 //! `global-hotkeys` is on (off: the list is empty), the HOTKEYs in the order they were bound, which
@@ -727,6 +733,8 @@ pub enum Request {
     Outputs,
     /// `hotkeys`: the global hotkeys clients have bound (xx-hotkey-v1).
     Hotkeys,
+    /// `theme`: the colours other programs should draw with.
+    Theme,
     /// `keyboard-layouts`: the layouts of the keymap and the one in use.
     KeyboardLayouts,
     /// `switch-layout next|prev|N|CODE`: make another layout the one in use.
@@ -913,6 +921,7 @@ impl Request {
                 | Request::Status
                 | Request::Outputs
                 | Request::Hotkeys
+                | Request::Theme
                 | Request::KeyboardLayouts
                 | Request::Focused
                 | Request::Info(_)
@@ -1145,7 +1154,7 @@ pub(crate) fn parse_window_fps(words: &[&str]) -> Result<Request, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, show-desktop, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, move-to-container, container-with, leave-container, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1446,6 +1455,8 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("outputs", []) => return Ok(Request::Outputs),
         ("outputs", _) => return Err("outputs takes no arguments".to_string()),
         ("hotkeys", []) => return Ok(Request::Hotkeys),
+        ("theme", []) => return Ok(Request::Theme),
+        ("theme", _) => return Err("theme takes no arguments".to_string()),
         ("hotkeys", _) => return Err("hotkeys takes no arguments".to_string()),
         ("keyboard-layouts", []) => return Ok(Request::KeyboardLayouts),
         ("keyboard-layouts", _) => return Err("keyboard-layouts takes no arguments".to_string()),
@@ -1872,6 +1883,10 @@ impl JffState {
                     outputs.join(",")
                 ))
             }
+            Request::Theme => Ok(format!(
+                "{{\"ok\":true,\"theme\":{}}}\n",
+                self.config.theme().json()
+            )),
             Request::Hotkeys => {
                 let hotkeys: Vec<String> =
                     self.hotkey_list().iter().map(HotkeyInfo::to_json).collect();
@@ -4155,6 +4170,7 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("status", "the state of the compositor"),
             ("hotkeys", "the global hotkeys clients have bound"),
+            ("theme", "the colours of the `theme` block of the config"),
             ("spawn PROGRAM [ARGS]", "run a program"),
             ("spawn-sh COMMAND LINE", "run a command line in the shell"),
             ("move-cursor X Y", "move the pointer"),

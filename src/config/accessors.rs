@@ -483,6 +483,11 @@ impl Config {
         self.restore_apps
     }
 
+    /// The colours of jff and of the programs that belong to it (`theme { … }`).
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
     /// How long without input before the monitors are switched off (`dpms-timeout`), `None` for never.
     pub fn dpms_timeout(&self) -> Option<std::time::Duration> {
         self.dpms_timeout

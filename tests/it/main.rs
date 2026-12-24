@@ -80,6 +80,7 @@ mod supervise;
 mod suspend;
 mod swipe;
 mod tab_strip;
+mod theme;
 mod tile_anim;
 mod tile_tree;
 mod toplevel_icon;

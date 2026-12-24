@@ -25,6 +25,7 @@ use crate::feature::osd::{
 use crate::feature::outputs::output_rect;
 use crate::primitives::key_types::{Caret, PopupItem, PopupKind, PopupView, ShellEvent};
 use crate::primitives::layout::{contains, Rect};
+use crate::primitives::theme::{self, mix};
 use crate::render::elements::JffElement;
 
 pub const CELL_W: i32 = 44;
@@ -44,11 +45,6 @@ pub const EMOJI_CELL: i32 = 40;
 pub const EMOJI_HEADER: i32 = 30;
 pub const EMOJI_FOOTER: i32 = 26;
 const SEARCH_PX: f32 = 14.0;
-
-const FILL: [f32; 3] = [0.110, 0.110, 0.137];
-const SELECTED_FILL: [f32; 3] = [0.20, 0.34, 0.55];
-const GLYPH_COLOR: [f32; 3] = [0.95, 0.95, 0.97];
-const LABEL_COLOR: [f32; 3] = [0.62, 0.62, 0.68];
 
 /// Where the box is on the desktop, kept from the last frame to tell what a click hit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,6 +247,7 @@ pub fn cell_index(area: Area, count: usize, x: f64, y: f64) -> Option<usize> {
 /// A canvas for a box of `width` x `height` with its shadow, the box painted in. Returns the
 /// canvas and its own width and height, which are the box's plus the room for the shadow.
 fn new_canvas(width: i32, height: i32) -> (Vec<Pixel>, i32, i32) {
+    let theme = theme::colors();
     let (cw, ch) = (width + 2 * SHADOW, height + 2 * SHADOW);
     let mut canvas: Vec<Pixel> = vec![[0.0; 4]; (cw * ch) as usize];
 
@@ -269,7 +266,7 @@ fn new_canvas(width: i32, height: i32) -> (Vec<Pixel>, i32, i32) {
             let d = sd_round_box(fx, fy, cx, cy, half_w, half_h, RADIUS);
             let cover = (0.5 - d).clamp(0.0, 1.0);
             if cover > 0.0 {
-                over(pixel, FILL, cover);
+                over(pixel, theme.surface, cover);
                 let inner = (0.5 - (d + 1.0)).clamp(0.0, 1.0);
                 over(pixel, [1.0; 3], (cover - inner).max(0.0) * 0.08);
             }
@@ -280,6 +277,7 @@ fn new_canvas(width: i32, height: i32) -> (Vec<Pixel>, i32, i32) {
 
 /// The highlight of the chosen cell: the rectangle `w` x `h` with its corner at (`left`, `top`).
 fn paint_selection(canvas: &mut [Pixel], cw: i32, left: i32, top: i32, w: i32, h: i32) {
+    let theme = theme::colors();
     let (sx, sy) = (left as f32 + w as f32 / 2.0, top as f32 + h as f32 / 2.0);
     for py in top..top + h {
         for px in left..left + w {
@@ -294,7 +292,7 @@ fn paint_selection(canvas: &mut [Pixel], cw: i32, left: i32, top: i32, w: i32, h
             );
             over(
                 &mut canvas[(py * cw + px) as usize],
-                SELECTED_FILL,
+                mix(theme.surface, theme.accent, 0.45),
                 (0.5 - d).clamp(0.0, 1.0),
             );
         }
@@ -316,6 +314,7 @@ fn to_picture(canvas: &[Pixel], cw: i32, ch: i32) -> Picture {
 }
 
 fn paint(fonts: &Fonts, view: &PopupView) -> Picture {
+    let theme = theme::colors();
     let count = view.items.len();
     let (width, height) = box_size(count);
     let (mut canvas, cw, ch) = new_canvas(width, height);
@@ -340,7 +339,7 @@ fn paint(fonts: &Fonts, view: &PopupView) -> Picture {
             GLYPH_PX,
             left + (CELL_W as f32 - glyph_w) / 2.0,
             base,
-            GLYPH_COLOR,
+            theme.text,
         );
         let label = (index + 1).to_string();
         let label_w = text_width(&fonts.regular, &label, LABEL_PX);
@@ -355,9 +354,9 @@ fn paint(fonts: &Fonts, view: &PopupView) -> Picture {
             left + (CELL_W as f32 - label_w) / 2.0,
             base,
             if index == selected {
-                GLYPH_COLOR
+                theme.text
             } else {
-                LABEL_COLOR
+                theme.text_dim
             },
         );
     }
@@ -402,6 +401,7 @@ pub fn suggest_cell_index(area: Area, widths: &[i32], x: f64, y: f64) -> Option<
 }
 
 fn paint_suggest(fonts: &Fonts, view: &PopupView) -> Picture {
+    let theme = theme::colors();
     let widths = suggest_widths(&view.items);
     let (width, height) = suggest_box_size(&widths);
     let (mut canvas, cw, ch) = new_canvas(width, height);
@@ -441,7 +441,7 @@ fn paint_suggest(fonts: &Fonts, view: &PopupView) -> Picture {
             SUGGEST_PX,
             left + (cell_w - text_w) / 2.0,
             base,
-            GLYPH_COLOR,
+            theme.text,
         );
         let label = if view.base == "alt" {
             format!("Alt+{}", index + 1)
@@ -460,9 +460,9 @@ fn paint_suggest(fonts: &Fonts, view: &PopupView) -> Picture {
             left + (cell_w - label_w) / 2.0,
             base,
             if index == selected {
-                GLYPH_COLOR
+                theme.text
             } else {
-                LABEL_COLOR
+                theme.text_dim
             },
         );
     }
@@ -501,6 +501,7 @@ pub fn emoji_cell_index(area: Area, count: usize, columns: u32, x: f64, y: f64) 
 }
 
 fn paint_emoji(fonts: &Fonts, view: &PopupView, art: &mut EmojiArt) -> Picture {
+    let theme = theme::colors();
     let count = view.items.len();
     let columns = view.columns.max(1) as usize;
     let rows = ((count + columns - 1) / columns).max(1) as i32;
@@ -512,9 +513,9 @@ fn paint_emoji(fonts: &Fonts, view: &PopupView, art: &mut EmojiArt) -> Picture {
 
     // The search line, and a hairline under it.
     let (line, color) = if view.query.is_empty() {
-        ("Type to search".to_owned(), LABEL_COLOR)
+        ("Type to search".to_owned(), theme.text_dim)
     } else {
-        (view.query.clone(), GLYPH_COLOR)
+        (view.query.clone(), theme.text)
     };
     let line = elide(&line, (grid_w - 12) as f32, |s| {
         text_width(&fonts.regular, s, SEARCH_PX)
@@ -568,7 +569,7 @@ fn paint_emoji(fonts: &Fonts, view: &PopupView, art: &mut EmojiArt) -> Picture {
                 GLYPH_PX,
                 left as f32 + (EMOJI_CELL as f32 - glyph_w) / 2.0,
                 base,
-                GLYPH_COLOR,
+                theme.text,
             );
         }
     }
@@ -586,7 +587,7 @@ fn paint_emoji(fonts: &Fonts, view: &PopupView, art: &mut EmojiArt) -> Picture {
             SEARCH_PX,
             left0 as f32 + (grid_w as f32 - message_w) / 2.0,
             base,
-            LABEL_COLOR,
+            theme.text_dim,
         );
     }
 
@@ -607,7 +608,7 @@ fn paint_emoji(fonts: &Fonts, view: &PopupView, art: &mut EmojiArt) -> Picture {
             LABEL_PX,
             (left0 + 6) as f32,
             base,
-            LABEL_COLOR,
+            theme.text_dim,
         );
     }
 

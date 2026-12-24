@@ -174,12 +174,42 @@ pub fn parse_color(text: &str) -> anyhow::Result<[f32; 4]> {
     Ok([r, g, b, a].map(|v| f32::from(v) / 255.0))
 }
 
+/// The `theme { … }` block, read before the others: it says what their colours start as.
+pub(super) fn parse_theme(node: &KdlNode) -> anyhow::Result<Theme> {
+    let mut theme = Theme::default();
+    for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
+        let palette = match child.name().value() {
+            "mode" => {
+                theme.is_light = match string_arg(child)?.as_str() {
+                    "dark" => false,
+                    "light" => true,
+                    other => bail!("mode takes \"dark\" or \"light\", not {other:?}"),
+                };
+                continue;
+            }
+            "dark" => &mut theme.dark,
+            "light" => &mut theme.light,
+            other => bail!("unknown theme setting {other:?}"),
+        };
+        for line in child.children().map(KdlDocument::nodes).unwrap_or_default() {
+            let name = line.name().value();
+            let slot = palette
+                .slot(name)
+                .with_context(|| format!("unknown colour {name:?}"))?;
+            // The programs that follow the theme draw nothing see-through.
+            let [r, g, b, _] = parse_color(&string_arg(line)?).with_context(|| name.to_owned())?;
+            *slot = [r, g, b];
+        }
+    }
+    Ok(theme)
+}
+
 /// The `border { … }` block. Having the block at all turns borders on (2 px unless `width`
 /// says otherwise, `width 0` turns them off again).
-pub(super) fn parse_border(node: &KdlNode) -> anyhow::Result<Border> {
+pub(super) fn parse_border(node: &KdlNode, theme: &Palette) -> anyhow::Result<Border> {
     let mut config = Border {
         width: DEFAULT_BORDER_WIDTH,
-        ..Border::default()
+        ..Border::themed(theme)
     };
     let mut width_given = false;
     for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
@@ -1171,8 +1201,8 @@ pub(super) fn parse_switcher(node: &KdlNode) -> anyhow::Result<SwitcherConfig> {
 }
 
 /// The `overview { … }` block.
-pub(super) fn parse_overview(node: &KdlNode) -> anyhow::Result<OverviewConfig> {
-    let mut config = OverviewConfig::default();
+pub(super) fn parse_overview(node: &KdlNode, theme: &Palette) -> anyhow::Result<OverviewConfig> {
+    let mut config = OverviewConfig::themed(theme);
     for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
         match child.name().value() {
             "style" => {
@@ -1285,7 +1315,7 @@ pub(super) fn parse_hot_corner(node: &KdlNode) -> anyhow::Result<Option<HotCorne
 }
 
 /// The `tabs { … }` block. A bare `tabs` leaves everything at its default.
-pub(super) fn parse_tabs(node: &KdlNode) -> anyhow::Result<TabsConfig> {
+pub(super) fn parse_tabs(node: &KdlNode, theme: &Palette) -> anyhow::Result<TabsConfig> {
     let size = |child: &KdlNode| -> anyhow::Result<i32> {
         let size = int_arg(child, MAX_TAB_SIZE)?;
         if size < MIN_TAB_SIZE {
@@ -1299,7 +1329,7 @@ pub(super) fn parse_tabs(node: &KdlNode) -> anyhow::Result<TabsConfig> {
     let color = |child: &KdlNode| -> anyhow::Result<[f32; 4]> {
         parse_color(&string_arg(child)?).with_context(|| format!("in {}", child.name().value()))
     };
-    let mut config = TabsConfig::default();
+    let mut config = TabsConfig::themed(theme);
     for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
         match child.name().value() {
             "position" => {

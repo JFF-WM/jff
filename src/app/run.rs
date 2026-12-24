@@ -214,6 +214,7 @@ pub fn run() -> anyhow::Result<()> {
     // (reading the file) went to stderr only.
     crate::logging::apply(config.log());
     crate::render::effects::rounded::set_maximize_fill(config.maximize_fill());
+    crate::primitives::theme::set(*config.theme());
 
     // Remember the file as it is read now, so saving it later is noticed.
     let config_watch = ConfigWatch::new(Config::stamp());
