@@ -35,3 +35,5 @@ cargo build --profile "$profile"
 
 echo "==> installing"
 sudo make install PROFILE="$profile"
+
+echo "==> done, \`jff msg restart\` starts the new one in this session"

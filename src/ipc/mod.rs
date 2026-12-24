@@ -79,6 +79,7 @@
 //! toggle-stats               show or hide the stats overlay (the `toggle-stats` action)
 //! zoom [PERCENT|reset]       the screen magnifier (`zoom { … }` in the config): `zoom 10` zooms in by 10 percent (the zoom is 10 percent bigger than it is now), `zoom -10` zooms out by 10 percent (exactly undoing a `zoom 10`), `zoom reset` back to the screen as it is, `zoom` alone only reads it. PERCENT is a whole number from 1 to 10000 with an optional sign and `%`. Stops at `zoom { max }` and at no zoom. Reply `{"ok":true,"zoom":120,"max":2000}`: the zoom it is going to, in percent (100 is no zoom, the animation may still be running)
 //! quit                       quit jff (the `quit` action), reply `{"ok":true}` before it goes
+//! restart                    start jff again, the installed one after an update: apps with `keep-alive` stay open and `restore-apps` brings the others back, reply `{"ok":true}` before it goes. An error while the session is locked, and in a jff that is not on a monitor
 //! brightness [get|up [N]|down [N]|set N] [MONITOR]  the built-in panel's backlight: read it, move it by N percent (5 without N) or set it to N percent (1 to 100), reply `{"ok":true,"device":"intel_backlight","percent":50,"level":480,"max":960}`. Without a panel backlight the monitor named by MONITOR (an output name as `outputs` lists it, the one under the pointer when left out) is set over DDC/CI (`ddcutil`) and the reply is at once `{"ok":true,"backend":"ddc","output":"card1-DP-1","pending":true}`, with `"last_percent":50` once the monitor has answered before. No toast shows the new level, only the reason when it fails
 //! status                     windows and workspace state in one reply (for panels)
 //! outputs                    every monitor: area, scanout, adaptive sync, colors and HDR
@@ -888,6 +889,8 @@ pub enum Request {
     ToggleStats,
     /// `quit`: stop the compositor, as the `quit` action does.
     Quit,
+    /// `restart`: start the compositor again, see `crate::app::supervise`.
+    Restart,
     /// `brightness [get|up [N]|down [N]|set N]`: read or change the built-in panel's backlight.
     /// `None` only reads it.
     Brightness(Option<crate::feature::brightness::Change>, Option<String>),
@@ -1154,7 +1157,7 @@ pub(crate) fn parse_window_fps(words: &[&str]) -> Result<Request, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, show-desktop, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, move-to-container, container-with, leave-container, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1414,6 +1417,8 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("toggle-stats", _) => return Err("toggle-stats takes no arguments".to_string()),
         ("quit", []) => return Ok(Request::Quit),
         ("quit", _) => return Err("quit takes no arguments".to_string()),
+        ("restart", []) => return Ok(Request::Restart),
+        ("restart", _) => return Err("restart takes no arguments".to_string()),
         ("brightness", rest) => {
             let (change, monitor) = parse_brightness(rest)?;
             return Ok(Request::Brightness(change, monitor));
@@ -2447,6 +2452,31 @@ impl JffState {
                 // Same as the `quit` bind. Stopping the loop only takes effect once this
                 // callback returns, so the reply still goes out first.
                 self.loop_signal.stop();
+                Ok("{\"ok\":true}\n".to_string())
+            }
+            Request::Restart => {
+                if self.session_locked() {
+                    return Err("the session is locked".to_string());
+                }
+                if !crate::app::supervise::can_restart() {
+                    return Err(
+                        "only the jff of a session can restart, not a nested one".to_string()
+                    );
+                }
+                // After the reply is out.
+                let timer = smithay::reexports::calloop::timer::Timer::from_duration(
+                    std::time::Duration::from_millis(50),
+                );
+                self.loop_handle
+                    .insert_source(
+                        timer,
+                        |_, _, _| -> smithay::reexports::calloop::timer::TimeoutAction {
+                            crate::app::supervise::restart()
+                        },
+                    )
+                    .map_err(|err| err.to_string())?;
+                // The windows as they are now, not as they go away.
+                self.app_restore_finish();
                 Ok("{\"ok\":true}\n".to_string())
             }
             Request::Brightness(change, monitor) => {
@@ -4245,6 +4275,10 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ),
             ("toggle-stats", "show or hide the statistics"),
             ("quit", "quit jff"),
+            (
+                "restart",
+                "start jff again, apps with keep-alive stay open",
+            ),
             (
                 "brightness [get|up [N]|down [N]|set N] [MONITOR]",
                 "read or change the panel's backlight",

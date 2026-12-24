@@ -170,8 +170,8 @@ pub fn run() -> anyhow::Result<()> {
     // Apps an earlier jff froze and did not get to thaw (it crashed): before anything starts.
     crate::feature::freeze::thaw_stale();
 
-    if started_again {
-        tracing::warn!("started again after a crash");
+    if let Some(why) = started_again {
+        tracing::info!("started again: {why:?}");
     }
 
     let mut event_loop: EventLoop<JffState> = EventLoop::try_new()?;
@@ -251,7 +251,7 @@ pub fn run() -> anyhow::Result<()> {
     if let super::Backend::Tty(tty) = &mut state.backend {
         tty.init_leasing(&state.display_handle);
     }
-    if started_again {
+    if started_again == Some(super::supervise::Again::Crashed) {
         let log = panic_log_path();
         state.show_error(
             "jff crashed and was started again",
