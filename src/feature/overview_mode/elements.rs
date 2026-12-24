@@ -421,7 +421,7 @@ fn container_cell_elements(
             continue;
         }
         for card in &strip.cards {
-            card_badge_elements(renderer, plan, card, origin, out);
+            card_label_elements(renderer, plan, card, origin, out);
         }
         for thumb in &strip.thumbs {
             tab_thumb_elements(renderer, thumb, origin, plan.radius, strip.alpha, out);
@@ -768,8 +768,8 @@ fn glass_elements(
     }
 }
 
-/// The app icon in the bottom left corner of a tab card. Only on one with room for it.
-fn card_badge_elements(
+/// The title bar of a tab card, or the app icon in its corner when it is too small for one.
+fn card_label_elements(
     renderer: &mut GlesRenderer,
     plan: &OverviewPlan,
     card: &TabCard,
@@ -777,21 +777,32 @@ fn card_badge_elements(
     out: &mut Vec<JffElement>,
 ) {
     let (x, y, _, height) = card.rect;
-    let side = (height * 3 / 10).min(CARD_ICON);
-    let Some(badge) = card.badge.as_ref().filter(|_| side >= 12) else {
-        return;
+    let (picture, zoom, at, alpha) = match card.bar.as_ref().map(|bar| (&bar.picture, bar.zoom)) {
+        // It takes over from the title on the desk, which is gone early.
+        Some((Some(picture), zoom)) => {
+            let alpha = (plan.cell_alpha * 3.0).clamp(0.0, 1.0);
+            (picture, zoom, (x, y), alpha)
+        }
+        _ => {
+            let side = (height * 3 / 10).min(CARD_ICON);
+            let Some(badge) = card.badge.as_ref().filter(|_| side >= 12) else {
+                return;
+            };
+            let zoom = f64::from(side) / f64::from(search_ui::BADGE_BODY);
+            let margin = (f64::from(search_ui::BADGE_MARGIN) * zoom).round() as i32;
+            let at = (
+                x + CARD_ICON_INSET - margin,
+                y + height - CARD_ICON_INSET - side - margin,
+            );
+            (badge, zoom, at, bar_alpha(plan))
+        }
     };
-    let zoom = f64::from(side) / f64::from(search_ui::BADGE_BODY);
-    let margin = (f64::from(search_ui::BADGE_MARGIN) * zoom).round() as i32;
-    let corner = Point::<i32, Physical>::from((
-        x + CARD_ICON_INSET - margin - origin.x,
-        y + height - CARD_ICON_INSET - side - margin - origin.y,
-    ));
+    let corner = Point::<i32, Physical>::from((at.0 - origin.x, at.1 - origin.y));
     match MemoryRenderBufferRenderElement::from_buffer(
         &mut *renderer,
         corner.to_f64(),
-        badge,
-        Some(bar_alpha(plan)),
+        picture,
+        Some(alpha),
         None,
         None,
         Kind::Unspecified,
@@ -799,7 +810,7 @@ fn card_badge_elements(
         Ok(element) => out.push(JffElement::ScaledMemory(
             RescaleRenderElement::from_element(element, corner, zoom),
         )),
-        Err(err) => tracing::warn!("error drawing an app icon on a tab: {err:?}"),
+        Err(err) => tracing::warn!("error drawing the title of a tab card: {err:?}"),
     }
 }
 

@@ -619,6 +619,8 @@ pub struct BarLook {
     pub urgent: Option<[f32; 4]>,
     /// The pointer is on the close button.
     pub hot: bool,
+    /// The bar of a tab card: only the title, and no close button.
+    pub card: bool,
 }
 
 impl BarLook {
@@ -631,6 +633,7 @@ impl BarLook {
             self.fill.map(|c| c.map(f32::to_bits)),
             self.urgent.map(|c| c.map(f32::to_bits)),
             self.hot,
+            self.card,
         )
     }
 }
@@ -730,7 +733,7 @@ pub fn paint_bar(
     // The close button.
     let cross = (w as f32 - middle, middle);
     let strength = if look.hot { 1.0 } else { 0.65 };
-    if w >= 2 * h {
+    if w >= 2 * h && !look.card {
         for y in 0..h {
             for x in (w - h)..w {
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -755,8 +758,8 @@ pub fn paint_bar(
         }
     }
 
-    let mut x = 10;
-    let end = w - h;
+    let mut x = if look.card { 6 } else { 10 };
+    let end = if look.card { w - x } else { w - h };
     if let Some(color) = look.urgent.filter(|_| x + 14 < end) {
         let [r, g, b, _] = color;
         disc(&mut canvas, w, h, x as f32 + 4.0, middle, 4.0, [r, g, b]);
@@ -802,7 +805,11 @@ pub fn paint_bar(
     let title = bar_title(name, title);
     let baseline = middle + half_line(&fonts.medium, BAR_PX);
     let room = (end - x) as f32;
-    let name = if name.is_empty() { title } else { name };
+    let name = if name.is_empty() || (look.card && !title.is_empty()) {
+        title
+    } else {
+        name
+    };
     let shown = elide(name, room, |text| text_width(&fonts.medium, text, BAR_PX));
     draw_text(
         &mut canvas,

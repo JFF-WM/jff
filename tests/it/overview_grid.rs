@@ -502,7 +502,7 @@ fn the_tabs_stand_beside_their_window_level_with_its_title_bar() {
     for right in [false, true] {
         for count in [2, 3, 12] {
             let (window, cards) =
-                tab_column(room, (1600, 900), 32, count, right, (beside, between));
+                tab_column(room, (1600, 900), (32, 26), count, right, (beside, between));
             let (x, y, w, h) = window.rect();
             assert_eq!(cards.len(), count);
             assert_eq!(cards[0].1, y - 32);

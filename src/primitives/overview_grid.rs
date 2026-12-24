@@ -205,12 +205,12 @@ impl Gap {
 
 /// A tabbed container whose windows float: the window shown, `size` px on the desk, in the
 /// middle of `room` with `bar` px above it, and beside it a card with its shape for each of the
-/// `count` tabs, level with the title bar. The cards go on the `right`, or else on the left,
+/// `count` tabs, level with the title bar and with `card_bar` px for one of its own. The cards go on the `right`, or else on the left,
 /// `beside` away from the window and `between` from each other.
 pub fn tab_column(
     room: Rect,
     size: Size,
-    bar: i32,
+    (bar, card_bar): (i32, i32),
     count: usize,
     right: bool,
     (beside, between): (Gap, Gap),
@@ -236,7 +236,7 @@ pub fn tab_column(
         scale,
     };
     // They share the height of the window when they don't all fit.
-    let natural = (f64::from(width) * h / w).round() as i32;
+    let natural = (f64::from(width) * h / w).round() as i32 + card_bar;
     let gaps = between.saturating_mul(n - 1);
     let each = natural.min((bar + shown.1 - gaps) / n.max(1)).max(1);
     let x = if right { x + shown.0 + beside } else { x };

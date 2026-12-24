@@ -126,7 +126,9 @@ const GLASS_RIM_WIDTH: i32 = 8;
 const GLASS_PAD: i32 = 7;
 /// Height of the title bar on top of each window.
 const GLASS_BAR: i32 = 32;
-/// The largest app icon on a tab card, and how far it is from the corner.
+/// Height of the title bar on top of a tab card.
+const CARD_BAR: i32 = 26;
+/// The largest app icon on a tab card without a title bar, and how far it is from the corner.
 const CARD_ICON: i32 = 26;
 const CARD_ICON_INSET: i32 = 5;
 /// Width of the outline of a tab card.
@@ -403,7 +405,7 @@ impl Group {
         Some(overview::tab_column(
             room,
             (w, h),
-            GLASS_BAR,
+            (GLASS_BAR, CARD_BAR),
             count,
             right,
             gaps,
@@ -614,7 +616,16 @@ struct TabThumb {
 
 /// A tab beside its floating window, in the glass style. Its picture is in `TabStripPlan::thumbs`.
 struct TabCard {
+    /// The title bar and the picture under it.
     rect: Rect,
+    /// The window it is named after, what it says, and whether the tab asks for attention.
+    window: Window,
+    title: String,
+    urgent: bool,
+    /// The width and height of its title bar when it is not on its way or carried.
+    bar_size: Size,
+    /// Its title bar, `None` on a card too small for one.
+    bar: Option<BarPlan>,
     radius: i32,
     /// The outline: of the tab shown, or the one under the pointer.
     mark: Option<[f32; 4]>,

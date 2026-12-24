@@ -565,6 +565,7 @@ impl JffState {
         };
         if glass {
             plan.bars = self.title_bars(&plan);
+            self.card_bars(&mut plan);
         } else {
             plan.title = self.selected_title(&plan);
         }
@@ -616,6 +617,8 @@ impl JffState {
             let Some(whole) = container_view::bounds(&sizes).filter(|b| b.2 > 0 && b.3 > 0) else {
                 continue;
             };
+            let bar_size = (rect.2, card_bar(rect.3));
+            let bar = small(bar_size.1);
             let rect = (
                 carried.pos.0 + small(rect.0 - cell.pos.0) + pan,
                 carried.pos.1 + small(rect.1 - cell.pos.1),
@@ -632,7 +635,7 @@ impl JffState {
                 let end = Thumb {
                     pos: (
                         rect.0 + shrunk(size.0 - whole.0),
-                        rect.1 + shrunk(size.1 - whole.1),
+                        rect.1 + bar + shrunk(size.1 - whole.1),
                     ),
                     size: (shrunk(size.2).max(1), shrunk(size.3).max(1)),
                     scale,
@@ -658,7 +661,11 @@ impl JffState {
             }
             let clips: Vec<Rect> = seen.iter().map(|(clip, _)| *clip).collect();
             let (rect, radius) = match (container_view::bounds(&clips), seen.first()) {
-                (Some(from), Some((_, radius))) => (between(from, rect), part(*radius, corner)),
+                (Some(from), Some((_, radius))) => {
+                    // The bar goes above the picture, where the title is on the desk.
+                    let from = (from.0, from.1 - bar, from.2, from.3 + bar);
+                    (between(from, rect), part(*radius, corner))
+                }
                 _ => (rect, corner),
             };
             let hot = pointer.is_some_and(|at| layout::contains(rect, (at.x, at.y)));
@@ -667,6 +674,14 @@ impl JffState {
             cards.push(TabCard {
                 rect,
                 radius,
+                window: member.window.clone(),
+                title: match windows.len() {
+                    0 | 1 => window_title(&member.window),
+                    count => format!("{} ({count})", window_title(&member.window)),
+                },
+                urgent: windows.iter().any(|entry| window_is_urgent(&entry.window)),
+                bar_size,
+                bar: None,
                 mark: (hot || shown).then_some([r, g, b, if hot { a } else { a * 0.6 }]),
                 badge: ov.badges.get(&badge_key(&member.window)).cloned(),
             });
@@ -754,6 +769,7 @@ impl JffState {
                 fill: (plan.selected == Some(i)).then_some(plan.outline.1),
                 urgent: window_is_urgent(window).then_some(urgent_color),
                 hot: hot.as_ref() == Some(window),
+                card: false,
             };
             // The window is part of it: two bars that look the same are two pictures.
             let key = hash_of((
@@ -777,6 +793,57 @@ impl JffState {
             });
         }
         bars
+    }
+
+    /// The title bars of the tab cards.
+    fn card_bars(&mut self, plan: &mut OverviewPlan) {
+        let urgent_color = self.config.tabs().urgent;
+        let fonts = self.osd.fonts();
+        let Some(ov) = self.overview.as_mut() else {
+            return;
+        };
+        for card in plan
+            .tab_strips
+            .iter_mut()
+            .flat_map(|strip| &mut strip.cards)
+        {
+            let (width, height) = card.bar_size;
+            if height == 0 {
+                continue;
+            }
+            let zoom = f64::from(card.rect.2) / f64::from(width.max(1));
+            let (icon, name) = match ov.app_faces.get(&badge_key(&card.window)) {
+                Some((icon, name)) => (icon.as_deref(), name.as_str()),
+                None => (None, ""),
+            };
+            let look = search_ui::BarLook {
+                width,
+                height,
+                radius: (plan.radius * 2 / 3).max(4),
+                fill: None,
+                urgent: card.urgent.then_some(urgent_color),
+                hot: false,
+                card: true,
+            };
+            let key = hash_of((
+                card.window
+                    .toplevel()
+                    .map(|toplevel| Resource::id(toplevel.wl_surface())),
+                &card.title,
+                name,
+                icon.map(|icon| &icon.source),
+                look.key(),
+                fonts.is_some(),
+            ));
+            let picture = ov.bars.entry(key).or_insert_with(|| {
+                buffer_of(&search_ui::paint_bar(fonts, icon, name, &card.title, look))
+            });
+            card.bar = Some(BarPlan {
+                picture: Some(picture.clone()),
+                height: (f64::from(height) * zoom).round() as i32,
+                zoom,
+            });
+        }
     }
 
     /// Paint the app icon badge of every app with a window in the overview that has none yet.
@@ -911,6 +978,28 @@ impl JffState {
             box_blur: translucent.then(|| (ov.search_blur.clone(), layout.box_rect)),
             alpha,
         })
+    }
+}
+
+/// How much of a tab card `height` px tall its title bar takes: nothing on one with no room for
+/// the picture too.
+fn card_bar(height: i32) -> i32 {
+    if height >= 2 * CARD_BAR {
+        CARD_BAR
+    } else {
+        0
+    }
+}
+
+fn window_title(window: &Window) -> String {
+    let (app_id, title) = window
+        .toplevel()
+        .map(|toplevel| toplevel_names(toplevel.wl_surface()))
+        .unwrap_or_default();
+    if title.is_empty() {
+        app_id
+    } else {
+        title
     }
 }
 
