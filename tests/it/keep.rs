@@ -338,27 +338,66 @@ fn a_window_keeps_its_menu() {
     assert_eq!(second.next().unwrap().0, surface);
 }
 
-#[test]
-fn what_the_app_destroys_is_let_go() {
-    const GLOBALS: [&str; 3] = ["wl_compositor", "wp_linux_drm_syncobj_manager_v1", "wl_shm"];
-    let (keep, mut app, jff) = keep("files");
-    let mut first = Peer::new(jff.accept().unwrap().0);
-    first.byte();
-    first.greet_with(7, &GLOBALS);
+/// `jff-keep` between an app and a jff, `globals` are bound by the app as 3, 4, ...
+fn open(name: &str, globals: &[&str]) -> (Keep, Peer, Peer) {
+    let (keep, mut app, jff) = keep(name);
+    let mut behind = Peer::new(jff.accept().unwrap().0);
+    behind.byte();
+    behind.greet_with(7, globals);
     app.send(DISPLAY, 1, &[2]);
-    for (id, iface) in (3..).zip(GLOBALS) {
+    for (id, iface) in (3..).zip(globals) {
         let mut bind = vec![app.expect(2, 0)[0]];
         bind.extend(string(iface));
-        bind.extend([1, id]);
+        bind.extend([3, id]);
         app.send(2, 0, &bind);
-        first.next().unwrap();
+        behind.next().unwrap();
     }
-    let files = || {
-        let path = format!("/proc/{}/fd", keep.0.id());
+    (keep, app, behind)
+}
+
+impl Keep {
+    fn files(&self) -> usize {
+        let path = format!("/proc/{}/fd", self.0.id());
         std::fs::read_dir(path).unwrap().count()
-    };
-    let before = files();
-    let fd = OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
+    }
+
+    /// Resident memory in kB.
+    fn memory(&self) -> usize {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.0.id())).unwrap();
+        let line = status.lines().find(|line| line.starts_with("VmRSS:"));
+        let kb = line.unwrap().split_whitespace().nth(1).unwrap();
+        kb.parse().unwrap()
+    }
+}
+
+/// As jff: the next `count` objects that are destroyed, and tell that their ids are free.
+fn destroyed(jff: &mut Peer, count: usize) {
+    let mut ids = Vec::new();
+    while ids.len() < count {
+        let (id, opcode, words) = jff.next().unwrap();
+        // A request without arguments that is no commit.
+        if words.is_empty() && opcode != 6 {
+            ids.push(id);
+        }
+    }
+    // Only the ids an app picks are given back.
+    for id in ids.into_iter().filter(|id| *id < SERVER_IDS) {
+        jff.send(DISPLAY, 1, &[id]);
+    }
+}
+
+const SERVER_IDS: u32 = 0xff00_0000;
+
+fn some_fd() -> OwnedFd {
+    OwnedFd::from(std::fs::File::open("/dev/null").unwrap())
+}
+
+#[test]
+fn what_the_app_destroys_is_let_go() {
+    let globals = ["wl_compositor", "wp_linux_drm_syncobj_manager_v1", "wl_shm"];
+    let (keep, mut app, mut jff) = open("files", &globals);
+    let before = keep.files();
+    let fd = some_fd();
     // A window with a sync object, a timeline and a picture, opened and closed.
     for _ in 0..40 {
         app.send(3, 0, &[6]);
@@ -373,18 +412,94 @@ fn what_the_app_destroys_is_let_go() {
         for (id, opcode) in [(10, 0), (9, 1), (8, 0), (7, 0), (6, 0)] {
             app.send(id, opcode, &[]);
         }
-        let mut ids = Vec::new();
-        while ids.len() < 5 {
-            let (id, opcode, words) = first.next().unwrap();
-            // Destroyed: a request without arguments that is no commit.
-            if words.is_empty() && opcode != 6 {
-                ids.push(id);
-            }
-        }
-        for id in ids {
-            first.send(DISPLAY, 1, &[id]);
+        destroyed(&mut jff, 5);
+        for _ in 0..5 {
             app.expect(DISPLAY, 1);
         }
     }
-    assert_eq!(files(), before);
+    assert_eq!(keep.files(), before);
+}
+
+/// The window (5) shows a new GPU buffer of two planes in each frame, as a game does.
+/// `immed`: made with `create_immed`, else with `create`, where jff picks the id.
+fn gpu_frames(name: &str, immed: bool) {
+    const SIZE: [u32; 4] = [64, 64, 0x3432_5258, 0];
+    let (keep, mut app, mut jff) = open(name, &["wl_compositor", "zwp_linux_dmabuf_v1"]);
+    let fd = some_fd();
+    app.send(3, 0, &[5]);
+    jff.next().unwrap();
+    let mut files = Vec::new();
+    for frame in 0..40 {
+        app.send(4, 1, &[6]);
+        for plane in 0..2 {
+            app.send_fd(6, 1, &[plane, 0, 256, 0, 0], &fd);
+        }
+        let params = jff.next().unwrap().2[0];
+        let buffer = if immed {
+            app.send(6, 3, &[&[7], &SIZE[..]].concat());
+            7
+        } else {
+            app.send(6, 2, &SIZE);
+            while jff.next().unwrap().1 != 2 {}
+            jff.send(params, 0, &[SERVER_IDS + frame]);
+            app.expect(6, 0)[0]
+        };
+        app.send(6, 0, &[]);
+        app.send(5, 1, &[buffer, 0, 0]);
+        app.send(5, 6, &[]);
+        app.send(buffer, 0, &[]);
+        destroyed(&mut jff, 2);
+        for _ in 0..if immed { 2 } else { 1 } {
+            app.expect(DISPLAY, 1);
+        }
+        files.push(keep.files());
+    }
+    // The planes of the picture on screen stay, for the next jff.
+    assert_eq!(files[0], files[39], "{files:?}");
+}
+
+#[test]
+fn a_gpu_buffer_is_let_go() {
+    gpu_frames("gpu", true);
+}
+
+#[test]
+fn a_gpu_buffer_jff_names_is_let_go() {
+    gpu_frames("gpu-named", false);
+}
+
+#[test]
+fn frames_take_no_memory() {
+    let (keep, mut app, mut jff) = open("memory", &["wl_compositor", "wl_shm"]);
+    app.send(3, 0, &[5]);
+    app.send_fd(4, 0, &[6, 4096], &some_fd());
+    app.send(6, 0, &[7, 0, 1, 1, 4, 0]);
+    for _ in 0..3 {
+        jff.next().unwrap();
+    }
+    let mut frames = |count| {
+        for _ in 0..count {
+            app.send(5, 1, &[7, 0, 0]);
+            app.send(5, 2, &[0, 0, 1, 1]);
+            app.send(5, 3, &[8]);
+            app.send(5, 6, &[]);
+            let mut callback = 0;
+            loop {
+                let (_, opcode, words) = jff.next().unwrap();
+                match opcode {
+                    3 => callback = words[0],
+                    6 => break,
+                    _ => {}
+                }
+            }
+            jff.send(callback, 0, &[0]);
+            jff.send(DISPLAY, 1, &[callback]);
+            app.expect(8, 0);
+            app.expect(DISPLAY, 1);
+        }
+        keep.memory()
+    };
+    let before = frames(2_000);
+    let after = frames(20_000);
+    assert!(after < before + 512, "from {before} kB to {after} kB");
 }

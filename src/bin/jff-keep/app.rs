@@ -374,7 +374,11 @@ impl App {
         let desc = object.iface.requests.get(usize::from(request.opcode));
         if desc.is_some_and(|desc| desc.is_destructor) {
             // Its state may still be needed, then it is made once more.
-            object.jff_id.set(0);
+            let id = object.jff_id.replace(0);
+            // jff sends no `delete_id` for the ids it picks itself.
+            if id >= SERVER_IDS {
+                jff.objects.remove(&id);
+            }
         }
     }
 
