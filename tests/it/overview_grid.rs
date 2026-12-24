@@ -540,7 +540,7 @@ fn windows_that_share_a_tab_stay_apart_and_line_up() {
     let two = spread(&[(30, 0, 1200, 800), (1234, 0, 396, 800)], frame, 14, 32);
     assert!(two[0].pos.0 + two[0].size.0 + 14 <= two[1].pos.0);
     assert_eq!((two[0].pos.1, two[0].size.1), (two[1].pos.1, two[1].size.1));
-    assert_eq!(two[0].scale, two[1].scale);
+    assert!((two[0].scale - two[1].scale).abs() < 1e-9);
     // one above two: there is room for the title bars of the lower ones
     let three = spread(
         &[(0, 0, 1600, 398), (0, 402, 798, 398), (802, 402, 798, 398)],
@@ -552,8 +552,33 @@ fn windows_that_share_a_tab_stay_apart_and_line_up() {
         assert!(three[0].pos.1 + three[0].size.1 + 14 + 32 <= lower.pos.1);
     }
     assert!(three[1].pos.0 + three[1].size.0 + 14 <= three[2].pos.0);
+    let right = |t: &Thumb| t.pos.0 + t.size.0;
+    let bottom = |t: &Thumb| t.pos.1 + t.size.1;
+    assert_eq!(three[0].pos.0, three[1].pos.0);
+    assert_eq!(right(&three[0]), right(&three[2]));
+    // one beside two: the two are as wide as each other and end where the one does
+    let beside = spread(
+        &[(0, 0, 798, 800), (802, 0, 798, 398), (802, 402, 798, 398)],
+        frame,
+        14,
+        32,
+    );
+    assert_eq!(beside[0].pos.1, beside[1].pos.1);
+    assert_eq!(bottom(&beside[0]), bottom(&beside[2]));
+    assert_eq!(beside[1].pos.0, beside[2].pos.0);
+    assert_eq!(beside[1].size.0, beside[2].size.0);
+    assert_eq!(beside[1].pos.0 - right(&beside[0]), 14);
+    assert_eq!(beside[2].pos.1 - bottom(&beside[1]), 14 + 32);
+    // the pictures are not stretched
+    for (thumb, real) in beside.iter().zip([(798, 800), (798, 398), (798, 398)]) {
+        let shape = f64::from(thumb.size.0) / f64::from(thumb.size.1);
+        assert!((shape / (f64::from(real.0) / f64::from(real.1)) - 1.0).abs() < 0.02);
+    }
+    // a maximized one covers the others: they all still have a place
+    let covered = [(0, 0, 1600, 800), (0, 0, 798, 800), (802, 0, 798, 800)];
+    assert_eq!(spread(&covered, frame, 14, 32).len(), 3);
     // all of them inside the frame
-    for thumb in two.iter().chain(&three) {
+    for thumb in two.iter().chain(&three).chain(&beside) {
         assert!(thumb.pos.0 >= 100 && thumb.pos.0 + thumb.size.0 <= 901);
         assert!(thumb.pos.1 >= 50 && thumb.pos.1 + thumb.size.1 <= 451);
     }

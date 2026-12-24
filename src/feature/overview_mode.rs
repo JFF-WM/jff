@@ -1758,22 +1758,29 @@ fn overview_arrangement(
             Item::Group(g) => {
                 let group = &groups[*g];
                 let rects: Vec<Rect> = group.leaves.iter().map(|(_, rect)| *rect).collect();
-                let inside =
-                    container_view::leaf_thumbs(slot, group.area, &rects, !group.label.is_empty());
-                let column = group.tab_column(slot).filter(|_| ov.glass());
-                let mut shown = column.iter().flat_map(|(frame, _)| {
+                let place = |rects: &[Rect]| {
+                    container_view::leaf_thumbs(slot, group.area, rects, !group.label.is_empty())
+                };
+                // Floating windows are laid out together, in the place of the shown tab or of
+                // the whole container: shrunk one by one they would not line up any more.
+                let frame = match group.tab_column(slot).filter(|_| ov.glass()) {
+                    Some((frame, _)) => Some(frame),
+                    None if ov.glass() => container_view::bounds(&rects)
+                        .and_then(|whole| place(&[whole]).first().copied())
+                        .map(|whole| overview::framed(whole, GLASS_PAD, GLASS_BAR)),
+                    None => None,
+                };
+                let mut floating = frame.iter().flat_map(|frame| {
                     overview::spread(&group.shown_rects(), *frame, 2 * GLASS_PAD, GLASS_BAR)
                 });
                 for (((leaf, _), on_show), thumb) in
-                    group.leaves.iter().zip(&group.on_show).zip(inside)
+                    group.leaves.iter().zip(&group.on_show).zip(place(&rects))
                 {
-                    let thumb = if let Some((frame, _)) = &column {
+                    let thumb = match frame {
                         // The windows of the tabs behind are not drawn.
-                        on_show.then(|| shown.next()).flatten().unwrap_or(*frame)
-                    } else if ov.glass() {
-                        overview::framed(thumb, GLASS_PAD, GLASS_BAR)
-                    } else {
-                        thumb
+                        Some(frame) if *on_show => floating.next().unwrap_or(frame),
+                        Some(frame) => frame,
+                        None => thumb,
                     };
                     if let Some(i) = ov.visible.iter().position(|w| w == leaf) {
                         thumbs[i] = thumb;

@@ -247,9 +247,158 @@ pub fn tab_column(
 }
 
 /// Where the windows at `rects` go when they share the place of one: `frame`, which shows the
-/// bounds of them all. `gap` px more between them than on the desk, and `bar` px above each of
-/// those below another, whose title bar goes there. All shrink by the same factor.
+/// bounds of them all and has room for a title bar above it. Each gets `bar` px for a title bar
+/// of its own and they are `gap` px apart. Tiled windows fill a rectangle again, each with its
+/// own shape, so those with fewer title bars beside or above them end up a bit larger.
 pub fn spread(rects: &[Rect], frame: Thumb, gap: i32, bar: i32) -> Vec<Thumb> {
+    if let [_] = rects {
+        return vec![frame];
+    }
+    let all: Vec<usize> = (0..rects.len()).collect();
+    tiled_together(rects, &all, frame, gap, bar)
+        .unwrap_or_else(|| shrunk_together(rects, frame, gap, bar))
+}
+
+/// How tall some tiled windows are, title bars and gaps included, when they are `w` px wide:
+/// `slope * w + fixed`.
+#[derive(Clone, Copy)]
+struct Tall {
+    slope: f64,
+    fixed: f64,
+}
+
+impl Tall {
+    fn at(self, width: f64) -> f64 {
+        self.slope * width + self.fixed
+    }
+
+    fn width_for(self, height: f64) -> f64 {
+        (height - self.fixed) / self.slope
+    }
+}
+
+/// The windows `of` split where nothing crosses: the parts below each other (`true`) or side
+/// by side. `None` when there is no such split.
+fn split(rects: &[Rect], of: &[usize]) -> Option<(bool, Vec<Vec<usize>>)> {
+    // Windows don't always keep to the pixel to the size they were given.
+    const SLACK: i32 = 2;
+    for below in [true, false] {
+        let span = |i: usize| {
+            let (x, y, w, h) = rects[i];
+            if below {
+                (y, y + h)
+            } else {
+                (x, x + w)
+            }
+        };
+        let mut sorted = of.to_vec();
+        sorted.sort_by_key(|i| span(*i));
+        let mut parts: Vec<Vec<usize>> = Vec::new();
+        let mut end = i32::MIN;
+        for i in sorted {
+            let (from, to) = span(i);
+            match parts.last_mut() {
+                Some(part) if from < end - SLACK => part.push(i),
+                _ => parts.push(vec![i]),
+            }
+            end = end.max(to);
+        }
+        if parts.len() > 1 {
+            return Some((below, parts));
+        }
+    }
+    None
+}
+
+fn tall(rects: &[Rect], of: &[usize], gap: f64, bar: f64) -> Option<Tall> {
+    if let [i] = of {
+        let (_, _, w, h) = rects[*i];
+        return (w > 0 && h > 0).then(|| Tall {
+            slope: f64::from(h) / f64::from(w),
+            fixed: bar,
+        });
+    }
+    let (below, parts) = split(rects, of)?;
+    let gaps = gap * (parts.len() - 1) as f64;
+    let parts: Vec<Tall> = parts
+        .iter()
+        .map(|part| tall(rects, part, gap, bar))
+        .collect::<Option<_>>()?;
+    let sum = |of: fn(&Tall) -> f64| parts.iter().map(of).sum::<f64>();
+    Some(if below {
+        Tall {
+            slope: sum(|t| t.slope),
+            fixed: sum(|t| t.fixed) + gaps,
+        }
+    } else {
+        // As tall as each other: their widths for that height add up to the whole.
+        let slope = 1.0 / sum(|t| 1.0 / t.slope);
+        Tall {
+            slope,
+            fixed: slope * (sum(|t| t.fixed / t.slope) - gaps),
+        }
+    })
+}
+
+/// `None` for windows that are not tiled (one covers the others), and where a window would be
+/// too small to see.
+fn tiled_together(
+    rects: &[Rect],
+    all: &[usize],
+    frame: Thumb,
+    gap: i32,
+    bar: i32,
+) -> Option<Vec<Thumb>> {
+    const LEAST: f64 = 24.0;
+    let (gap, bar) = (f64::from(gap), f64::from(bar));
+    let whole = tall(rects, all, gap, bar)?;
+    let room = (f64::from(frame.size.0), f64::from(frame.size.1) + bar);
+    let width = room.0.min(whole.width_for(room.1));
+    let height = whole.at(width);
+    let corner = (
+        f64::from(frame.pos.0) + (room.0 - width) / 2.0,
+        f64::from(frame.pos.1) - bar + (room.1 - height) / 2.0,
+    );
+    let mut thumbs = vec![frame; rects.len()];
+    let mut left = vec![(all.to_vec(), corner, (width, height))];
+    while let Some((of, (x, y), (w, h))) = left.pop() {
+        if w < LEAST || h < LEAST + bar {
+            return None;
+        }
+        if let [i] = of[..] {
+            // Rounded by its edges, so neighbours stay aligned.
+            let (x0, y0) = (x.round(), (y + bar).round());
+            thumbs[i] = Thumb {
+                pos: (x0 as i32, y0 as i32),
+                size: (
+                    ((x + w).round() - x0).max(1.0) as i32,
+                    ((y + h).round() - y0).max(1.0) as i32,
+                ),
+                scale: w / f64::from(rects[i].2),
+            };
+            continue;
+        }
+        let (below, parts) = split(rects, &of)?;
+        let mut at = (x, y);
+        for part in parts {
+            let shape = tall(rects, &part, gap, bar)?;
+            if below {
+                let size = (w, shape.at(w));
+                left.push((part, at, size));
+                at.1 += size.1 + gap;
+            } else {
+                let size = (shape.width_for(h), h);
+                left.push((part, at, size));
+                at.0 += size.0 + gap;
+            }
+        }
+    }
+    Some(thumbs)
+}
+
+/// The windows at `rects` in `frame`, all shrunk by the same factor, `gap` px more between them
+/// than on the desk and `bar` px above each of those below another.
+fn shrunk_together(rects: &[Rect], frame: Thumb, gap: i32, bar: i32) -> Vec<Thumb> {
     let Some(left) = rects.iter().map(|r| r.0).min() else {
         return Vec::new();
     };
