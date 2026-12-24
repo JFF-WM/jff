@@ -452,12 +452,18 @@ impl JffState {
     }
 
     /// A launcher that wanted every key and now takes them on demand keeps the keyboard, like a
-    /// panel that was clicked: until a window is clicked or opens.
+    /// panel that was clicked: until a window is clicked or opens. The panel whose button opened
+    /// the launcher was clicked before it, so the launcher wins.
     fn keep_released_layer_focus(&mut self) {
         let exclusive = self.exclusive_layer_surface();
         let before = std::mem::replace(&mut self.layer_exclusive_focus, exclusive);
-        if self.layer_exclusive_focus.is_none() && self.layer_on_demand_focus.is_none() {
-            self.layer_on_demand_focus = before;
+        if self.layer_exclusive_focus.is_some() {
+            return;
+        }
+        // One that closed leaves the keyboard where it was.
+        let released = before.filter(|s| s.alive() && is_mapped(s) && self.layer_takes_keys(s));
+        if released.is_some() {
+            self.layer_on_demand_focus = released;
         }
     }
 
