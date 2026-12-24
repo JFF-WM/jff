@@ -722,7 +722,11 @@ impl JffState {
 
     /// Ask `f` about what a rule can see of `window` now. `restored` is not known after the
     /// first commit and counts as false, the same as for a window that never was.
-    fn with_facts<R>(&self, window: &Window, f: impl FnOnce(&WindowFacts<'_>) -> R) -> Option<R> {
+    pub(crate) fn with_facts<R>(
+        &self,
+        window: &Window,
+        f: impl FnOnce(&WindowFacts<'_>) -> R,
+    ) -> Option<R> {
         let toplevel = window.toplevel()?;
         let root = toplevel.wl_surface();
         let (app_id, title) = toplevel_names(root);

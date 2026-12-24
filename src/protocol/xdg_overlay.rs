@@ -40,6 +40,7 @@ use super::xdg_overlay_bindings::server::xdg_overlay_surface_v1::{
 };
 use crate::render::effects::gamut;
 use crate::render::elements::JffElement;
+use crate::render::private;
 use crate::state::{is_sandboxed, JffState};
 
 const ROLE: &str = "xdg_overlay_surface_v1";
@@ -175,6 +176,9 @@ impl XdgOverlays {
         let Some(toplevel) = window.toplevel() else {
             return;
         };
+        if private::hides_window(window) {
+            return;
+        }
         for o in self.of(toplevel.wl_surface()) {
             let at = content + Point::from(current(&o.surface).offset);
             let loc: Point<i32, Physical> = at.to_physical_precise_round(scale);

@@ -1,6 +1,7 @@
 //! Render elements of the overview: thumbnails, badges, the workspace wall, the backdrop.
 
 use super::*;
+use crate::render::private::{self, Place};
 
 /// Push the app icon badge of thumbnail `index`: at the bottom centre of it, scaled with it. Call
 /// before the thumbnail's own elements, which come after what is in front of them.
@@ -251,6 +252,15 @@ pub(crate) fn thumb_elements_masked(
     out: &mut Vec<JffElement>,
     snapshot: Option<&WallpaperSnapshot>,
 ) {
+    if private::hides_window(window) {
+        let rect = thumb.rect();
+        let local = Rectangle::new(
+            (rect.0 - origin.x, rect.1 - origin.y).into(),
+            (rect.2, rect.3).into(),
+        );
+        out.extend(private::black_box(window, local, Place::Thumbnail));
+        return;
+    }
     let scale = Scale::from(crate::render::effects::frame_scale::get());
     // Draw the window at (0, 0) with its geometry corner, shrink it around that corner, then
     // move the result to its slot.
@@ -407,7 +417,7 @@ fn container_cell_elements(
     // behind do not cover the strip of the one in front. All in front of their cells and behind
     // the windows' labels.
     for strip in &plan.tab_strips {
-        if strip.alpha <= 0.0 {
+        if strip.alpha <= 0.0 || private::hides_some_tabs() {
             continue;
         }
         for card in &strip.cards {
@@ -667,9 +677,12 @@ fn bar_elements(
     origin: Point<i32, Logical>,
     out: &mut Vec<JffElement>,
 ) {
-    let (Some(bar), Some((_, thumb))) = (plan.bars.get(i), plan.thumbs.get(i)) else {
+    let (Some(bar), Some((window, thumb))) = (plan.bars.get(i), plan.thumbs.get(i)) else {
         return;
     };
+    if private::hides_window(window) {
+        return;
+    }
     let Some(picture) = &bar.picture else {
         return;
     };
@@ -1003,7 +1016,8 @@ pub(super) fn wall_elements(
     for thumb in &wall.tab_thumbs {
         tab_thumb_elements(renderer, thumb, origin, plan.radius, 1.0, out);
     }
-    for (buffer, (x, y, _, _), zoom) in &wall.strips {
+    let strips = (!private::hides_some_tabs()).then_some(&wall.strips);
+    for (buffer, (x, y, _, _), zoom) in strips.into_iter().flatten() {
         // Drawn at its own size and rescaled, see `container_cell_elements`.
         let corner = Point::<i32, Physical>::from((x - origin.x, y - origin.y));
         match MemoryRenderBufferRenderElement::from_buffer(

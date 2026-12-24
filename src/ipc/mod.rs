@@ -2388,6 +2388,8 @@ impl JffState {
                 let window = self.target_window(Some(id))?;
                 let (max_w, max_h) = max.unwrap_or((320, 200));
                 use crate::feature::screenshot::save;
+                // For a panel, whose previews a capture shows.
+                let _private = crate::render::private::enter(self.private_now());
                 let picture = self.capture_window_thumbnail(&window, max_w, max_h, own)?;
                 let dir = save::thumbnail_dir()
                     .ok_or("there is no $XDG_RUNTIME_DIR to put the picture in")?;

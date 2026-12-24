@@ -125,6 +125,7 @@ use crate::primitives::hdr_capture::{pack_row_2101010, pq_picture};
 use crate::protocol::color_management::Described;
 use crate::protocol::presentation::monotonic_now;
 use crate::render::cursor::{CursorLook, RenderCursor};
+use crate::render::private;
 use crate::state::{is_sandboxed, JffState};
 
 /// One capture session and what jff keeps for it.
@@ -857,6 +858,7 @@ impl JffState {
             entry.pending = Some(frame);
             return true;
         }
+        let _private = private::enter(self.private_now());
         match self.capture_window_into_tracked(window, &mut dmabuf, &mut entry.damage) {
             Ok(Some(damage)) => {
                 entry.seen = Some(seen);
@@ -1244,7 +1246,10 @@ impl JffState {
             (Target::Output(output), None) => self
                 .capture_output_overview(output, cursor)
                 .map(Picture::Sdr),
-            (Target::Window(window), None) => self.capture_window(window).map(Picture::Sdr),
+            (Target::Window(window), None) => {
+                let _private = private::enter(self.private_now());
+                self.capture_window(window).map(Picture::Sdr)
+            }
             (Target::Desktop, None) => self.capture_desktop(cursor).map(Picture::Sdr),
         };
         let picture = match drawn {

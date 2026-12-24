@@ -49,6 +49,7 @@
 //! `window-rule` also holds a window's frame callbacks to a rate with `fps-limit N` (1 to 1000 frames a second: a client that draws when its callback arrives, as vsynced games do, runs at that rate, one that ignores callbacks is not slowed, `jff msg window-fps` does it at runtime, and a rule with only an `fps-limit` does not use up the one rule a window gets), and draws a fullscreen window at a render size of its own and stretches it to the monitor: `scale-resolution W H` (or `scale-factor 0.67`, a part of the monitor's size, 0.1 to 2, not together), `scale-aspect "fit"|"stretch"|"fill"|"integer"` (`"fit"` by default: bars keep the shape, `"fill"` covers the monitor with the shape kept and cuts off the overflow), `scale-filter "linear"|"nearest"|"fsr1"|"cas"` (`"linear"` by default, `"fsr1"` is AMD FSR 1 and `"cas"` AMD CAS, both a shader pass) and `scale-sharpness 0-100` (how hard `fsr1` and `cas` sharpen). The three that follow a size need a `scale-resolution` or a `scale-factor` in the same rule, and a rule with only those does not use up the one rule a window gets. Only a window that follows the size it is told can be scaled this way: a game that picks its own resolution (Hitman, say) ignores the rule, and `jff msg nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [fps=1-1000] [client] -- PROG` runs it on an Xwayland of its own whose only mode is WxH (`client` makes the command itself run the game, so it has the caller's environment). Only a `linear` picture that fills the monitor exactly may be scaled by the primary plane, every other one is composited, and a plane that refuses the scaling is logged at info level.
 //! `window-rule` also takes `content-frame-rate "24"` (a fixed rate, 23.976, 29.97 and 59.94 are the 1000/1001 ones, the monitor gets a mode that is a whole multiple of it while the window is fullscreen and covering it) or `content-frame-rate "auto"`: a fullscreen window covering a monitor that states no rate through wp_content_frame_rate_v1 gets its rate measured from the timing of its commits that carry a new buffer (subsurfaces included), only when a rule asks for it, and only a steady rate close to 23.976, 24, 25, 29.97, 30, 48 or 50 counts: it must hold for about 2 s before the monitor is switched, a different one for about 3 s to replace it, and the rate is released about 4 s after the window leaves fullscreen or its commits stop being regular. A rate the client states always wins, and a rule with only a `content-frame-rate` does not use up the one rule a window gets. A client that redraws at the monitor's rate leaves nothing to measure. `JFF_CONTENT_FRAME_RATE=0` turns it off.
 //! The `fullscreen` bind takes the same words as `jff msg fullscreen`, each in quotes: `Super+Shift+F { fullscreen "1280x720" "fill" "fsr1" "sharp=50", }` (a size or a factor first, no window id). Plain `fullscreen` takes no arguments.
+//! `window-rule` also takes `hide-from-capture`: the window is a black box in screen sharing, recordings and screenshot tools, with its menus and dialogs, in the overview and its preview too, and the tab strip of its container is left out. The screen and jff's own screenshots show it. It follows the title as it changes. `layer-rule { match namespace="…", hide-from-capture }` (any number, the name exactly) leaves a panel, launcher or notification out of them.
 //! `container-rule { match app-id="…", title="…", tag="…", name "…" }` (any number, the `match` lines all have to hold, the first rule that fits a window gives the container its name): a rule does not create a container, it names the one the user creates, from the first window that fits. `name` and `layout "NAME"` are its actions (`layout` applies the saved container layout NAME, see `save-container-layout`, every time a window that fits the rule joins a container, so tagged windows find their slot as they open), `mode "tabs"|"tiling"` (needs `name`) makes the rule open its windows into the container too: a new window that fits goes to the container called `name` on its workspace and monitor whatever has the keyboard, and starts it, as tabs or tiled, when there is none, like `open-in-container` with a name (a dialog, a restored window and one in a zone stay out, `open-in-container` in a `window-rule` and a `container-template` win over it, and a `layout-rule` `stacked` does not stop it), any other container with that name started by a window-rule or a template is that kind too, and snapping is not touched. `jff check-config` warns about a rule with neither name nor layout, and any other key inside it is an error.
 //! `layout-rule { match output="NAME" workspace=N, mode "auto"|"tiling"|"tabs"|"stacked" }` (any number, needs `tiling-containers` except for `stacked`): how windows that open on that output are laid out. `tiling`: a new window joins the tiling container of that workspace, or starts one that fills the usable area, `tabs`: the same with the container shown as tabs, `stacked`: new windows stay plain windows, and do not join a container that has the keyboard either, `auto` (the default, also where no rule fits): as before, a window joins the container that had the keyboard when it opened. Snapping, dragging to an edge and the container binds are not touched by it. A dialog, a restored window, one a `window-rule` keeps `floating` and one in a zone stay out, and `open-in-container` still wins. `match output` is the output's name, left out the rule is for every output. `match workspace` (from 1) is for that workspace of that output only and needs `match output`, because per-output workspaces share their numbers: without it, workspace 1 of every output would fit. The most specific rule that fits wins (output and workspace, then output, then neither), the first of equals. It is read when a window opens, so a reload applies to the next window and containers that exist keep their kind.
 //! `binds` has six actions for containers: `focus-container "NAME"` focuses the first container with that name on the current workspace (an error toast when there is none), `container-next` and `container-prev` move the focus to the next or previous window of the focused window's container in tree order, wrapping, and do nothing for a window that is in no container. `maximize` on a window of a container makes it fill the container's rectangle, the others stay under it, and `maximize` again (or the window closing) shows the tree again. A window that closes leaves the tree, and the others take its room. `container-drag` picks up the focused window of a container with the pointer: the next left click puts it down (a right click cancels), over another window of a container the middle swaps the two places and an edge puts it beside that window, at the edge of the monitor or off every container it leaves the container and snaps, maximizes or floats as any dropped window does. Dragging a window of a container by its titlebar or with `drag-modifier` does the same. `container-eject` takes the focused window out of its container and floats it. Both do nothing for a window that is in no container. `container-grab` picks up the whole container of the focused window instead, and the next left click puts it down: over a tabbed container it becomes a tab there that keeps its windows tiled among themselves (a tab of that kind is a group, a window opened while it is shown is tiled in it, and dragging its tab carries all of its windows), over a tiling container its windows join it, anywhere else nothing happens. A tabbed container cannot be picked up. When tabs are turned off again every group goes back into the tiling tree as a subtree, and saved layouts and sessions keep the windows of a group as plain tabs. `save-container-layout "NAME"` saves the shape of the focused window's container (its splits and ratios, one slot per window, the slot of a tagged window keeps the tag, see `window-rule` `tag`) and `apply-container-layout "NAME"` puts the container in that shape again: each window goes to the slot with its tag, the others fill the free slots in their current order, a slot with no window closes up and a window with no slot is split off the last one. Both show an error toast when they cannot. The layouts are kept in `$XDG_STATE_HOME/jff-wm/container-layouts` (see `jff msg layout-list`).
@@ -285,6 +286,7 @@ pub const TOP_LEVEL_NODES: &[&str] = &[
     "remember-container-layouts",
     "hide-behind-containers",
     "container-rule",
+    "layer-rule",
     "layout-rule",
     "container-template",
     "color-representation",
@@ -1843,6 +1845,8 @@ pub struct WindowRule {
     pub content_type: Option<RuleContentType>,
     /// `always-on-top`: the window stays above the others. Its own step too, see [`Config::always_on_top_for`].
     pub always_on_top: bool,
+    /// `hide-from-capture`: black in what others get to see of the screen. Its own step too, see [`Config::hides_window`].
+    pub hide_from_capture: bool,
     /// `sticky`: the window is shown on every workspace of its monitor. Its own step too, see [`Config::sticky_for`].
     pub sticky: bool,
     /// `live-suggest`: the window asks for spell suggestions by itself when typing pauses (needs
@@ -1896,6 +1900,7 @@ impl WindowRule {
             || self.sets_sdr()
             || self.content_type.is_some()
             || self.always_on_top
+            || self.hide_from_capture
             || self.sticky
             || self.live_suggest
             || self.view_scale.is_some()
@@ -1917,7 +1922,7 @@ impl WindowRule {
         }
     }
 
-    /// Whether `tag`, `opacity`, `sdr`, `sdr-white`, `content-type`, `always-on-top`, `sticky`, `live-suggest`, `scale-resolution`, `fps-limit`, `content-frame-rate` and `keep-alive` are all the rule does.
+    /// Whether `tag`, `opacity`, `sdr`, `sdr-white`, `content-type`, `always-on-top`, `hide-from-capture`, `sticky`, `live-suggest`, `scale-resolution`, `fps-limit`, `content-frame-rate` and `keep-alive` are all the rule does.
     /// Such a rule only names or dresses windows, so it does not use up the one rule a window
     /// gets for its placement.
     pub fn only_tags(&self) -> bool {
@@ -1927,6 +1932,7 @@ impl WindowRule {
             || self.sets_sdr()
             || self.content_type.is_some()
             || self.always_on_top
+            || self.hide_from_capture
             || self.sticky
             || self.live_suggest
             || self.view_scale.is_some()
@@ -1947,6 +1953,15 @@ fn all_hold(conditions: &[WindowMatch], window: &WindowFacts<'_>) -> bool {
 
 /// The largest side `open-size` takes.
 pub const MAX_RULE_SIZE: i32 = 16384;
+
+/// A `layer-rule { match namespace="…" … }` block, for a panel, a launcher, a notification.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LayerRule {
+    /// The whole name the program gives its layer surface.
+    pub namespace: String,
+    /// `hide-from-capture`: not in what others get to see of the screen.
+    pub hide_from_capture: bool,
+}
 
 /// A `container-rule { match …, name "…" }` block. It does not create a container: it names the
 /// one the user creates, from the first window that fits. A rule without `match` lines fits
@@ -2227,6 +2242,8 @@ pub struct Config {
     hide_behind_containers: bool,
     /// `container-rule` blocks, in file order.
     container_rules: Vec<ContainerRule>,
+    /// `layer-rule` blocks, in file order.
+    layer_rules: Vec<LayerRule>,
     /// `layout-rule` blocks, in file order.
     layout_rules: Vec<LayoutRule>,
     /// `container-template` blocks, in file order. The first one with a name is the one used.
@@ -2478,6 +2495,7 @@ impl Default for Config {
                 remember_container_layouts: false,
                 hide_behind_containers: true,
                 container_rules: Vec::new(),
+                layer_rules: Vec::new(),
                 layout_rules: Vec::new(),
                 container_templates: Vec::new(),
                 color_representation_yuv: true,
@@ -2666,6 +2684,14 @@ impl Config {
             if rule.name.is_none() && rule.layout.is_none() {
                 warnings.push(format!(
                     "container-rule {} has no name or layout, it does nothing",
+                    i + 1
+                ));
+            }
+        }
+        for (i, rule) in config.layer_rules.iter().enumerate() {
+            if !rule.hide_from_capture {
+                warnings.push(format!(
+                    "layer-rule {} has no actions, it does nothing",
                     i + 1
                 ));
             }
@@ -2997,6 +3023,15 @@ impl Config {
             }
         }
 
+        let mut layer_rules = Vec::new();
+        for node in doc.nodes() {
+            if node.name().value() == "layer-rule" {
+                let n = layer_rules.len() + 1;
+                layer_rules
+                    .push(parse_layer_rule(node).with_context(|| format!("in layer-rule {n}"))?);
+            }
+        }
+
         let mut layout_rules = Vec::new();
         for node in doc.nodes() {
             if node.name().value() == "layout-rule" {
@@ -3075,6 +3110,7 @@ impl Config {
             remember_container_layouts,
             hide_behind_containers,
             container_rules,
+            layer_rules,
             layout_rules,
             container_templates,
             color_representation_yuv,
@@ -3109,7 +3145,7 @@ impl Config {
                     Ok(_) => kept.push_str(&format!("{node}\n")),
                     Err(err) => {
                         let label = match name {
-                            "window-rule" | "container-rule" | "layout-rule"
+                            "window-rule" | "container-rule" | "layer-rule" | "layout-rule"
                             | "container-template" => {
                                 format!("{name} {number}")
                             }

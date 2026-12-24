@@ -37,6 +37,7 @@ use crate::feature::screenshot::{render_to_dmabuf, render_to_rgba_into, DamageTr
 use crate::primitives::json::json_str;
 use crate::protocol::color_management::capture_color;
 use crate::protocol::image_copy::window_signature;
+use crate::render::private;
 use crate::state::JffState;
 
 use self::ffi::Encoder;
@@ -773,6 +774,7 @@ fn open_and_probe_encoder(
     String,
 > {
     let color = capture_color(&state.config);
+    let _private = private::enter(state.private_now());
     let (elements, scale, size) = state.window_surface_elements(window, color, 1.0)?;
     let src_size = (size.w, size.h);
     let (out_w, out_h) = compute_output_size(src_size, opts.max_size);
@@ -1383,6 +1385,7 @@ impl JffState {
         }
 
         let color = capture_color(&self.config);
+        let _private = private::enter(self.private_now());
         let Ok((elements, scale, size)) = self.window_surface_elements(&s.window, color, 1.0)
         else {
             // Session locked or window temporarily has no size: keep alive without capturing.

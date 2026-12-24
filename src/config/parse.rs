@@ -867,6 +867,7 @@ pub(super) fn parse_window_rule(node: &KdlNode) -> anyhow::Result<WindowRule> {
             "sdr" => rule.sdr = flag_value(child)?,
             "always-on-top" => rule.always_on_top = flag_value(child)?,
             "sticky" => rule.sticky = flag_value(child)?,
+            "hide-from-capture" => rule.hide_from_capture = flag_value(child)?,
             "live-suggest" => rule.live_suggest = flag_value(child)?,
             "keep-alive" => rule.keep_alive = flag_value(child)?,
             "content-type" => {
@@ -917,6 +918,37 @@ pub(super) fn parse_window_rule(node: &KdlNode) -> anyhow::Result<WindowRule> {
     }
     if (rule.position.is_some() || rule.centered) && rule.container.is_some() {
         bail!("open-position and open-centered cannot be combined with open-in-container, the container places the window");
+    }
+    Ok(rule)
+}
+
+/// A `layer-rule` block: its one `match`, then what to do.
+pub(super) fn parse_layer_rule(node: &KdlNode) -> anyhow::Result<LayerRule> {
+    if !node.entries().is_empty() {
+        bail!("layer-rule takes a block, not arguments");
+    }
+    let mut rule = LayerRule::default();
+    for child in node.children().map(KdlDocument::nodes).unwrap_or_default() {
+        match child.name().value() {
+            "match" => {
+                let [entry] = child.entries() else {
+                    bail!("match takes one namespace=\"NAME\"");
+                };
+                let name = entry.value().as_string().unwrap_or_default();
+                if entry.name().map(|key| key.value()) != Some("namespace") || name.is_empty() {
+                    bail!("match takes namespace=\"NAME\"");
+                }
+                if !rule.namespace.is_empty() {
+                    bail!("a layer-rule has one match, use another layer-rule");
+                }
+                rule.namespace = name.to_owned();
+            }
+            "hide-from-capture" => rule.hide_from_capture = flag_value(child)?,
+            other => bail!("unknown layer-rule setting {other:?}"),
+        }
+    }
+    if rule.namespace.is_empty() {
+        bail!("layer-rule needs match namespace=\"NAME\"");
     }
     Ok(rule)
 }

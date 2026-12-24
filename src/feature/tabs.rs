@@ -53,6 +53,7 @@ use crate::render::effects::blur::BlurOptions;
 use crate::render::effects::framebuffer_effect::{FramebufferEffectElement, WallpaperSnapshot};
 use crate::render::effects::rounded::Rounding;
 use crate::render::elements::JffElement;
+use crate::render::private;
 use crate::state::JffState;
 
 /// Icon and text sizes (px at scale 1), and the room round a tab's contents.
@@ -323,6 +324,9 @@ impl TabStrips {
         let Some(painted) = self.painted.get(&container) else {
             return;
         };
+        if private::hides_tabs_of(container) {
+            return;
+        }
         let mut push =
             |renderer: &mut GlesRenderer, buffer: &MemoryRenderBuffer, x: f64, y: f64| {
                 let loc: Point<f64, Physical> = (
@@ -386,6 +390,9 @@ impl TabStrips {
         let Some(painted) = self.painted.get(&container) else {
             return;
         };
+        if private::hides_tabs_of(container) {
+            return;
+        }
         let corner: Point<i32, Physical> =
             Point::<i32, Logical>::from((painted.at.0 - origin.x, painted.at.1 - origin.y))
                 .to_physical_precise_round(scale);

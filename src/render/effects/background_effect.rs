@@ -43,6 +43,7 @@ use crate::protocol::background_effect::get_cached_blur_region;
 use crate::protocol::color_management::OutputColor;
 use crate::protocol::color_representation::AlphaMode;
 use crate::render::elements::JffElement;
+use crate::render::private::{self, Place};
 
 #[derive(Debug)]
 pub struct RenderParams {
@@ -415,6 +416,11 @@ pub fn window_elements(
     let scale = Scale::from(super::frame_scale::get());
     let loc: Point<i32, Physical> = surface_loc.to_physical_precise_round(scale);
     let geo = window.geometry();
+    if private::hides_window(window) {
+        let rect = Rectangle::new(surface_loc + geo.loc, geo.size);
+        out.extend(private::black_box(window, rect, Place::Desk));
+        return;
+    }
     if open.scale != 1.0 || open.dy != 0 {
         scaled_window(
             renderer,
@@ -672,6 +678,10 @@ pub fn view_window_elements(
 ) {
     let geo = window.geometry();
     if geo.size.w <= 0 || geo.size.h <= 0 {
+        return;
+    }
+    if private::hides_window(window) {
+        out.extend(private::black_box(window, area, Place::Desk));
         return;
     }
     // FSR 1 and CAS are a pass over the frame, in front of the picture (the list goes from

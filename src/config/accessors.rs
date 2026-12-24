@@ -318,6 +318,30 @@ impl Config {
         self.window_rules.iter().any(|rule| rule.live_suggest)
     }
 
+    /// Whether the user's rules keep a window out of captures: some rule with `hide-from-capture` whose `match` lines all hold, whichever rule the window gets for its placement.
+    pub fn hides_window(&self, window: &WindowFacts<'_>) -> bool {
+        self.window_rules
+            .iter()
+            .any(|rule| rule.hide_from_capture && rule.matches(window))
+    }
+
+    /// Whether any window could be kept out of captures.
+    pub fn hides_windows(&self) -> bool {
+        self.window_rules.iter().any(|rule| rule.hide_from_capture)
+    }
+
+    /// Whether a `layer-rule` keeps the layer surfaces called `namespace` out of captures.
+    pub fn hides_layer(&self, namespace: &str) -> bool {
+        self.layer_rules
+            .iter()
+            .any(|rule| rule.hide_from_capture && rule.namespace == namespace)
+    }
+
+    /// Whether any layer surface could be kept out of captures.
+    pub fn hides_layers(&self) -> bool {
+        self.layer_rules.iter().any(|rule| rule.hide_from_capture)
+    }
+
     /// Whether the user's rules ask for live spell suggestions in a window: some rule with `live-suggest` whose `match` lines all hold, whichever rule the window gets for its placement.
     pub fn live_suggest_for(&self, window: &WindowFacts<'_>) -> bool {
         self.window_rules

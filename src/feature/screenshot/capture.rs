@@ -88,6 +88,7 @@ use crate::render::effects::gamut;
 use crate::render::effects::hdr as hdr_frame;
 use crate::render::effects::rounded::is_flush;
 use crate::render::elements::JffElement;
+use crate::render::private::{self, Place, Private};
 use crate::state::JffState;
 
 /// White frame around the selection, in pixels of the picture.
@@ -1151,6 +1152,62 @@ impl JffState {
         Ok(())
     }
 
+    /// What `hide-from-capture` leaves out now. Asked for each picture: a title can change.
+    pub(crate) fn private_now(&self) -> Private {
+        let mut private = Private::default();
+        if self.config.hides_windows() {
+            let windows = || self.desk.all_top_down();
+            for entry in windows() {
+                let hidden = self.with_facts(&entry.window, |f| self.config.hides_window(f));
+                if let (Some(true), Some(toplevel)) = (hidden, entry.window.toplevel()) {
+                    private.surfaces.insert(toplevel.wl_surface().clone());
+                }
+            }
+            // A dialog shows what its window is about, and may have dialogs of its own.
+            loop {
+                let before = private.surfaces.len();
+                for toplevel in windows().filter_map(|entry| entry.window.toplevel()) {
+                    let parent = toplevel.parent();
+                    if parent.is_some_and(|parent| private.surfaces.contains(&parent)) {
+                        private.surfaces.insert(toplevel.wl_surface().clone());
+                    }
+                }
+                if private.surfaces.len() == before {
+                    break;
+                }
+            }
+            private.containers = windows()
+                .filter(|entry| {
+                    let toplevel = entry.window.toplevel();
+                    toplevel.is_some_and(|t| private.surfaces.contains(t.wl_surface()))
+                })
+                .filter_map(|entry| entry.container)
+                .collect();
+        }
+        if self.config.hides_layers() {
+            for output in &self.outputs {
+                let map = smithay::desktop::layer_map_for_output(output);
+                let hidden = map
+                    .layers()
+                    .filter(|layer| self.config.hides_layer(layer.namespace()));
+                private
+                    .surfaces
+                    .extend(hidden.map(|layer| layer.wl_surface().clone()));
+            }
+        }
+        private
+    }
+
+    /// Whether the keyboard is on something private: what is offered while typing tells what.
+    fn typing_in_private(&self) -> bool {
+        use smithay::wayland::seat::WaylandFocus;
+        self.seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus())
+            .and_then(|focus| focus.wl_surface().map(|surface| surface.into_owned()))
+            .is_some_and(|surface| private::hides(&surface))
+    }
+
     /// Build what a picture of `output` draws. `hdr` is the working space of a monitor in HDR
     /// mode: the elements are then converted to it, and a picture in the sRGB of a file is not
     /// what comes out. `screen` converts to the colors of the monitor instead of sRGB.
@@ -1201,6 +1258,10 @@ impl JffState {
             None => color,
         };
         let color_scope = gamut::enter(color);
+        // Only a live capture is for someone else, a screenshot file is the user's own.
+        let live = show_overview && !screen;
+        let _private = live.then(|| private::enter(self.private_now()));
+        let typing_hidden = live && self.typing_in_private();
 
         // Same order as `render_crtc`: cursor first, when asked for and drawn by jff at all.
         let cursor_near =
@@ -1243,17 +1304,19 @@ impl JffState {
         }
         // input method candidates sit above windows and panels, in every picture: a recording
         // of the screen shows what the person typing sees
-        let input_popups = crate::protocol::text_input::place_input_popups(
-            &self.text_input,
-            &self.desk,
-            &self.outputs,
-        );
-        elements.extend(crate::protocol::text_input::input_popup_elements(
-            &mut *renderer,
-            &input_popups,
-            rect,
-            scale,
-        ));
+        if !typing_hidden {
+            let input_popups = crate::protocol::text_input::place_input_popups(
+                &self.text_input,
+                &self.desk,
+                &self.outputs,
+            );
+            elements.extend(crate::protocol::text_input::input_popup_elements(
+                &mut *renderer,
+                &input_popups,
+                rect,
+                scale,
+            ));
+        }
         if screen {
             // while an area screenshot is open here, the frozen frame replaces layers and windows
             if let Some(ui) = self.screenshot.as_ref().filter(|ui| ui.shows(output)) {
@@ -1267,7 +1330,7 @@ impl JffState {
             }
         }
         // the accent, suggestion and emoji popup, drawn by jff itself, goes with the screen
-        if self.key_popup.is_open() {
+        if self.key_popup.is_open() && !typing_hidden {
             let fonts = self.osd.fonts();
             self.key_popup
                 .elements(&mut *renderer, output, fonts, &mut elements);
@@ -1687,6 +1750,15 @@ impl JffState {
         scale: Scale<f64>,
         loc: Point<i32, Physical>,
     ) -> Vec<JffElement> {
+        if private::hides_window(window) {
+            let geo = window.geometry();
+            let _frame_scale = crate::render::effects::frame_scale::enter(scale.x);
+            let corner = loc.to_f64().to_logical(scale).to_i32_round() + geo.loc;
+            let rect = Rectangle::new(corner, geo.size);
+            return private::black_box(window, rect, Place::Desk)
+                .into_iter()
+                .collect();
+        }
         // The window's own surfaces and those of its menus, each needing its own conversion.
         let mut conversions = Vec::new();
         if let (Some(toplevel), Some(color)) = (window.toplevel(), color) {

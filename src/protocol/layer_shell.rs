@@ -363,7 +363,7 @@ pub fn layer_elements(
     let mut out: Vec<JffElement> = Vec::new();
     for layer in layers {
         // Later surfaces of a layer are drawn on top of earlier ones.
-        for surface in map.layers_on(*layer).rev() {
+        for surface in map.layers_on(*layer).rev().filter(shown) {
             let Some(geo) = map.layer_geometry(surface) else {
                 continue;
             };
@@ -410,6 +410,11 @@ pub fn layer_elements(
         }
     }
     out
+}
+
+/// Not one a picture for someone else leaves out.
+fn shown(surface: &&LayerSurface) -> bool {
+    !crate::render::private::hides(surface.wl_surface())
 }
 
 /// The blur behind a layer surface, pushed after (behind) its own elements. `radius` is the
@@ -473,7 +478,7 @@ pub fn layer_body_elements(
     let map = layer_map_for_output(output);
     let mut out: Vec<JffElement> = Vec::new();
     for layer in layers {
-        for surface in map.layers_on(*layer).rev() {
+        for surface in map.layers_on(*layer).rev().filter(shown) {
             let Some(geo) = map.layer_geometry(surface) else {
                 continue;
             };
@@ -562,7 +567,7 @@ pub fn layer_popup_elements(
     let map = layer_map_for_output(output);
     let mut out: Vec<JffElement> = Vec::new();
     for layer in layers {
-        for surface in map.layers_on(*layer).rev() {
+        for surface in map.layers_on(*layer).rev().filter(shown) {
             let Some(geo) = map.layer_geometry(surface) else {
                 continue;
             };

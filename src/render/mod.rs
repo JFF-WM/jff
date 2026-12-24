@@ -6,3 +6,4 @@
 pub mod cursor;
 pub mod effects;
 pub mod elements;
+pub mod private;

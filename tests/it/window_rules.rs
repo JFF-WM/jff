@@ -147,6 +147,70 @@ fn sticky_is_a_flag_that_does_not_use_up_the_rule_a_window_gets() {
     assert!(!config.sticky_for(&b));
 }
 
+// ---- hide-from-capture ----------------------------------------------------------------------
+
+#[test]
+fn hide_from_capture_is_a_flag_that_does_not_use_up_the_rule_a_window_gets() {
+    let rule = first_rule("window-rule { match app-id=\"a\"; hide-from-capture; }");
+    assert!(rule.hide_from_capture);
+    assert!(rule.has_actions());
+    assert!(rule.only_tags());
+    let off = first_rule("window-rule { match app-id=\"a\"; hide-from-capture #false; }");
+    assert!(!off.hide_from_capture);
+    assert!(Config::parse("window-rule { match app-id=\"a\"; hide-from-capture 3; }").is_err());
+}
+
+#[test]
+fn a_window_is_hidden_by_any_rule_that_fits_it() {
+    let config = Config::parse(
+        "window-rule { match app-id=\"a\"; open-centered; }\n\
+         window-rule { match app-id=\"a\" title=\"Bank\"; hide-from-capture; }",
+    )
+    .unwrap();
+    let titled = |title| WindowFacts {
+        app_id: "a",
+        title,
+        ..WindowFacts::default()
+    };
+    assert!(config.hides_windows());
+    assert!(config.hides_window(&titled("My Bank")));
+    assert!(!config.hides_window(&titled("My Shop")));
+    assert!(!config.hides_layers());
+    assert!(!Config::parse("").unwrap().hides_windows());
+}
+
+#[test]
+fn a_layer_rule_hides_layers_by_their_exact_name() {
+    let config = Config::parse(
+        "layer-rule { match namespace=\"notifications\"; hide-from-capture; }\n\
+         layer-rule { match namespace=\"bar\"; hide-from-capture #false; }",
+    )
+    .unwrap();
+    assert!(config.hides_layers());
+    assert!(config.hides_layer("notifications"));
+    assert!(!config.hides_layer("notifications-2"));
+    assert!(!config.hides_layer("bar"));
+    assert!(!config.hides_windows());
+}
+
+#[test]
+fn a_bad_layer_rule_is_refused() {
+    for body in [
+        "hide-from-capture",
+        "match; hide-from-capture",
+        "match namespace=\"\"; hide-from-capture",
+        "match namespace=3; hide-from-capture",
+        "match app-id=\"a\"; hide-from-capture",
+        "match namespace=\"a\"; match namespace=\"b\"; hide-from-capture",
+        "match namespace=\"a\"; opacity 0.5",
+        "match namespace=\"a\"; hide-from-capture 3",
+    ] {
+        let text = format!("layer-rule {{ {body}; }}");
+        assert!(Config::parse(&text).is_err(), "{body}");
+    }
+    assert!(Config::parse("layer-rule \"a\" { match namespace=\"a\"; }").is_err());
+}
+
 // ---- content-type ---------------------------------------------------------------------------
 
 #[test]

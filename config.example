@@ -847,6 +847,12 @@ cursor {
 //                          Decided when the app starts, so the rule can only match `process`. A
 //                          rule with only a `keep-alive` does not use up the one rule a window gets.
 //                          `restore-apps` starts it again when it is not running, as after a reboot
+//   hide-from-capture      the window is a black box in screen sharing, recordings and screenshot
+//                          tools, with its menus and dialogs, and in the overview and previews
+//                          they show. The tab strip of its container is left out. You still see
+//                          it, and jff's own screenshots have it. Follows the title as it changes.
+//                          Taskbars and other apps can still read the title. A rule with only a
+//                          `hide-from-capture` does not use up the one rule a window gets
 //   sticky                 the window is shown on every workspace of its monitor. Set when the
 //                          window opens, the `sticky` command of `jff msg` changes it later. A
 //                          window in a tiling container is on one workspace, so it is not sticky.
@@ -1045,6 +1051,19 @@ window-rule { match app-id="kitty"; opacity 0.9; }
 
 // Keep a window above the others, e.g. a picture-in-picture player.
 // window-rule { match title="Picture-in-Picture"; always-on-top; sticky; }
+
+// Keep a window private while you share the screen.
+// window-rule { match app-id="org.keepassxc.KeePassXC"; hide-from-capture; }
+
+// ---------------------------------------------------------------------------------------------
+// Layer rules: for panels, launchers, notifications, the wallpaper. Any number of blocks.
+//
+//   match namespace="..."  the name of the layer, exactly. `jff msg layer-all get` lists the ones
+//                          that are open
+//   hide-from-capture      left out of screen sharing, recordings and screenshot tools, what is
+//                          behind it shows. You still see it, and jff's own screenshots have it
+// ---------------------------------------------------------------------------------------------
+// layer-rule { match namespace="JFShell-Notifications"; hide-from-capture; }
 
 // ---------------------------------------------------------------------------------------------
 // Container rules (need `tiling-containers`). Any number of blocks.
