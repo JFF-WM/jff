@@ -491,9 +491,8 @@ impl JffState {
                 // moved and shrunk by the strip's own ratio.
                 if let Some(container) = self.desk.container(group.id) {
                     if let (Some(tabs), Some(area)) = (container.tabs(), container.area()) {
-                        let members = self.desk.tab_members(group.id);
                         thumbs = side_tab_thumbs(
-                            &members,
+                            &self.desk.tab_windows(group.id),
                             tabs,
                             area,
                             at,
@@ -594,53 +593,82 @@ impl JffState {
         let pointer = self.seat.get_pointer().map(|p| p.current_location());
         let mut thumbs = Vec::new();
         let mut cards = Vec::new();
-        for (member, rect) in self.desk.tab_members(group.id).iter().zip(rects) {
-            let size = member.window.geometry().size;
-            if size.w <= 0 || size.h <= 0 {
+        let part = |a: i32, b: i32| overview::lerp(a.into(), b.into(), t).round() as i32;
+        let between = |a: Rect, b: Rect| {
+            (
+                part(a.0, b.0),
+                part(a.1, b.1),
+                part(a.2, b.2),
+                part(a.3, b.3),
+            )
+        };
+        let tab_windows = self.desk.tab_windows(group.id);
+        let members = self.desk.tab_members(group.id);
+        for ((windows, member), rect) in tab_windows.iter().zip(members).zip(rects) {
+            let sizes: Vec<Rect> = windows
+                .iter()
+                .map(|entry| {
+                    let size = entry.window.geometry().size;
+                    (entry.pos.0, entry.pos.1, size.w, size.h)
+                })
+                .collect();
+            // A tab that tiles windows shows them all, where they are in it.
+            let Some(whole) = container_view::bounds(&sizes).filter(|b| b.2 > 0 && b.3 > 0) else {
                 continue;
-            }
+            };
             let rect = (
                 carried.pos.0 + small(rect.0 - cell.pos.0) + pan,
                 carried.pos.1 + small(rect.1 - cell.pos.1),
                 small(rect.2).max(1),
                 small(rect.3).max(1),
             );
-            let scale = f64::from(rect.2) / f64::from(size.w);
-            let end = Thumb {
-                pos: (rect.0, rect.1),
-                size: (rect.2, (f64::from(size.h) * scale).round() as i32),
-                scale,
-            };
-            let from = desk.iter().find(|tab| tab.window == member.window);
-            let (thumb, rect, radius) = match from {
-                Some(from) => {
-                    let (clip, radius) = from.clip.unwrap_or((from.thumb.rect(), 0));
-                    let part =
-                        |a: i32, b: i32| overview::lerp(a.into(), b.into(), t).round() as i32;
-                    let clip = (
-                        part(clip.0, rect.0),
-                        part(clip.1, rect.1),
-                        part(clip.2, rect.2),
-                        part(clip.3, rect.3),
-                    );
-                    let thumb = overview::lerp_thumb(from.thumb, end, t);
-                    (thumb, clip, part(radius, corner))
+            let scale = f64::from(rect.2) / f64::from(whole.2);
+            let shrunk = |length: i32| (f64::from(length) * scale).round() as i32;
+            let mut seen = Vec::new();
+            for (entry, size) in windows.iter().zip(&sizes) {
+                if size.2 <= 0 || size.3 <= 0 {
+                    continue;
                 }
-                None => (end, rect, corner),
+                let end = Thumb {
+                    pos: (
+                        rect.0 + shrunk(size.0 - whole.0),
+                        rect.1 + shrunk(size.1 - whole.1),
+                    ),
+                    size: (shrunk(size.2).max(1), shrunk(size.3).max(1)),
+                    scale,
+                };
+                let from = desk.iter().find(|tab| tab.window == entry.window);
+                let (thumb, clip, radius) = match from {
+                    Some(from) => {
+                        let (clip, radius) = from.clip.unwrap_or((from.thumb.rect(), 0));
+                        seen.push((clip, radius));
+                        (
+                            overview::lerp_thumb(from.thumb, end, t),
+                            between(clip, rect),
+                            part(radius, corner),
+                        )
+                    }
+                    None => (end, rect, corner),
+                };
+                thumbs.push(TabThumb {
+                    window: entry.window.clone(),
+                    thumb,
+                    clip: Some((clip, radius)),
+                });
+            }
+            let clips: Vec<Rect> = seen.iter().map(|(clip, _)| *clip).collect();
+            let (rect, radius) = match (container_view::bounds(&clips), seen.first()) {
+                (Some(from), Some((_, radius))) => (between(from, rect), part(*radius, corner)),
+                _ => (rect, corner),
             };
             let hot = pointer.is_some_and(|at| layout::contains(rect, (at.x, at.y)));
-            let shown = member.window == group.focused;
+            let shown = windows.iter().any(|entry| entry.window == group.focused);
             let [r, g, b, a] = color;
             cards.push(TabCard {
                 rect,
                 radius,
                 mark: (hot || shown).then_some([r, g, b, if hot { a } else { a * 0.6 }]),
                 badge: ov.badges.get(&badge_key(&member.window)).cloned(),
-            });
-            thumbs.push(TabThumb {
-                window: member.window.clone(),
-                thumb,
-                clip: Some((rect, radius)),
             });
         }
         (thumbs, cards)
@@ -890,7 +918,7 @@ impl JffState {
 /// where the strip is on the desk, `shown` where its picture goes in the overview and how wide.
 /// `radius` is that of the tabs.
 pub(super) fn side_tab_thumbs(
-    members: &[&crate::desk::Entry<Window>],
+    tab_windows: &[Vec<&crate::desk::Entry<Window>>],
     tabs: crate::primitives::tab_strip::Tabs,
     area: Rect,
     strip: Rect,
@@ -911,30 +939,30 @@ pub(super) fn side_tab_thumbs(
             small(rect.3),
         )
     };
-    let rects = tab_strip::tab_rects(area, tabs, members.len());
+    let rects = tab_strip::tab_rects(area, tabs, tab_windows.len());
+    let content = tab_strip::content_rect(area, tabs);
     let mut out = Vec::new();
-    for (member, rect) in members.iter().zip(rects) {
+    for (windows, rect) in tab_windows.iter().zip(rects) {
         let Some(room) = tab_strip::thumb_area(rect, tabs) else {
             continue;
         };
-        let size = member.window.geometry().size;
-        if size.w <= 0 || size.h <= 0 {
-            continue;
+        for (window, thumb, clip) in
+            crate::feature::tabs::tab_pictures(windows, room, content, tabs.style)
+        {
+            let at = place(thumb.rect());
+            out.push(TabThumb {
+                window,
+                thumb: Thumb {
+                    pos: (at.0, at.1),
+                    size: (at.2, at.3),
+                    scale: thumb.scale * ratio,
+                },
+                clip: (tabs.style == tab_strip::TabStyle::Glass).then(|| {
+                    let corner = crate::feature::tabs::card_inner_radius(radius);
+                    (place(clip), small(corner))
+                }),
+            });
         }
-        let (at, scale) = tab_strip::picture(room, (size.w, size.h), tabs.style);
-        let at = place(at);
-        out.push(TabThumb {
-            window: member.window.clone(),
-            thumb: Thumb {
-                pos: (at.0, at.1),
-                size: (at.2, at.3),
-                scale: scale * ratio,
-            },
-            clip: (tabs.style == tab_strip::TabStyle::Glass).then(|| {
-                let corner = crate::feature::tabs::card_inner_radius(radius);
-                (place(room), small(corner))
-            }),
-        });
     }
     out
 }

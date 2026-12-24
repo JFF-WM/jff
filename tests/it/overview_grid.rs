@@ -525,3 +525,37 @@ fn the_tabs_stand_beside_their_window_level_with_its_title_bar() {
         }
     }
 }
+
+#[test]
+fn windows_that_share_a_tab_stay_apart_and_line_up() {
+    use jff_wm::primitives::overview_grid::spread;
+    let frame = Thumb {
+        pos: (100, 50),
+        size: (800, 400),
+        scale: 0.5,
+    };
+    // one window is the frame
+    assert_eq!(spread(&[(30, 0, 1600, 800)], frame, 14, 32), vec![frame]);
+    // side by side, a wide and a narrow one
+    let two = spread(&[(30, 0, 1200, 800), (1234, 0, 396, 800)], frame, 14, 32);
+    assert!(two[0].pos.0 + two[0].size.0 + 14 <= two[1].pos.0);
+    assert_eq!((two[0].pos.1, two[0].size.1), (two[1].pos.1, two[1].size.1));
+    assert_eq!(two[0].scale, two[1].scale);
+    // one above two: there is room for the title bars of the lower ones
+    let three = spread(
+        &[(0, 0, 1600, 398), (0, 402, 798, 398), (802, 402, 798, 398)],
+        frame,
+        14,
+        32,
+    );
+    for lower in &three[1..] {
+        assert!(three[0].pos.1 + three[0].size.1 + 14 + 32 <= lower.pos.1);
+    }
+    assert!(three[1].pos.0 + three[1].size.0 + 14 <= three[2].pos.0);
+    // all of them inside the frame
+    for thumb in two.iter().chain(&three) {
+        assert!(thumb.pos.0 >= 100 && thumb.pos.0 + thumb.size.0 <= 901);
+        assert!(thumb.pos.1 >= 50 && thumb.pos.1 + thumb.size.1 <= 451);
+    }
+    assert!(spread(&[], frame, 14, 32).is_empty());
+}

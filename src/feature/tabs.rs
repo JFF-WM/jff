@@ -459,61 +459,65 @@ pub fn thumb_elements_of(
         let Some(room) = tab_strip::thumb_area(rect, tabs) else {
             continue;
         };
-        if windows.len() == 1 {
-            // A tab that is one window: the picture is the window itself.
-            let member = windows[0];
-            if carried == Some(&member.window) {
-                continue;
+        for (window, thumb, clip) in tab_pictures(windows, room, content, tabs.style) {
+            if carried != Some(&window) {
+                draw(renderer, &window, &thumb, clip);
             }
-            let size = member.window.geometry().size;
-            if size.w <= 0 || size.h <= 0 {
-                continue;
-            }
-            let (at, scale) = tab_strip::picture(room, (size.w, size.h), tabs.style);
-            let thumb = Thumb {
-                pos: (at.0, at.1),
-                size: (at.2, at.3),
-                scale,
-            };
-            draw(renderer, &member.window, &thumb, room);
-            continue;
-        }
-        // A group of tiled windows: the picture is the whole tab, every window where it sits in
-        // the content area, all shrunk by the same factor so the tiling keeps its shape.
-        let fit = (f64::from(room.2) / f64::from(content.2))
-            .min(f64::from(room.3) / f64::from(content.3));
-        let whole = (
-            (f64::from(content.2) * fit).round() as i32,
-            (f64::from(content.3) * fit).round() as i32,
-        );
-        let origin_of_whole = (
-            room.0 + (room.2 - whole.0) / 2,
-            room.1 + (room.3 - whole.1) / 2,
-        );
-        for member in windows {
-            if carried == Some(&member.window) {
-                continue;
-            }
-            let size = member.window.geometry().size;
-            if size.w <= 0 || size.h <= 0 {
-                continue;
-            }
-            let shown = (
-                ((f64::from(size.w) * fit).round() as i32).max(1),
-                ((f64::from(size.h) * fit).round() as i32).max(1),
-            );
-            let thumb = Thumb {
-                pos: (
-                    origin_of_whole.0 + (f64::from(member.pos.0 - content.0) * fit).round() as i32,
-                    origin_of_whole.1 + (f64::from(member.pos.1 - content.1) * fit).round() as i32,
-                ),
-                size: shown,
-                scale: fit,
-            };
-            let clip = (thumb.pos.0, thumb.pos.1, shown.0, shown.1);
-            draw(renderer, &member.window, &thumb, clip);
         }
     }
+}
+
+/// The pictures of the `windows` of a tab in the `room` its card has for them, each with what of
+/// it is seen on a glass card. `content` is what the windows of a tab fill when it is shown.
+pub(crate) fn tab_pictures(
+    windows: &[&Entry<Window>],
+    room: Rect,
+    content: Rect,
+    style: TabStyle,
+) -> Vec<(Window, Thumb, Rect)> {
+    let sized = windows.iter().filter_map(|member| {
+        let size = member.window.geometry().size;
+        (size.w > 0 && size.h > 0).then_some((member, size))
+    });
+    if windows.len() == 1 {
+        // A tab that is one window: the picture is the window itself.
+        return sized
+            .map(|(member, size)| {
+                let (at, scale) = tab_strip::picture(room, (size.w, size.h), style);
+                let thumb = Thumb {
+                    pos: (at.0, at.1),
+                    size: (at.2, at.3),
+                    scale,
+                };
+                (member.window.clone(), thumb, room)
+            })
+            .collect();
+    }
+    if content.2 <= 0 || content.3 <= 0 {
+        return Vec::new();
+    }
+    // A group of tiled windows: the picture is the whole tab, every window where it sits in
+    // the content area, all shrunk by the same factor so the tiling keeps its shape.
+    let fit =
+        (f64::from(room.2) / f64::from(content.2)).min(f64::from(room.3) / f64::from(content.3));
+    let small = |length: i32| (f64::from(length) * fit).round() as i32;
+    let corner = (
+        room.0 + (room.2 - small(content.2)) / 2,
+        room.1 + (room.3 - small(content.3)) / 2,
+    );
+    sized
+        .map(|(member, size)| {
+            let thumb = Thumb {
+                pos: (
+                    corner.0 + small(member.pos.0 - content.0),
+                    corner.1 + small(member.pos.1 - content.1),
+                ),
+                size: (small(size.w).max(1), small(size.h).max(1)),
+                scale: fit,
+            };
+            (member.window.clone(), thumb, thumb.rect())
+        })
+        .collect()
 }
 
 fn names_of(entry: &Entry<Window>) -> (String, String) {

@@ -100,17 +100,28 @@ impl JffState {
         } else {
             0
         };
-        let thumbs: Vec<Thumb> = slots
+        let rects: Vec<Rect> = slots
             .iter()
-            .map(|(_, t)| overview::with_bar(*t, bar))
+            .map(|(_, t)| overview::with_bar(*t, bar).rect())
             .collect();
-        if let Some(i) = overview::hit_test(&thumbs, (p.x, p.y)) {
-            let hit = &slots[i].0;
-            // The tabs of a container all sit in one place: the hit is the shown one.
-            let shown = self
-                .desk
-                .find_by(|w| w == hit)
+        // The tabs behind the shown one fill the same place: they come after its windows, and
+        // stand for the one with the focus.
+        let behind = |window: &Window| {
+            self.desk
+                .find_by(|w| w == window)
                 .filter(|entry| self.desk.inactive_tab(entry))
+        };
+        let hits = || {
+            (0..rects.len())
+                .rev()
+                .filter(|i| layout::contains(rects[*i], (p.x, p.y)))
+        };
+        if let Some(i) = hits()
+            .find(|i| behind(&slots[*i].0).is_none())
+            .or_else(|| hits().next())
+        {
+            let hit = &slots[i].0;
+            let shown = behind(hit)
                 .and_then(|entry| entry.container)
                 .and_then(|id| self.desk.container(id))
                 .and_then(|container| self.desk.find_by_id(container.focused()))

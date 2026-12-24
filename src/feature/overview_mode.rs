@@ -373,6 +373,8 @@ struct Group {
     area: Rect,
     /// Its windows in tree order, each with where it really is.
     leaves: Vec<(Window, Rect)>,
+    /// For each of them, whether it is on show: not in a tab behind the shown one.
+    on_show: Vec<bool>,
     /// The window a click on the cell (and not on a window in it) selects.
     focused: Window,
     /// How many tabs it shows, whether they go on the right, and the room beside the window and
@@ -381,16 +383,26 @@ struct Group {
 }
 
 impl Group {
-    /// The window and the tab cards of a tabbed container in the glass style, in its `cell`.
+    /// Where the windows on show really are: more than one when their tab tiles them.
+    fn shown_rects(&self) -> Vec<Rect> {
+        self.leaves
+            .iter()
+            .zip(&self.on_show)
+            .filter(|(_, shown)| **shown)
+            .map(|((_, rect), _)| *rect)
+            .collect()
+    }
+
+    /// The shown tab and the tab cards of a tabbed container in the glass style, in its `cell`.
     fn tab_column(&self, cell: Thumb) -> Option<(Thumb, Vec<Rect>)> {
         let (count, right, gaps) = self.tabs?;
-        let (_, (_, _, w, h)) = self.leaves.iter().find(|(leaf, _)| *leaf == self.focused)?;
+        let (_, _, w, h) = container_view::bounds(&self.shown_rects())?;
         let labelled = !self.label.is_empty();
         let room = container_view::leaf_thumbs(cell, self.area, &[self.area], labelled);
         let room = layout::grow(room.first()?.rect(), -GLASS_PAD);
         Some(overview::tab_column(
             room,
-            (*w, *h),
+            (w, h),
             GLASS_BAR,
             count,
             right,
@@ -1215,9 +1227,13 @@ impl JffState {
             {
                 continue;
             }
-            let members = self.desk.tab_members(container.id());
+            let tab_windows = self.desk.tab_windows(container.id());
             // A container whose windows are all minimized shows nothing.
-            if members.is_empty() || members.iter().all(|member| member.hidden.is_some()) {
+            if tab_windows
+                .iter()
+                .flatten()
+                .all(|member| member.hidden.is_some())
+            {
                 continue;
             }
             let thumb = overview::wall_thumb(cell, monitor, (at.0, at.1), (at.2, at.3));
@@ -1229,7 +1245,7 @@ impl JffState {
                 zoom,
             ));
             tab_thumbs.extend(plan::side_tab_thumbs(
-                &members,
+                &tab_windows,
                 tabs,
                 area,
                 at,
@@ -1280,6 +1296,10 @@ impl JffState {
                 id: container.id(),
                 label: container_view::label(container.name()),
                 area,
+                on_show: members
+                    .iter()
+                    .map(|entry| !self.desk.inactive_tab(entry))
+                    .collect(),
                 leaves,
                 focused,
                 tabs: container
@@ -1730,9 +1750,15 @@ fn overview_arrangement(
                 let inside =
                     container_view::leaf_thumbs(slot, group.area, &rects, !group.label.is_empty());
                 let column = group.tab_column(slot).filter(|_| ov.glass());
-                for ((leaf, _), thumb) in group.leaves.iter().zip(inside) {
-                    let thumb = if let Some((window, _)) = &column {
-                        *window
+                let mut shown = column.iter().flat_map(|(frame, _)| {
+                    overview::spread(&group.shown_rects(), *frame, 2 * GLASS_PAD, GLASS_BAR)
+                });
+                for (((leaf, _), on_show), thumb) in
+                    group.leaves.iter().zip(&group.on_show).zip(inside)
+                {
+                    let thumb = if let Some((frame, _)) = &column {
+                        // The windows of the tabs behind are not drawn.
+                        on_show.then(|| shown.next()).flatten().unwrap_or(*frame)
                     } else if ov.glass() {
                         overview::framed(thumb, GLASS_PAD, GLASS_BAR)
                     } else {

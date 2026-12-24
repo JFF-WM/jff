@@ -246,6 +246,57 @@ pub fn tab_column(
     (window, cards)
 }
 
+/// Where the windows at `rects` go when they share the place of one: `frame`, which shows the
+/// bounds of them all. `gap` px more between them than on the desk, and `bar` px above each of
+/// those below another, whose title bar goes there. All shrink by the same factor.
+pub fn spread(rects: &[Rect], frame: Thumb, gap: i32, bar: i32) -> Vec<Thumb> {
+    let Some(left) = rects.iter().map(|r| r.0).min() else {
+        return Vec::new();
+    };
+    let top = rects.iter().map(|r| r.1).min().unwrap_or_default();
+    // How many other edges are before this one: that many gaps.
+    let before = |edges: &[i32], at: i32| edges.iter().filter(|edge| **edge < at).count() as i32;
+    let edges = |of: fn(&Rect) -> i32| {
+        let mut edges: Vec<i32> = rects.iter().map(of).collect();
+        edges.sort_unstable();
+        edges.dedup();
+        edges
+    };
+    let (columns, rows) = (edges(|r| r.0), edges(|r| r.1));
+    let (across, down) = (gap, gap + bar);
+    let room = (
+        frame.size.0 - (columns.len() as i32 - 1) * across,
+        frame.size.1 - (rows.len() as i32 - 1) * down,
+    );
+    let shrink = (f64::from(room.0) / f64::from(frame.size.0.max(1)))
+        .min(f64::from(room.1) / f64::from(frame.size.1.max(1)))
+        .clamp(0.5, 1.0);
+    let scale = frame.scale * shrink;
+    let small = |length: i32| (f64::from(length) * scale).round() as i32;
+    let mut thumbs: Vec<Thumb> = rects
+        .iter()
+        .map(|rect| Thumb {
+            pos: (
+                frame.pos.0 + small(rect.0 - left) + before(&columns, rect.0) * across,
+                frame.pos.1 + small(rect.1 - top) + before(&rows, rect.1) * down,
+            ),
+            size: (small(rect.2).max(1), small(rect.3).max(1)),
+            scale,
+        })
+        .collect();
+    // In the middle of the frame, with what the gaps left over.
+    let end = |of: fn(&Thumb) -> i32| thumbs.iter().map(of).max().unwrap_or_default();
+    let spare = (
+        frame.pos.0 + frame.size.0 - end(|t| t.pos.0 + t.size.0),
+        frame.pos.1 + frame.size.1 - end(|t| t.pos.1 + t.size.1),
+    );
+    for thumb in &mut thumbs {
+        thumb.pos.0 += (spare.0 / 2).max(0);
+        thumb.pos.1 += (spare.1 / 2).max(0);
+    }
+    thumbs
+}
+
 /// `thumb` with the title bar `bar` px tall that sits on top of it.
 pub fn with_bar(thumb: Thumb, bar: i32) -> Thumb {
     Thumb {
