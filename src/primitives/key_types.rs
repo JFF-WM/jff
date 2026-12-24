@@ -70,6 +70,8 @@ pub enum PopupKind {
     Emoji,
     /// Spell and grammar suggestions.
     Suggest,
+    /// A program's list (`pick-list`).
+    List,
 }
 
 impl PopupKind {
@@ -78,6 +80,7 @@ impl PopupKind {
             PopupKind::Accent => "accent",
             PopupKind::Emoji => "emoji",
             PopupKind::Suggest => "suggest",
+            PopupKind::List => "list",
         }
     }
 }
@@ -141,6 +144,9 @@ pub enum ShellEvent {
         text: String,
         delete_before: u32,
     },
+    /// The end of a `pick-list`: the entry that was picked, `None` for none, and whether its text
+    /// is in the text field. The text itself is left out, it may be anyone's to read.
+    Picked { index: Option<u32>, inserted: bool },
 }
 
 impl ShellEvent {
@@ -175,6 +181,10 @@ impl ShellEvent {
                 "{{\"event\":\"key-text-commit\",\"kind\":\"{}\",\"text\":{},\"delete_before\":{delete_before}}}",
                 kind.name(),
                 json_str(text)
+            ),
+            ShellEvent::Picked { index, inserted } => format!(
+                "{{\"event\":\"list-picked\",\"index\":{},\"inserted\":{inserted}}}",
+                index.map_or("null".to_string(), |index| index.to_string())
             ),
         }
     }

@@ -55,6 +55,7 @@ mod late_render;
 mod layout;
 mod layout_memory;
 mod layout_template;
+mod list_picker;
 mod logging;
 mod osd;
 mod output_management;

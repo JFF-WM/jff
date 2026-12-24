@@ -23,11 +23,12 @@ use smithay::wayland::pointer_constraints::with_pointer_constraint;
 use smithay::wayland::text_input::TextInputSeat;
 
 use crate::feature::overview_mode::typed_char;
+use crate::input::pick_list::PickListState;
 use crate::input::BTN_LEFT;
 use crate::ipc::events::Event;
 use crate::primitives::key_bypass::{is_gaming_bypass, BypassFacts, Feature};
 use crate::primitives::key_engine::{Ctx, KeyEngine, KeyEngineConfig};
-use crate::primitives::key_types::{Caret, Key, Mods, Out, ShellEvent, Sym, TextOp};
+use crate::primitives::key_types::{Caret, CloseReason, Key, Mods, Out, ShellEvent, Sym, TextOp};
 use crate::protocol::content_type::{content, Content};
 use crate::protocol::xx_hotkey::is_modifier_keysym;
 use crate::state::JffState;
@@ -107,6 +108,8 @@ pub struct KeyGlue {
     /// The window whose text field was asked to enter again because it was not enabled while
     /// the user typed, how many times, and when last.
     text_input_nudged: Option<(ObjectId, u8, Instant)>,
+    /// A program's list at the text cursor.
+    pub pick_list: PickListState,
 }
 
 impl KeyGlue {
@@ -123,13 +126,14 @@ impl KeyGlue {
             sensitive: false,
             text_input_last_on: Cell::new(None),
             text_input_nudged: None,
+            pick_list: PickListState::default(),
         }
     }
 }
 
 /// Text field changes of one batch, folded into what a single `done` applies.
 #[derive(Default)]
-struct TextBatch {
+pub(super) struct TextBatch {
     /// `Some(None)` clears the preedit.
     preedit: Option<Option<String>>,
     delete: u32,
@@ -137,7 +141,7 @@ struct TextBatch {
 }
 
 impl TextBatch {
-    fn add(&mut self, op: TextOp) {
+    pub(super) fn add(&mut self, op: TextOp) {
         match op {
             TextOp::Preedit(text) => self.preedit = Some(Some(text)),
             TextOp::ClearPreedit => self.preedit = Some(None),
@@ -176,7 +180,8 @@ impl JffState {
         // A popup is open: a text field that went away for a moment doesn't close it.
         let popup_open = self.key_glue.engine.emoji_open()
             || self.key_glue.engine.accent_open()
-            || self.key_glue.engine.suggest_open();
+            || self.key_glue.engine.suggest_open()
+            || self.key_glue.pick_list.is_open();
         popup_open
             && self
                 .key_glue
@@ -295,10 +300,6 @@ impl JffState {
             time,
             mods_changed,
         };
-        if !self.key_glue.engine.pickers_enabled() {
-            self.deliver_key(keyboard, raw);
-            return;
-        }
         let key = Key {
             serial: u32::from(serial),
             code: code.raw().saturating_sub(8),
@@ -307,6 +308,14 @@ impl JffState {
             sym: info.sym,
             mods: info.mods,
         };
+        if self.pick_list_key(&key) {
+            return;
+        }
+        if !self.key_glue.engine.pickers_enabled() {
+            self.deliver_key(keyboard, raw);
+            self.text_input_nudge(&key);
+            return;
+        }
         // The emoji chord needs Super, a hold timer asks for the caret itself.
         let ctx = self.key_ctx(key.pressed && key.mods.logo);
         // Diagnostic: why did (or didn't) Super+. open the picker for this window?
@@ -342,7 +351,7 @@ impl JffState {
     fn text_input_nudge(&mut self, key: &Key) {
         if !key.pressed
             || key.mods.shortcut()
-            || !self.key_glue.engine.pickers_enabled()
+            || !(self.key_glue.engine.pickers_enabled() || self.key_glue.pick_list.wanted)
             || self.text_input_enabled()
         {
             return;
@@ -539,7 +548,7 @@ impl JffState {
 
     /// Edit the focused text field: one `done` for the whole batch, which the protocol applies
     /// in its own order (preedit replaced, text deleted, text committed).
-    fn send_text(&mut self, batch: TextBatch) {
+    pub(super) fn send_text(&mut self, batch: TextBatch) {
         if batch.is_empty() {
             return;
         }
@@ -564,7 +573,7 @@ impl JffState {
     }
 
     /// Show the popup the event is about, and tell the watchers of the `keyboard` group.
-    fn queue_key_event(&mut self, event: ShellEvent) {
+    pub(super) fn queue_key_event(&mut self, event: ShellEvent) {
         // Without an input method nobody tells where the text cursor is, and the shell would get
         // `caret: null` and have to guess a position (and a monitor). Give it the same fallback
         // the accent popup uses: the lower middle of the window that has the keyboard.
@@ -594,6 +603,9 @@ impl JffState {
                 delete_before,
             } => {
                 tracing::info!("key popup commit: {kind:?} {text:?} delete_before={delete_before}")
+            }
+            ShellEvent::Picked { index, inserted } => {
+                tracing::info!("list picked: {index:?} inserted={inserted}")
             }
             ShellEvent::Update { .. } => {}
         }
@@ -672,12 +684,17 @@ impl JffState {
 
     /// `key-popup-pick N`.
     pub(crate) fn key_popup_pick(&mut self, index: usize) {
+        if self.key_glue.pick_list.is_open() {
+            self.pick_list_click(index);
+            return;
+        }
         let outs = self.key_glue.engine.pick(index);
         self.apply_key_outs(outs);
     }
 
     /// `key-popup-dismiss`.
     pub(crate) fn key_popup_dismiss(&mut self) {
+        self.pick_list_close(CloseReason::Dismissed);
         let outs = self.key_glue.engine.dismiss();
         self.apply_key_outs(outs);
     }
@@ -686,6 +703,7 @@ impl JffState {
     /// whatever was half done, even with no key to notice it, and decides who repeats keys.
     pub(crate) fn key_engine_tick(&mut self) {
         self.sync_compositor_input_method();
+        self.pick_list_tick();
         if !self.key_glue.engine.is_enabled() {
             return;
         }
@@ -705,8 +723,8 @@ impl JffState {
     /// false and `is_gaming_bypass` switches the accent and emoji pickers off for every window.
     /// The popup font is loaded in the same breath, so it is there when the first popup opens.
     /// Cheap and idempotent: the seat ignores a call that does not change anything.
-    fn sync_compositor_input_method(&mut self) {
-        let wanted = self.key_glue.engine.pickers_enabled();
+    pub(super) fn sync_compositor_input_method(&mut self) {
+        let wanted = self.key_glue.engine.pickers_enabled() || self.key_glue.pick_list.wanted;
         self.seat.text_input().set_compositor_input_method(wanted);
         if wanted {
             self.osd.preload_fonts();
@@ -715,6 +733,8 @@ impl JffState {
 
     /// The config changed: finish what is half done, then start over with the new settings.
     pub(crate) fn key_engine_reload(&mut self) {
+        self.pick_list_close(CloseReason::Context);
+        let list_wanted = self.key_glue.pick_list.wanted;
         let outs = self.key_glue.engine.shutdown();
         self.apply_key_outs(outs);
         for (_, registration) in self.key_glue.timers.drain() {
@@ -725,6 +745,7 @@ impl JffState {
         }
         let cfg = self.config.keyboard().engine.clone();
         self.key_glue = KeyGlue::new(cfg);
+        self.key_glue.pick_list.wanted = list_wanted;
         self.sync_key_repeat();
     }
 }

@@ -93,7 +93,16 @@
 //! keyboard-layouts           the layouts of the keyboard's keymap and the one in use
 //! switch-layout next|prev|N|CODE  make another layout the one in use (N counts from 1, CODE is `us`, `br`, ...)
 //! key-popup-pick N        the shell's click on cell N (from 0) of the open accent, emoji or suggestion popup
-//! key-popup-dismiss       the shell closes the open accent, emoji or suggestion popup
+//! key-popup-dismiss       the shell closes the open accent, emoji or suggestion popup, or the list of `pick-list`
+//! pick-list JSON          show a list at the text cursor and insert the entry the user picks:
+//!                         `{"items":[{"name":"what the list shows","text":"what is inserted"},...],"hold":true}`,
+//!                         1 to 50 items. The marked entry shows in the text field while the user looks for the
+//!                         right one. With `hold`, letting go of Ctrl, Alt and Super picks it, for a program whose
+//!                         shortcut has them, without it Enter does. The arrows, Tab, 1 to 9 and a click work too,
+//!                         Escape closes the list. The `list-picked` event tells the end. An entry without a `text`
+//!                         (or with more than 4000 bytes) is only reported. No items: only get ready, so that text
+//!                         fields know in time that jff can put text in them
+//! pick-list-step [N]      mark the entry N further on in the open list (1 without N, -1 is back), round at the ends
 //! hdr on|off|toggle [MONITOR]    turn HDR on a monitor on or off
 //! sdr-white [+|-]NITS [MONITOR]  SDR white on an HDR monitor, in cd/m²
 //! hdr-set MONITOR KEY VALUE...   change one HDR setting of a monitor (see below)
@@ -343,6 +352,7 @@
 //! key-popup-open   kind, caret, base, uppercase, query, columns, selected, items  keyboard
 //! key-popup-update kind, base, uppercase, query, columns, selected, items         keyboard
 //! key-popup-close  kind, reason (committed, dismissed, context)                   keyboard
+//! list-picked      index (null: none), inserted (false: the text field takes no text from jff, the program that sent the list has to paste it)  keyboard
 //! key-text-commit  kind, text, delete_before (bytes deleted before the cursor)    keyboard
 //! ```
 //!
@@ -535,7 +545,7 @@ use crate::protocol::xx_hotkey::HotkeyInfo;
 use crate::state::JffState;
 
 /// Requests longer than this are dropped.
-const MAX_REQUEST: usize = 4096;
+const MAX_REQUEST: usize = 128 * 1024;
 
 /// The most `pointer-stream` reads from a connection before it handles what it has: a client
 /// sending without pause cannot keep the compositor in one read loop.
@@ -745,6 +755,10 @@ pub enum Request {
     KeyPopupPick(usize),
     /// `key-popup-dismiss`: the shell closed the open popup.
     KeyPopupDismiss,
+    /// `pick-list JSON`: a list at the text cursor.
+    PickList(crate::primitives::list_picker::PickList),
+    /// `pick-list-step [N]`: mark another entry of it.
+    PickListStep(i32),
     Focused,
     Info(Option<u64>),
     Close(Option<u64>),
@@ -1160,7 +1174,7 @@ pub(crate) fn parse_window_fps(words: &[&str]) -> Result<Request, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, show-desktop, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, move-to-container, container-with, leave-container, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, type-key-only, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, type-key-only, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, pick-list, pick-list-step, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1294,6 +1308,10 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 return Err("spawn needs a program".to_string());
             }
             return Ok(Request::Spawn(rest));
+        }
+        "pick-list" => {
+            return crate::primitives::list_picker::PickList::parse(line[command.len()..].trim())
+                .map(Request::PickList);
         }
         "nested-x" => {
             let rest: Vec<String> = words.map(str::to_owned).collect();
@@ -1478,6 +1496,14 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             return Ok(Request::KeyPopupPick(n));
         }
         ("key-popup-pick", _) => return Err("key-popup-pick needs a cell number".to_string()),
+        ("pick-list-step", []) => return Ok(Request::PickListStep(1)),
+        ("pick-list-step", [by]) => {
+            let by = by
+                .parse()
+                .map_err(|_| format!("{by:?} is not a number of entries, like 1 or -1"))?;
+            return Ok(Request::PickListStep(by));
+        }
+        ("pick-list-step", _) => return Err("pick-list-step takes one number".to_string()),
         ("key-popup-dismiss", []) => return Ok(Request::KeyPopupDismiss),
         ("key-popup-dismiss", _) => {
             return Err("key-popup-dismiss takes no arguments".to_string());
@@ -1925,6 +1951,14 @@ impl JffState {
             }
             Request::KeyPopupPick(index) => {
                 self.key_popup_pick(index);
+                Ok("{\"ok\":true}\n".to_string())
+            }
+            Request::PickList(list) => {
+                self.pick_list_open(list)?;
+                Ok("{\"ok\":true}\n".to_string())
+            }
+            Request::PickListStep(by) => {
+                self.pick_list_step(by)?;
                 Ok("{\"ok\":true}\n".to_string())
             }
             Request::KeyPopupDismiss => {
@@ -4196,6 +4230,8 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("clipboard-history", "list the copies jff kept"),
             ("clipboard-select ID", "make a kept copy the clipboard"),
             ("clipboard-clear", "forget every kept copy"),
+            ("pick-list JSON", "show a list at the text cursor to insert from"),
+            ("pick-list-step [N]", "mark another entry of that list"),
         ],
     ),
     (

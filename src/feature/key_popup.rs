@@ -46,6 +46,14 @@ pub const EMOJI_HEADER: i32 = 30;
 pub const EMOJI_FOOTER: i32 = 26;
 const SEARCH_PX: f32 = 14.0;
 
+/// The list of a program: one entry on each row, more than these scroll.
+pub const LIST_W: i32 = 420;
+pub const LIST_ROW: i32 = 34;
+pub const LIST_ROWS: usize = 8;
+const LIST_PX: f32 = 15.0;
+/// Where the text of a row starts, behind its number.
+const LIST_INDENT: i32 = 34;
+
 /// Where the box is on the desktop, kept from the last frame to tell what a click hit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Area {
@@ -137,6 +145,9 @@ impl KeyPopup {
             PopupKind::Suggest => {
                 suggest_cell_index(area, &suggest_widths(&shown.view.items), at.x, at.y)
             }
+            PopupKind::List => {
+                list_cell_index(area, count, shown.view.selected as usize, at.x, at.y)
+            }
         }
     }
 
@@ -160,6 +171,7 @@ impl KeyPopup {
         let caret_at = (f64::from(shown.caret.x), f64::from(shown.caret.y));
         let emoji = matches!(shown.kind, PopupKind::Emoji);
         let suggest = matches!(shown.kind, PopupKind::Suggest);
+        let list = matches!(shown.kind, PopupKind::List);
         // A search that found no emoji still shows its box, to say so.
         if (count == 0 && !emoji) || !contains(monitor, caret_at) {
             return;
@@ -168,6 +180,8 @@ impl KeyPopup {
             emoji_box_size(count, shown.view.columns)
         } else if suggest {
             suggest_box_size(&suggest_widths(&shown.view.items))
+        } else if list {
+            list_box_size(count)
         } else {
             box_size(count)
         };
@@ -183,6 +197,8 @@ impl KeyPopup {
                 paint_emoji(fonts, &shown.view, &mut self.art)
             } else if suggest {
                 paint_suggest(fonts, &shown.view)
+            } else if list {
+                paint_list(fonts, &shown.view)
             } else {
                 paint(fonts, &shown.view)
             };
@@ -467,6 +483,76 @@ fn paint_suggest(fonts: &Fonts, view: &PopupView) -> Picture {
         );
     }
 
+    to_picture(&canvas, cw, ch)
+}
+
+/// Width and height of the box of a list of `count` entries.
+pub fn list_box_size(count: usize) -> (i32, i32) {
+    (LIST_W, count.min(LIST_ROWS) as i32 * LIST_ROW + 2 * PAD)
+}
+
+/// The entries on screen: `selected` in the middle, where there is room.
+pub fn list_rows(count: usize, selected: usize) -> std::ops::Range<usize> {
+    let shown = count.min(LIST_ROWS);
+    let first = selected.saturating_sub(LIST_ROWS / 2).min(count - shown);
+    first..first + shown
+}
+
+/// The entry that the desktop point (`x`, `y`) is on, for a box at `area`.
+pub fn list_cell_index(area: Area, count: usize, selected: usize, x: f64, y: f64) -> Option<usize> {
+    let (rel_x, rel_y) = (x - f64::from(area.x + PAD), y - f64::from(area.y + PAD));
+    if rel_x < 0.0 || rel_y < 0.0 || rel_x >= f64::from(LIST_W - 2 * PAD) {
+        return None;
+    }
+    list_rows(count, selected).nth((rel_y / f64::from(LIST_ROW)) as usize)
+}
+
+fn paint_list(fonts: &Fonts, view: &PopupView) -> Picture {
+    let theme = theme::colors();
+    let count = view.items.len();
+    let (width, height) = list_box_size(count);
+    let (mut canvas, cw, ch) = new_canvas(width, height);
+    let left = SHADOW + PAD;
+    let selected = view.selected as usize;
+    for (row, index) in list_rows(count, selected).enumerate() {
+        let top = SHADOW + PAD + row as i32 * LIST_ROW;
+        let middle = (top + LIST_ROW / 2) as f32;
+        if index == selected {
+            paint_selection(&mut canvas, cw, left, top, LIST_W - 2 * PAD, LIST_ROW);
+        }
+        let number = (index + 1).to_string();
+        let number_w = text_width(&fonts.regular, &number, LABEL_PX);
+        draw_text(
+            &mut canvas,
+            cw,
+            ch,
+            &fonts.regular,
+            &number,
+            LABEL_PX,
+            left as f32 + (LIST_INDENT as f32 - number_w) / 2.0,
+            middle + half_line(&fonts.regular, LABEL_PX),
+            if index == selected {
+                theme.text
+            } else {
+                theme.text_dim
+            },
+        );
+        let room = (LIST_W - 2 * PAD - LIST_INDENT - 12) as f32;
+        let text = elide(&view.items[index].text, room, |t| {
+            text_width(&fonts.medium, t, LIST_PX)
+        });
+        draw_text(
+            &mut canvas,
+            cw,
+            ch,
+            &fonts.medium,
+            &text,
+            LIST_PX,
+            (left + LIST_INDENT) as f32,
+            middle + half_line(&fonts.medium, LIST_PX),
+            theme.text,
+        );
+    }
     to_picture(&canvas, cw, ch)
 }
 

@@ -4,6 +4,7 @@ mod devices;
 pub mod grabs;
 pub mod inject;
 pub mod key_glue;
+mod pick_list;
 pub mod repeat;
 pub mod serials;
 mod tablet;
