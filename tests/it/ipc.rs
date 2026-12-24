@@ -598,6 +598,18 @@ fn type_key_takes_one_key() {
     );
     assert!(parse_request("type-key").is_err());
     assert!(parse_request("type-key a b").is_err());
+    assert_eq!(
+        parse_request("type-key-only ctrl+v"),
+        Ok(Request::TypeKeyOnly("ctrl+v".to_string(), 1))
+    );
+    assert_eq!(
+        parse_request("type-key-only BackSpace 20"),
+        Ok(Request::TypeKeyOnly("BackSpace".to_string(), 20))
+    );
+    assert!(parse_request("type-key-only a 0").is_err());
+    assert!(parse_request("type-key-only a 1 2").is_err());
+    assert!(parse_request("type-key-only").is_err());
+    assert!(COMMANDS.contains("type-key-only"));
 }
 
 #[test]

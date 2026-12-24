@@ -57,6 +57,7 @@
 //! click left|right|middle    press and release that button where the pointer is
 //! scroll up|down|left|right [N]  turn the mouse wheel N notches (1 without N, 1 to 100) where the pointer is, reply `{"ok":true,"direction":"down","clicks":3,"x":960,"y":540}`. It takes the path of a real wheel: the window under the pointer gets it as a wheel scroll (`wl_pointer.axis_value120`), and the zoom, the overview and a tab strip handle it as they handle a physical wheel
 //! type-key KEY               press and release a key (`a`, `A`, `Return`, `F5`, `ctrl+c`, `ctrl+shift+t`)
+//! type-key-only KEY [N]      `type-key`, N times (1 without N, 1 to 1000), without the modifiers the user holds, for a program that types something while its own shortcut is still down (Ctrl+V for Ctrl+Alt+V). They count again afterwards. A KEY that is held down itself is an error
 //! hold-key KEY [MS]          press a key and hold it: for MS milliseconds (1 to 60000) and then release it, or without MS until `release-key`. A key pressed on the real keyboard lets go of the keys held without MS (it is still delivered), so a forgotten hold cannot leave the keyboard stuck. `hold-key ctrl` then `type-key c` types Ctrl+C: a key held that way is not pressed or let go of again. Reply `{"ok":true,"key":"ctrl","ms":null}`. A KEY already held without MS is an error
 //! release-key [KEY]          let go of a key `hold-key` holds without MS, written as it was held (`ctrl+c`), every one held without a KEY, reply `{"ok":true,"released":["ctrl"]}` (`[]` when nothing was held, so it is safe to run again)
 //! click-hold left|right|middle [MS]  press that button where the pointer is and hold it: for MS milliseconds (1 to 60000) and then release it, or without MS until `click-release` or until a button is pressed on the real mouse (the press is still delivered). The reply comes at once, `{"ok":true,"button":"left","ms":500,"x":960,"y":540}` (`"ms":null` without MS), so `move-cursor` (or `scroll`) in between is a drag, and the release is where the pointer is then. The press and the release take the path of a real button, like `click`. A button already held by `click-hold` is an error
@@ -904,6 +905,8 @@ pub enum Request {
     Scroll(ScrollDirection, u32),
     /// `type-key KEY`: a press and release of a key, as typed (`a`, `Return`, `ctrl+c`).
     TypeKey(String),
+    /// `type-key-only KEY [N]`: the same N times, without the modifiers the user holds.
+    TypeKeyOnly(String, u32),
     /// `hold-key KEY [MS]`: press a key, and release it after MS milliseconds, or never without MS.
     HoldKey(String, Option<u64>),
     /// `release-key [KEY]`: let go of a key `hold-key` holds without a time, every one without a KEY.
@@ -1157,7 +1160,7 @@ pub(crate) fn parse_window_fps(words: &[&str]) -> Result<Request, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, show-desktop, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, move-to-container, container-with, leave-container, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, type-key-only, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1606,6 +1609,20 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("type-key", [key]) => return Ok(Request::TypeKey((*key).to_string())),
         ("type-key", _) => {
             return Err("type-key needs one key, like a, Return or ctrl+c".to_string());
+        }
+        ("type-key-only", [key, rest @ ..]) if rest.len() < 2 => {
+            let times = match rest {
+                [times] => times
+                    .parse()
+                    .ok()
+                    .filter(|times| (1..=1000).contains(times))
+                    .ok_or_else(|| format!("{times:?} is not a number from 1 to 1000"))?,
+                _ => 1,
+            };
+            return Ok(Request::TypeKeyOnly((*key).to_string(), times));
+        }
+        ("type-key-only", _) => {
+            return Err("type-key-only needs one key, like Return or ctrl+c, and optionally how many times".to_string());
         }
         ("hold-key", [key]) => return Ok(Request::HoldKey((*key).to_string(), None)),
         ("hold-key", [key, time]) => {
@@ -2634,6 +2651,10 @@ impl JffState {
             }
             Request::TypeKey(key) => {
                 self.inject_key(&key, None)?;
+                Ok(format!("{{\"ok\":true,\"key\":{}}}\n", json_str(&key)))
+            }
+            Request::TypeKeyOnly(key, times) => {
+                self.inject_key_only(&key, times)?;
                 Ok(format!("{{\"ok\":true,\"key\":{}}}\n", json_str(&key)))
             }
             Request::HoldKey(key, ms) => {
@@ -4233,6 +4254,10 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("click left|right|middle", "click a button"),
             ("scroll up|down|left|right [N]", "turn the mouse wheel"),
             ("type-key KEY", "press and release a key, like a or ctrl+c"),
+            (
+                "type-key-only KEY [N]",
+                "the same without the modifiers you hold",
+            ),
             (
                 "hold-key KEY [MS]",
                 "hold a key, for MS milliseconds or until release-key",

@@ -1,5 +1,6 @@
 //! Keys and the wheel from the IPC: `jff msg type-key KEY`, `jff msg hold-key KEY MS` and
-//! `jff msg scroll up|down|left|right [N]`. `jff msg click-hold left|right|middle [MS]` holds a
+//! `jff msg scroll up|down|left|right [N]`. `jff msg type-key-only KEY [N]` types a key without the
+//! modifiers the user is holding. `jff msg click-hold left|right|middle [MS]` holds a
 //! mouse button down the way `hold-key` holds a key, and `jff msg click-release` lets go of it.
 //! `jff msg hold-key KEY` without a time holds the key until `jff msg release-key`, or until a key
 //! is pressed on the real keyboard. `jff msg click-hold BUTTON` without a time holds the button
@@ -17,7 +18,7 @@
 use std::time::Duration;
 
 use smithay::backend::input::{Axis, AxisSource, ButtonState, InputTime, KeyState, Keycode};
-use smithay::input::keyboard::{xkb, KeyboardSource};
+use smithay::input::keyboard::{xkb, KeyboardSource, ModifiersState};
 use smithay::input::pointer::AxisFrame;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 
@@ -113,6 +114,46 @@ impl JffState {
             self.inject_key_release(&codes);
             return Err("could not start the timer that releases the key".to_string());
         }
+        Ok(())
+    }
+
+    /// Type `spec` `times` times with its own modifiers only: those the user holds are left out, and count
+    /// again right after. For a program that answers a shortcut (Ctrl+Alt+V) with keys of its
+    /// own (Ctrl+V) while the shortcut is still held. The error is what the IPC answers when
+    /// there is no such key or it is down already, a press would not arrive then.
+    pub(crate) fn inject_key_only(&mut self, spec: &str, times: u32) -> Result<(), String> {
+        self.restore_seat_keymap();
+        let codes = self.keys_for_spec(spec)?;
+        let (Some(keyboard), Some((&key, mods))) = (self.seat.get_keyboard(), codes.split_last())
+        else {
+            return Err("there is no keyboard".to_string());
+        };
+        if keyboard.pressed_keys().contains(&Keycode::from(key + 8)) {
+            return Err(format!("the key of {spec:?} is held down"));
+        }
+        let wants = |names: [&str; 2]| {
+            names
+                .iter()
+                .any(|name| key_code(name).is_some_and(|code| mods.contains(&code)))
+        };
+        let held = keyboard.modifier_state();
+        let only = ModifiersState {
+            ctrl: wants(["ctrl", "rctrl"]),
+            alt: wants(["alt", "ralt"]),
+            shift: wants(["shift", "rshift"]),
+            logo: wants(["super", "rsuper"]),
+            iso_level3_shift: false,
+            iso_level5_shift: false,
+            ..held
+        };
+        keyboard.set_modifier_state(only);
+        keyboard.advertise_modifier_state(self);
+        for _ in 0..times {
+            self.inject_key_event(key, true);
+            self.inject_key_event(key, false);
+        }
+        keyboard.set_modifier_state(held);
+        keyboard.advertise_modifier_state(self);
         Ok(())
     }
 
