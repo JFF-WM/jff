@@ -94,13 +94,19 @@ fn distance_sq(rect: Rect, p: (f64, f64)) -> f64 {
     dx * dx + dy * dy
 }
 
+/// How close `p` is to `rect`, to compare. A point on the line between two monitors touches both
+/// but is in the one that starts there, which comes first.
+fn nearness(rect: Rect, p: (f64, f64)) -> (f64, bool) {
+    (distance_sq(rect, p), !contains(rect, p))
+}
+
 /// Index of the rect containing `p`, else the closest one.
 pub fn nearest(p: (f64, f64), rects: &[Rect]) -> Option<usize> {
     rects
         .iter()
         .enumerate()
-        .map(|(i, r)| (i, distance_sq(*r, p)))
-        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, r)| (i, nearness(*r, p)))
+        .min_by(|(_, a), (_, b)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
         .map(|(i, _)| i)
 }
 
@@ -109,8 +115,8 @@ pub fn nearest(p: (f64, f64), rects: &[Rect]) -> Option<usize> {
 /// first of several equally near ones wins, as with `nearest`.
 pub fn nearest_rect(p: (f64, f64), rects: impl Iterator<Item = Rect>) -> Option<Rect> {
     rects
-        .map(|r| (r, distance_sq(r, p)))
-        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|r| (r, nearness(r, p)))
+        .min_by(|(_, a), (_, b)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
         .map(|(r, _)| r)
 }
 

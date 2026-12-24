@@ -48,6 +48,11 @@ fn nearest_prefers_the_containing_monitor() {
     assert_eq!(nearest((2000.0, 10.0), &[A, B]), Some(1));
     assert_eq!(nearest((5000.0, 10.0), &[A, B]), Some(1));
     assert_eq!(nearest((0.0, 0.0), &[]), None);
+    // On the line between the two it is in the one that starts there, in any order.
+    let edge = (f64::from(A.0 + A.2), 0.0);
+    assert_eq!(nearest(edge, &[A, B]), Some(1));
+    assert_eq!(nearest(edge, &[B, A]), Some(0));
+    assert_eq!(nearest_rect(edge, [A, B].into_iter()), Some(B));
 }
 
 #[test]
