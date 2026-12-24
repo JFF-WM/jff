@@ -36,8 +36,7 @@ use super::{gamut, yuv};
 use crate::config;
 use crate::feature::window_anim::OpenFrame;
 use crate::primitives::alpha;
-use crate::primitives::region::region_to_non_overlapping_rects;
-use crate::primitives::region::TransformedRegion;
+use crate::primitives::region::{popover_body, region_to_non_overlapping_rects, TransformedRegion};
 use crate::primitives::view_scale::Filter;
 use crate::protocol::background_effect::get_cached_blur_region;
 use crate::protocol::color_management::OutputColor;
@@ -138,6 +137,23 @@ pub fn visible_rect(
     surface: &WlSurface,
     geometry: Rectangle<i32, Logical>,
 ) -> Rectangle<i32, Logical> {
+    input_rect(surface, geometry, |rects| {
+        rects.iter().copied().reduce(|a, b| a.merge(b))
+    })
+}
+
+/// [`visible_rect`] for a popup, without its arrow: that has a shape of its own, and the blur
+/// would show on both sides of it.
+fn popup_rect(surface: &WlSurface, geometry: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    input_rect(surface, geometry, popover_body)
+}
+
+/// What `pick` makes of the input region of `surface`, inside `geometry`.
+fn input_rect(
+    surface: &WlSurface,
+    geometry: Rectangle<i32, Logical>,
+    pick: impl Fn(&[Rectangle<i32, Logical>]) -> Option<Rectangle<i32, Logical>>,
+) -> Rectangle<i32, Logical> {
     let input = with_states(surface, |states| {
         states
             .cached_state
@@ -151,14 +167,9 @@ pub fn visible_rect(
     };
     let mut rects = Vec::new();
     region_to_non_overlapping_rects(&input, &mut rects);
-    let Some(bounds) = rects.into_iter().reduce(|a, b| a.merge(b)) else {
-        return geometry;
-    };
-    let Some(visible) = bounds.intersection(geometry) else {
-        return geometry;
-    };
-    tracing::trace!("popup geometry {geometry:?}, input region {bounds:?}, blurred {visible:?}");
-    visible
+    pick(&rects)
+        .and_then(|picked| picked.intersection(geometry))
+        .unwrap_or(geometry)
 }
 
 /// The rectangle a layer surface's blur covers, in frame coordinates: the bounds of the
@@ -353,8 +364,8 @@ pub fn popup_elements(
     let scale = Scale::from(super::frame_scale::get());
     for (popup, popup_offset) in PopupManager::popups_for_surface(parent) {
         let origin = parent_loc + parent_geo_loc + popup_offset - popup.geometry().loc;
-        // Only the popover itself, not the transparent margin around it (see `visible_rect`).
-        let visible = visible_rect(popup.wl_surface(), popup.geometry());
+        // Only the popover itself, not the transparent margin around it nor its arrow.
+        let visible = popup_rect(popup.wl_surface(), popup.geometry());
         let popup_geo = Rectangle::new(origin + visible.loc, visible.size);
         let loc: Point<i32, Physical> = origin.to_physical_precise_round(scale);
         let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =

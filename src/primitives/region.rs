@@ -129,6 +129,41 @@ fn subtract_span(spans: &mut Vec<(i32, i32)>, x1: i32, x2: i32) {
     *spans = result;
 }
 
+/// The body of a popover whose shape is `rects`, as [`region_to_non_overlapping_rects`] gives
+/// them: without the arrow that points at what it belongs to, on whichever side that is.
+/// `None` for an empty shape.
+pub fn popover_body(rects: &[Rectangle<i32, Logical>]) -> Option<Rectangle<i32, Logical>> {
+    // Top, bottom, left and right of every row of rectangles.
+    let mut rows: Vec<(i32, i32, i32, i32)> = Vec::new();
+    for rect in rects {
+        let (left, right) = (rect.loc.x, rect.loc.x + rect.size.w);
+        match rows.last_mut().filter(|row| row.0 == rect.loc.y) {
+            Some(row) => {
+                row.2 = row.2.min(left);
+                row.3 = row.3.max(right);
+            }
+            None => rows.push((rect.loc.y, rect.loc.y + rect.size.h, left, right)),
+        }
+    }
+    // An arrow at a side, and round corners, move an edge on some rows only: the edge of the
+    // body is the one most of the height has.
+    let edge = |of: fn(&(i32, i32, i32, i32)) -> i32| {
+        let height = |at: i32| -> i32 {
+            let same = rows.iter().filter(|row| of(row) == at);
+            same.map(|row| row.1 - row.0).sum()
+        };
+        rows.iter().map(of).max_by_key(|at| height(*at))
+    };
+    let (left, right) = (edge(|row| row.2)?, edge(|row| row.3)?);
+    // An arrow above or below is on rows of its own, narrow ones.
+    let mut wide = rows
+        .iter()
+        .filter(|row| 2 * (row.3 - row.2) >= right - left);
+    let first = wide.next()?;
+    let bottom = wide.next_back().unwrap_or(first).1;
+    (right > left).then(|| Rectangle::from_extremities((left, first.0), (right, bottom)))
+}
+
 /// A region of non-overlapping rectangles, scaled and moved before use.
 ///
 /// Clients send regions in whole logical pixels, but windows can be drawn at fractional
