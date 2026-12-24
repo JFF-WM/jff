@@ -161,7 +161,7 @@ needs network access.
 Needed for a complete desktop:
 
 - `xwayland-satellite` and `Xwayland`, for X11 apps (see above). jff starts the
-  satellite itself when it's installed.
+  satellite itself when it's installed, and starts it again when it crashes.
 - `xdg-desktop-portal-gtk`, for file dialogs.
 - fontconfig (`fc-match`), for the toasts and overview text.
 - `pw-play` (PipeWire), `paplay` or `aplay`, for the sound of the system bell.

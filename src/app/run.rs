@@ -332,12 +332,7 @@ pub fn run() -> anyhow::Result<()> {
     }
 
     // xwayland-satellite is optional, when present it exports DISPLAY for spawned apps.
-    let satellite = crate::feature::xwayland::start(&state.config, &keep_socket);
-    // Its one client owns every X11 window: `close-kill` must never kill it.
-    if let Some(satellite) = &satellite {
-        state.close_watch.protect(satellite.pid);
-        state.app_restore.x11_kept = satellite.is_kept();
-    }
+    state.start_xwayland(&keep_socket);
 
     // Has to run after the satellite so DISPLAY ends up in the exported environment.
     crate::feature::portals::setup(state.backend.is_tty());
@@ -428,9 +423,7 @@ pub fn run() -> anyhow::Result<()> {
     }
 
     // Before the display goes away: the satellite is a client of it.
-    if let Some(satellite) = satellite {
-        satellite.stop();
-    }
+    state.xwayland.stop();
 
     Ok(())
 }

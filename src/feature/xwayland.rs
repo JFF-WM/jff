@@ -2,26 +2,54 @@
 //!
 //! The satellite is a normal Wayland client that runs Xwayland for us and turns X11 windows
 //! into xdg-toplevels. So we don't need any X11 code, just launch it and set `DISPLAY`.
+//! When it dies it is started again on the same display.
 
-use std::os::fd::OwnedFd;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
-use rustix::process::{pidfd_open, pidfd_send_signal, Pid, PidfdFlags, Signal};
+use rustix::process::{
+    pidfd_open, pidfd_send_signal, waitid, Pid, PidfdFlags, Signal, WaitId, WaitIdOptions,
+};
+use smithay::reexports::calloop::generic::Generic;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::reexports::calloop::{Interest, Mode, PostAction};
 
-use crate::config::Config;
+use crate::state::JffState;
 
 const PROGRAM: &str = "xwayland-satellite";
 
 /// The running satellite. With `keep-alive` it can be older than this jff.
 pub struct Satellite {
-    pub pid: u32,
+    pid: u32,
     process: OwnedFd,
+    /// Its `DISPLAY`.
+    x_display: String,
     /// Tells the next jff about it.
     note: Option<PathBuf>,
 }
+
+/// X11 of this session.
+#[derive(Default)]
+pub struct Xwayland {
+    satellite: Option<Satellite>,
+    /// The `WAYLAND_DISPLAY` it belongs to.
+    wayland_display: String,
+    /// When it was started again after it died.
+    again: Vec<Instant>,
+}
+
+/// It is not started again when it died this often within `WINDOW`.
+const MOST_DEATHS: usize = 3;
+const WINDOW: Duration = Duration::from_secs(60);
+/// How often to look whether its Xwayland let go of the display, and for how long.
+const LET_GO: Duration = Duration::from_millis(250);
+const LET_GO_TRIES: u32 = 12;
 
 /// First X display number that looks free: no socket, no lock file.
 pub fn free_display() -> Option<u32> {
@@ -31,31 +59,220 @@ pub fn free_display() -> Option<u32> {
     })
 }
 
-/// X11 for this session: the satellite an earlier jff left with `keep-alive`, else a new one.
-/// Exports `DISPLAY` for anything we start later. Has to run after `WAYLAND_DISPLAY` is set, the
-/// satellite connects back to us. `None` means no X11.
-pub fn start(config: &Config, wayland_display: &str) -> Option<Satellite> {
-    let note = crate::ipc::socket_dir(true)
-        .ok()?
-        .join(format!("jff-x11.{wayland_display}"));
-    if let Some((satellite, x_display)) = left_behind(&note) {
-        tracing::info!("xwayland-satellite is still there on DISPLAY={x_display}");
-        std::env::set_var("DISPLAY", x_display);
-        return Some(satellite);
+impl JffState {
+    /// X11 for this session: the satellite an earlier jff left with `keep-alive`, else a new one.
+    /// Exports `DISPLAY` for anything we start later. Has to run after `WAYLAND_DISPLAY` is set,
+    /// the satellite connects back to us.
+    pub fn start_xwayland(&mut self, wayland_display: &str) {
+        self.xwayland.wayland_display = wayland_display.to_owned();
+        let Some(note) = note_path(wayland_display) else {
+            return;
+        };
+        if let Some(satellite) = left_behind(&note) {
+            tracing::info!(
+                "xwayland-satellite is still there on DISPLAY={}",
+                satellite.x_display
+            );
+            self.use_satellite(satellite);
+            return;
+        }
+        let _ = std::fs::remove_file(&note);
+        self.spawn_satellite(None);
     }
-    let _ = std::fs::remove_file(&note);
-    let (mut satellite, x_display) = spawn()?;
-    if config.keep_alive_for(PROGRAM) {
-        match std::fs::write(&note, format!("{} {x_display}", satellite.pid)) {
-            Ok(()) => satellite.note = Some(note),
-            Err(err) => tracing::warn!("{}: {err}, X11 apps are not kept", note.display()),
+
+    /// `x_display`: the one to use, else a free one.
+    fn spawn_satellite(&mut self, x_display: Option<String>) -> bool {
+        let Some(x_display) = x_display.or_else(|| free_display().map(|n| format!(":{n}"))) else {
+            tracing::warn!("no free X display number; X11 apps disabled");
+            return false;
+        };
+        let Some(mut satellite) = spawn(x_display) else {
+            return false;
+        };
+        if self.config.keep_alive_for(PROGRAM) {
+            if let Some(note) = note_path(&self.xwayland.wayland_display) {
+                let text = format!("{} {}", satellite.pid, satellite.x_display);
+                match std::fs::write(&note, text) {
+                    Ok(()) => satellite.note = Some(note),
+                    Err(err) => {
+                        tracing::warn!("{}: {err}, X11 apps are not kept", note.display());
+                    }
+                }
+            }
+        }
+        self.use_satellite(satellite);
+        true
+    }
+
+    fn use_satellite(&mut self, satellite: Satellite) {
+        std::env::set_var("DISPLAY", &satellite.x_display);
+        // Its one client owns every X11 window: `close-kill` must never kill it.
+        self.close_watch.protect(satellite.pid);
+        self.app_restore.x11_kept = satellite.note.is_some();
+        // A pidfd is readable once the process ended.
+        let watched = satellite.process.try_clone().map(|process| {
+            self.loop_handle.insert_source(
+                Generic::new(process, Interest::READ, Mode::Level),
+                |_, _, state| {
+                    state.satellite_ended();
+                    Ok(PostAction::Remove)
+                },
+            )
+        });
+        if !matches!(watched, Ok(Ok(_))) {
+            tracing::warn!("xwayland-satellite is not watched, it won't be started again");
+        }
+        self.xwayland.satellite = Some(satellite);
+    }
+
+    /// It died, and every X11 app with it: say why, and make room for new ones.
+    fn satellite_ended(&mut self) {
+        let Some(satellite) = self.xwayland.satellite.take() else {
+            return;
+        };
+        self.close_watch.unprotect(satellite.pid);
+        self.app_restore.x11_kept = false;
+        if let Some(note) = &satellite.note {
+            let _ = std::fs::remove_file(note);
+        }
+        let how = how_it_ended(&satellite.process);
+        tracing::error!("xwayland-satellite {how}, every X11 app closed with it");
+        for line in last_words() {
+            tracing::error!("xwayland-satellite: {line}");
+        }
+
+        let now = Instant::now();
+        if !may_start_again(&mut self.xwayland.again, now) {
+            tracing::error!("xwayland-satellite keeps dying, X11 apps disabled");
+            self.show_error(
+                "X11 apps are off",
+                &format!("xwayland-satellite {how} too often, see the log"),
+            );
+            return;
+        }
+        self.show_error(
+            "X11 apps closed",
+            &format!("xwayland-satellite {how}, starting it again"),
+        );
+        let x_display = satellite.x_display;
+        let mut tries = 0;
+        let timer =
+            self.loop_handle
+                .insert_source(Timer::from_duration(LET_GO), move |_, _, state| {
+                    tries += 1;
+                    // The apps that run know only this display. A lock without its server is
+                    // no problem, Xwayland takes it over.
+                    if !is_locked(&x_display) {
+                        state.spawn_satellite(Some(x_display.clone()));
+                    } else if tries < LET_GO_TRIES {
+                        return TimeoutAction::ToDuration(LET_GO);
+                    } else {
+                        tracing::warn!("DISPLAY={x_display} is still taken, using another");
+                        state.spawn_satellite(None);
+                    }
+                    TimeoutAction::Drop
+                });
+        if let Err(err) = timer {
+            tracing::warn!("xwayland-satellite is not started again: {}", err.error);
         }
     }
-    Some(satellite)
 }
 
-/// The satellite `note` tells about, when it still runs, and its `DISPLAY`.
-fn left_behind(note: &Path) -> Option<(Satellite, String)> {
+/// Counts this start in `again`, unless there were too many.
+fn may_start_again(again: &mut Vec<Instant>, now: Instant) -> bool {
+    again.retain(|then| now.duration_since(*then) < WINDOW);
+    let may = again.len() < MOST_DEATHS;
+    if may {
+        again.push(now);
+    }
+    may
+}
+
+fn note_path(wayland_display: &str) -> Option<PathBuf> {
+    let dir = crate::ipc::socket_dir(true).ok()?;
+    Some(dir.join(format!("jff-x11.{wayland_display}")))
+}
+
+/// Whether a running process holds the lock file of `x_display`.
+fn is_locked(x_display: &str) -> bool {
+    let number = x_display.trim_start_matches(':');
+    std::fs::read_to_string(format!("/tmp/.X{number}-lock"))
+        .ok()
+        .and_then(|text| open(text.trim().parse().ok()?))
+        .is_some_and(|process| !has_ended(&process, Duration::ZERO))
+}
+
+/// What the satellite and its Xwayland print. A file and not a pipe: a kept one goes on
+/// printing while no jff is there to read.
+fn output_path() -> Option<PathBuf> {
+    crate::desk::session_store::state_file("xwayland.log")
+}
+
+/// An empty one for each satellite.
+fn output_file() -> Option<File> {
+    let path = output_path()?;
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let _ = std::fs::remove_file(&path);
+    File::options()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)
+        .ok()
+}
+
+/// What Xwayland says about every keymap, it means nothing.
+const NOISE: [&str; 5] = [
+    "The XKEYBOARD keymap compiler (xkbcomp) reports:",
+    "Unsupported maximum keycode",
+    "X11 cannot support keycodes above",
+    "Could not resolve keysym",
+    "Errors from xkbcomp are not fatal",
+];
+
+/// The end of what it printed.
+fn last_words() -> Vec<String> {
+    const BYTES: u64 = 8 * 1024;
+    const LINES: usize = 20;
+    let read = || {
+        let mut file = File::open(output_path()?).ok()?;
+        let size = file.metadata().ok()?.len();
+        file.seek(SeekFrom::Start(size.saturating_sub(BYTES)))
+            .ok()?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    };
+    let bytes = read().unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
+    let says_something =
+        |line: &&str| !line.trim().is_empty() && !NOISE.iter().any(|noise| line.contains(noise));
+    let lines: Vec<&str> = text.lines().filter(says_something).collect();
+    let from = lines.len().saturating_sub(LINES);
+    lines[from..]
+        .iter()
+        .map(|line| (*line).to_owned())
+        .collect()
+}
+
+/// "crashed (signal 11)". Only its parent gets to know, a kept one may have had an earlier jff.
+fn how_it_ended(process: &OwnedFd) -> String {
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG;
+    let status = waitid(WaitId::PidFd(process.as_fd()), options);
+    let Ok(Some(status)) = status else {
+        return "stopped".to_owned();
+    };
+    match (status.terminating_signal(), status.exit_status()) {
+        (Some(signal), _) => format!("was killed by signal {signal}"),
+        // What a Rust program that panics ends with.
+        (_, Some(101)) => "crashed (exit code 101)".to_owned(),
+        (_, Some(code)) => format!("stopped (exit code {code})"),
+        _ => "stopped".to_owned(),
+    }
+}
+
+/// The satellite `note` tells about, when it still runs.
+fn left_behind(note: &Path) -> Option<Satellite> {
     let text = std::fs::read_to_string(note).ok()?;
     let (pid, x_display) = text.split_once(' ')?;
     let pid = pid.parse().ok()?;
@@ -64,12 +281,12 @@ fn left_behind(note: &Path) -> Option<(Satellite, String)> {
     if crate::feature::keep::process_name(pid)? != PROGRAM || has_ended(&process, Duration::ZERO) {
         return None;
     }
-    let satellite = Satellite {
+    Some(Satellite {
         pid,
         process,
+        x_display: x_display.to_owned(),
         note: Some(note.to_owned()),
-    };
-    Some((satellite, x_display.to_owned()))
+    })
 }
 
 fn open(pid: u32) -> Option<OwnedFd> {
@@ -83,32 +300,26 @@ fn has_ended(process: &OwnedFd, timeout: Duration) -> bool {
     matches!(poll(&mut fds, timeout.as_ref()), Ok(1..))
 }
 
-fn spawn() -> Option<(Satellite, String)> {
-    let Some(n) = free_display() else {
-        tracing::warn!("no free X display number; X11 apps disabled");
-        return None;
-    };
-    let x_display = format!(":{n}");
-
-    match Command::new(PROGRAM)
-        .arg(&x_display)
-        .stdin(Stdio::null())
-        .spawn()
-    {
-        Ok(mut child) => {
-            tracing::info!("xwayland-satellite started on DISPLAY={}", x_display);
-            std::env::set_var("DISPLAY", &x_display);
+fn spawn(x_display: String) -> Option<Satellite> {
+    let mut command = Command::new(PROGRAM);
+    command.arg(&x_display).stdin(Stdio::null());
+    if let Some((out, err)) = output_file().and_then(|out| Some((out.try_clone().ok()?, out))) {
+        command.stdout(out).stderr(err);
+    }
+    if std::env::var_os("RUST_BACKTRACE").is_none() {
+        command.env("RUST_BACKTRACE", "1");
+    }
+    match command.spawn() {
+        // `how_it_ended` reaps it.
+        Ok(child) => {
+            tracing::info!("xwayland-satellite started on DISPLAY={x_display}");
             let pid = child.id();
-            let process = open(pid)?;
-            let _ = std::thread::Builder::new()
-                .name("jff-reap".into())
-                .spawn(move || child.wait());
-            let satellite = Satellite {
+            Some(Satellite {
                 pid,
-                process,
+                process: open(pid)?,
+                x_display,
                 note: None,
-            };
-            Some((satellite, x_display))
+            })
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             tracing::info!("xwayland-satellite not installed; X11 apps disabled");
@@ -124,22 +335,52 @@ fn spawn() -> Option<(Satellite, String)> {
 /// How long the satellite gets to stop by itself before it is killed.
 const STOP_GRACE: Duration = Duration::from_millis(1500);
 
-impl Satellite {
-    /// Whether it goes on when this jff dies.
-    pub fn is_kept(&self) -> bool {
-        self.note.is_some()
-    }
-
+impl Xwayland {
     /// Ask it to quit (so it stops its Xwayland and removes the X socket and lock file), and
     /// kill it if it takes too long. Call it while we still serve our display.
-    pub fn stop(self) {
-        if let Some(note) = &self.note {
+    pub fn stop(&mut self) {
+        let Some(satellite) = self.satellite.take() else {
+            return;
+        };
+        if let Some(note) = &satellite.note {
             let _ = std::fs::remove_file(note);
         }
-        let _ = pidfd_send_signal(&self.process, Signal::TERM);
-        if !has_ended(&self.process, STOP_GRACE) {
-            let _ = pidfd_send_signal(&self.process, Signal::KILL);
-            has_ended(&self.process, STOP_GRACE);
+        let _ = pidfd_send_signal(&satellite.process, Signal::TERM);
+        if !has_ended(&satellite.process, STOP_GRACE) {
+            let _ = pidfd_send_signal(&satellite.process, Signal::KILL);
+            has_ended(&satellite.process, STOP_GRACE);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_is_not_started_forever() {
+        let mut again = Vec::new();
+        let start = Instant::now();
+        for i in 0..MOST_DEATHS {
+            assert!(may_start_again(
+                &mut again,
+                start + Duration::from_secs(i as u64)
+            ));
+        }
+        assert!(!may_start_again(&mut again, start + WINDOW / 2));
+        assert!(may_start_again(&mut again, start + WINDOW * 2));
+    }
+
+    #[test]
+    fn the_log_says_how_it_ended() {
+        let ended = |script: &str| {
+            let child = Command::new("sh").args(["-c", script]).spawn().unwrap();
+            let process = open(child.id()).unwrap();
+            assert!(has_ended(&process, Duration::from_secs(5)));
+            how_it_ended(&process)
+        };
+        assert_eq!(ended("exit 101"), "crashed (exit code 101)");
+        assert_eq!(ended("exit 0"), "stopped (exit code 0)");
+        assert_eq!(ended("kill -KILL $$"), "was killed by signal 9");
     }
 }

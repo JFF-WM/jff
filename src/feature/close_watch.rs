@@ -36,6 +36,11 @@ impl CloseWatch {
         self.protected.insert(pid);
     }
 
+    /// It ended, another process may get its pid.
+    pub fn unprotect(&mut self, pid: u32) {
+        self.protected.remove(&pid);
+    }
+
     /// Whether `pid` is a process jff never kills (xwayland-satellite): it owns windows that
     /// are not its own.
     pub fn is_protected(&self, pid: u32) -> bool {
