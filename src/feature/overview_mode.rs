@@ -129,6 +129,8 @@ const GLASS_BAR: i32 = 32;
 /// The largest app icon on a tab card, and how far it is from the corner.
 const CARD_ICON: i32 = 26;
 const CARD_ICON_INSET: i32 = 5;
+/// Width of the outline of a tab card.
+const CARD_RING: i32 = 2;
 /// Most painted title bars remembered.
 const MAX_BARS: usize = 64;
 const GLASS_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
@@ -373,14 +375,15 @@ struct Group {
     leaves: Vec<(Window, Rect)>,
     /// The window a click on the cell (and not on a window in it) selects.
     focused: Window,
-    /// How many tabs it shows and whether they go on the right. `None`: not tabbed.
-    tabs: Option<(usize, bool)>,
+    /// How many tabs it shows, whether they go on the right, and the room beside the window and
+    /// between them. `None`: not tabbed.
+    tabs: Option<(usize, bool, (overview::Gap, overview::Gap))>,
 }
 
 impl Group {
     /// The window and the tab cards of a tabbed container in the glass style, in its `cell`.
     fn tab_column(&self, cell: Thumb) -> Option<(Thumb, Vec<Rect>)> {
-        let (count, right) = self.tabs?;
+        let (count, right, gaps) = self.tabs?;
         let (_, (_, _, w, h)) = self.leaves.iter().find(|(leaf, _)| *leaf == self.focused)?;
         let labelled = !self.label.is_empty();
         let room = container_view::leaf_thumbs(cell, self.area, &[self.area], labelled);
@@ -391,6 +394,7 @@ impl Group {
             GLASS_BAR,
             count,
             right,
+            gaps,
         ))
     }
 }
@@ -1283,12 +1287,29 @@ impl JffState {
                     .map(|tabs| {
                         let right =
                             tabs.position == crate::primitives::tab_strip::TabPosition::Right;
-                        (self.desk.tab_members(container.id()).len(), right)
+                        let count = self.desk.tab_members(container.id()).len();
+                        (count, right, self.tab_card_gaps(tabs.gap))
                     })
-                    .filter(|(count, _)| *count > 0),
+                    .filter(|(count, ..)| *count > 0),
             });
         }
         groups
+    }
+
+    /// The room beside the window and between the tab cards: as seen on the desk, where the strip
+    /// is `gap` away from the window, outside the outlines.
+    fn tab_card_gaps(&self, gap: i32) -> (overview::Gap, overview::Gap) {
+        use crate::primitives::tab_strip::CARD_GAP;
+        let ring = self.config.overview().selection_width + GLASS_RIM_WIDTH;
+        let beside = overview::Gap {
+            desk: (gap + CARD_GAP - self.config.border().width).max(0),
+            outlines: ring + CARD_RING,
+        };
+        let between = overview::Gap {
+            desk: CARD_GAP,
+            outlines: 2 * CARD_RING,
+        };
+        (beside, between)
     }
 
     /// Where the cell of every container in `groups` is in the grid, without the open and close

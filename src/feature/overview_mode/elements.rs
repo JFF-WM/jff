@@ -811,7 +811,8 @@ fn card_elements(
             let (rect, color) = (place(card), [r, g, b, a * shown]);
             let still = RingMotion::default();
             out.extend(
-                soft_ring(renderer, rect, 2, card.radius, color, still).map(JffElement::Ring),
+                soft_ring(renderer, rect, CARD_RING, card.radius, color, still)
+                    .map(JffElement::Ring),
             );
         }
     }

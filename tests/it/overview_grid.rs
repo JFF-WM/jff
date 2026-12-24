@@ -495,11 +495,14 @@ fn a_title_does_not_repeat_the_app_name() {
 
 #[test]
 fn the_tabs_stand_beside_their_window_level_with_its_title_bar() {
-    use jff_wm::primitives::overview_grid::tab_column;
+    use jff_wm::primitives::overview_grid::{tab_column, Gap};
+    let gap = |desk, outlines| Gap { desk, outlines };
+    let (beside, between) = (gap(16, 5), gap(6, 4));
     let room = (100, 200, 640, 380);
     for right in [false, true] {
         for count in [2, 3, 12] {
-            let (window, cards) = tab_column(room, (1600, 900), 32, count, right);
+            let (window, cards) =
+                tab_column(room, (1600, 900), 32, count, right, (beside, between));
             let (x, y, w, h) = window.rect();
             assert_eq!(cards.len(), count);
             assert_eq!(cards[0].1, y - 32);
@@ -509,12 +512,16 @@ fn the_tabs_stand_beside_their_window_level_with_its_title_bar() {
                 } else {
                     x - (card.0 + card.2)
                 };
-                assert!((1..=16).contains(&gap));
+                // As far as on the desk, seen at the size of the window.
+                assert_eq!(gap, 5 + (16.0 * window.scale).round() as i32);
                 assert!(card.0 >= 100 && card.0 + card.2 <= 740);
                 assert!(card.1 + card.3 <= y + h, "{count} tabs");
             }
             assert!((f64::from(w) / f64::from(h) - 16.0 / 9.0).abs() < 0.02);
-            assert!(cards.windows(2).all(|two| two[0].1 + two[0].3 < two[1].1));
+            let apart = 4 + (6.0 * window.scale).round() as i32;
+            assert!(cards
+                .windows(2)
+                .all(|two| two[1].1 - two[0].1 - two[0].3 == apart));
         }
     }
 }

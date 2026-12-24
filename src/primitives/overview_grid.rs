@@ -189,26 +189,41 @@ pub fn framed(slot: Thumb, pad: i32, bar: i32) -> Thumb {
     }
 }
 
-/// Room between the cards of a [`tab_column`], and between them and the window.
-const CARD_GAP: i32 = 14;
+/// Room in a [`tab_column`]: `desk` px on the desk, which shrink with the window, and `outlines`
+/// for what is drawn around the two sides, which doesn't.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Gap {
+    pub desk: i32,
+    pub outlines: i32,
+}
+
+impl Gap {
+    fn at(self, scale: f64) -> i32 {
+        (f64::from(self.desk) * scale).round() as i32 + self.outlines
+    }
+}
 
 /// A tabbed container whose windows float: the window shown, `size` px on the desk, in the
 /// middle of `room` with `bar` px above it, and beside it a card with its shape for each of the
-/// `count` tabs, level with the title bar. The cards go on the `right`, or else on the left.
+/// `count` tabs, level with the title bar. The cards go on the `right`, or else on the left,
+/// `beside` away from the window and `between` from each other.
 pub fn tab_column(
     room: Rect,
     size: Size,
     bar: i32,
     count: usize,
     right: bool,
+    (beside, between): (Gap, Gap),
 ) -> (Thumb, Vec<Rect>) {
     let n = i32::try_from(count).unwrap_or(i32::MAX);
     let width = (room.2 / 4).clamp(1, 220);
-    let side = width + CARD_GAP;
     let (w, h) = (f64::from(size.0.max(1)), f64::from(size.1.max(1)));
-    let scale = (f64::from((room.2 - side).max(1)) / w)
-        .min(f64::from((room.3 - bar).max(1)) / h)
-        .min(1.0);
+    let scale = (f64::from((room.2 - width - beside.outlines).max(1))
+        / (w + f64::from(beside.desk)))
+    .min(f64::from((room.3 - bar).max(1)) / h)
+    .min(1.0);
+    let (beside, between) = (beside.at(scale), between.at(scale));
+    let side = width + beside;
     let shown = (
         ((w * scale).round() as i32).max(1),
         ((h * scale).round() as i32).max(1),
@@ -222,11 +237,11 @@ pub fn tab_column(
     };
     // They share the height of the window when they don't all fit.
     let natural = (f64::from(width) * h / w).round() as i32;
-    let gaps = CARD_GAP.saturating_mul(n - 1);
+    let gaps = between.saturating_mul(n - 1);
     let each = natural.min((bar + shown.1 - gaps) / n.max(1)).max(1);
-    let x = if right { x + shown.0 + CARD_GAP } else { x };
+    let x = if right { x + shown.0 + beside } else { x };
     let cards = (0..n)
-        .map(|i| (x, y + i * (each + CARD_GAP), width, each))
+        .map(|i| (x, y + i * (each + between), width, each))
         .collect();
     (window, cards)
 }
