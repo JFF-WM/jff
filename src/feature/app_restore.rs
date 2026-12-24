@@ -12,8 +12,8 @@
 //! Each line also keeps the pid and the pidfs id of the window's process (pidfd, Linux 6.9+).
 //! At the start an app whose process is still running (a fresh pidfd with the same id that
 //! `poll` says has not exited) is not started again, one whose process exited, or whose pid was
-//! recycled, is. No `/proc`. An app with a `keep-alive` rule is never started: the ones that
-//! outlived the last jff come back by themselves, and still get their saved places.
+//! recycled, is. No `/proc`. So an app with a `keep-alive` rule comes back by itself when only
+//! jff restarted, and is started like any other after a reboot. It gets its saved places either way.
 //!
 //! The places are handed out as the windows open: the first window an app opens takes the
 //! first place saved for its app id, the next one the next, and so on, for [`GRACE`] after the
@@ -97,6 +97,8 @@ struct Assigned {
 pub struct AppRestore {
     /// X11 apps live on when jff dies, as long as the satellite does.
     pub(crate) x11_kept: bool,
+    /// Another jff ran in this session before, see `crate::app::supervise`.
+    pub(crate) same_session: bool,
     /// What the file says now (what was last written, or read at startup).
     saved: Vec<Placement>,
     /// What the last session left, as read at startup.
@@ -1002,16 +1004,17 @@ impl JffState {
                 .starting
                 .push((app_id.clone(), Instant::now()));
             let command = AppIndex::command_of(entry);
-            // `jff-keep` brings those back, with what ran in them. A new one would be empty.
-            if command
-                .as_ref()
-                .is_some_and(|argv| self.is_kept_alive(argv))
-            {
-                tracing::info!("restore-apps: {} has keep-alive, not started", entry.name);
-                continue;
-            }
             // Its process outlived the last compositor: starting it again would run it twice.
-            if self.app_restore_survived(&app_id) {
+            // Where the kernel can't tell, one with `keep-alive` did when jff only restarted.
+            let states = self.app_restore_states_of(&app_id);
+            let kept = || {
+                self.app_restore.same_session
+                    && states.contains(&ProcessState::Unknown)
+                    && command
+                        .as_ref()
+                        .is_some_and(|argv| self.is_kept_alive(argv))
+            };
+            if app_survived(states.iter().copied()) || kept() {
                 tracing::info!("restore-apps: {} is still running, not started", entry.name);
                 continue;
             }
@@ -1057,19 +1060,18 @@ impl JffState {
         missing
     }
 
-    /// Whether a process of the app is still running, by `poll` on a pidfd (see
-    /// `process_state`). Dead, recycled or unknown all lead to a restart.
-    fn app_restore_survived(&self, app_id: &str) -> bool {
-        app_survived(
-            self.app_restore
-                .loaded
-                .iter()
-                .filter(|place| place.app_id == app_id)
-                .map(|place| match place.pid {
-                    Some(pid) => process_state(pid, place.proc_id),
-                    None => ProcessState::Unknown,
-                }),
-        )
+    /// Whether the processes of the app are still running, by `poll` on a pidfd (see
+    /// `process_state`).
+    fn app_restore_states_of(&self, app_id: &str) -> Vec<ProcessState> {
+        self.app_restore
+            .loaded
+            .iter()
+            .filter(|place| place.app_id == app_id)
+            .map(|place| match place.pid {
+                Some(pid) => process_state(pid, place.proc_id),
+                None => ProcessState::Unknown,
+            })
+            .collect()
     }
 
     /// The place of every window that is open now and has shown something (before that its

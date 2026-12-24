@@ -363,6 +363,7 @@ pub fn run() -> anyhow::Result<()> {
     // `restore-apps`: the apps of the last session. After autostart, so what autostart starts is
     // not started twice. The list of installed apps is read on another thread, so this waits
     // for it on a timer instead of holding up the start.
+    state.app_restore.same_session = started_again.is_some();
     state.app_restore_begin();
     if state.app_restore_pending() {
         event_loop

@@ -846,7 +846,7 @@ cursor {
 //                          the next jff. It waits up to a minute for one, then the app closes.
 //                          Decided when the app starts, so the rule can only match `process`. A
 //                          rule with only a `keep-alive` does not use up the one rule a window gets.
-//                          `restore-apps` does not start such an app, it only puts its windows back
+//                          `restore-apps` starts it again when it is not running, as after a reboot
 //   sticky                 the window is shown on every workspace of its monitor. Set when the
 //                          window opens, the `sticky` command of `jff msg` changes it later. A
 //                          window in a tiling container is on one workspace, so it is not sticky.
