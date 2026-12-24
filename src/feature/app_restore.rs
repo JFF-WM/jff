@@ -29,19 +29,24 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use smithay::desktop::Window;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::IsAlive;
+use smithay::wayland::shell::xdg::ToplevelSurface;
 
 use crate::config::{Action, RuleOutput, WindowRule};
-use crate::desk::{ContainerId, WindowId};
+use crate::desk::session_store::{mode_from_name, mode_name};
+use crate::desk::{ContainerId, WindowId, WindowMode};
 use crate::feature::app_index::AppIndex;
 use crate::feature::osd::toplevel_names;
+use crate::feature::outputs::output_rect;
 use crate::primitives::app_restore::{
     app_ids, app_survived, format_apps, is_autostarted, is_unnamed_container_key, parse_apps,
-    pick_by_title, shell_line_command, sorted, unnamed_container_key, without_stale_identity,
+    pick_place, shell_line_command, sorted, unnamed_container_key, without_stale_identity,
     Placement, ProcessState,
 };
 use crate::primitives::app_search::entry_for_app_id;
+use crate::primitives::layout;
 use crate::primitives::layout_template::Template;
 use crate::protocol::ext_foreign_toplevel_pidfd::process_state;
 use crate::state::JffState;
@@ -63,6 +68,12 @@ const GRACE: Duration = Duration::from_secs(5);
 /// of the windows that were placed.
 const ENFORCE: Duration = Duration::from_secs(60);
 
+/// How long a window waits for the rest of its container before it goes fullscreen.
+const FULLSCREEN_WAIT: Duration = Duration::from_secs(1);
+
+/// How much of a window has to be on its monitor for it to go back exactly where it was.
+const REACHABLE: i32 = 40;
+
 /// A window the restore gave a saved place to.
 struct Assigned {
     surface: WlSurface,
@@ -71,6 +82,8 @@ struct Assigned {
     /// Where the window was when the restore last looked at it. A window found somewhere else
     /// than here and than its place was moved by the user, not left behind by a late title.
     seen: Option<(usize, String)>,
+    /// Its process says which place is its own, no title can change that.
+    certain: bool,
     /// The user moved the window: the restore leaves its workspace and monitor alone.
     released: bool,
     /// Its place changed after it was put somewhere (a late title swapped places): its container
@@ -105,6 +118,8 @@ pub struct AppRestore {
     joined: HashMap<String, Vec<(WlSurface, usize)>>,
     /// The arrangement saved for each container, by container name.
     layouts: HashMap<String, String>,
+    /// Windows that go fullscreen again when their container is complete, with its key.
+    fullscreen: Vec<(ToplevelSurface, String)>,
     /// The containers the restore started without a name, by container name.
     rebuilt: HashMap<String, ContainerId>,
     /// What the file of the shown workspace says now, so it is only written when it changes.
@@ -274,8 +289,13 @@ impl JffState {
         }
         let (app_id, title) = toplevel_names(root);
         let key = app_id.trim();
+        let proc_id = self.window_process_identity(root).map(|(_, id)| id);
         let places = self.app_restore.places.get_mut(key)?;
-        let index = pick_by_title(places.iter().map(|p| p.title.as_str()), &title)?;
+        let known: Vec<_> = places
+            .iter()
+            .map(|p| (p.proc_id, p.title.as_str()))
+            .collect();
+        let (index, certain) = pick_place(&known, proc_id, &title)?;
         let place = places.remove(index);
         if places.is_empty() {
             self.app_restore.places.remove(key);
@@ -285,6 +305,7 @@ impl JffState {
             place: place.clone(),
             since: Instant::now(),
             seen: None,
+            certain,
             released: false,
             refit: false,
         });
@@ -494,7 +515,7 @@ impl JffState {
         for (n, &i) in active.iter().enumerate() {
             let title = titles[n].trim();
             let held = self.app_restore.placed[i].place.title.trim().to_owned();
-            if title.is_empty() || title == held {
+            if title.is_empty() || title == held || self.app_restore.placed[i].certain {
                 continue;
             }
             let app_id = self.app_restore.placed[i].place.app_id.clone();
@@ -518,6 +539,7 @@ impl JffState {
             // A place a window of the app holds that does not fit that window.
             let swap = active.iter().enumerate().find(|&(m, &k)| {
                 k != i
+                    && !self.app_restore.placed[k].certain
                     && self.app_restore.placed[k].place.app_id == app_id
                     && self.app_restore.placed[k].place.title.trim() == title
                     && titles[m].trim() != title
@@ -650,11 +672,124 @@ impl JffState {
         } else {
             self.apply_rule_monitor_and_workspace(root, &target);
         }
-        if place.maximized {
-            if let Some(toplevel) = window.toplevel() {
-                self.set_mode(toplevel, crate::desk::WindowMode::Maximized);
+        if let Some(toplevel) = window.toplevel() {
+            if !self.app_restore_frame(toplevel, place) {
+                self.app_restore_member_mode(toplevel, place);
             }
         }
+    }
+
+    /// Put the window of `toplevel` into the container its `place` names, or show it the way it
+    /// was. `target` is its monitor and workspace. Returns false when the place says neither.
+    pub(crate) fn app_restore_shown(
+        &mut self,
+        toplevel: &ToplevelSurface,
+        target: &WindowRule,
+        place: &Placement,
+    ) -> bool {
+        let root = toplevel.wl_surface().clone();
+        let is_this = |w: &Window| w.toplevel().is_some_and(|t| *t.wl_surface() == root);
+        if !place.container.is_empty() {
+            // A fullscreen one is in no container.
+            if self.desk.mode_of(is_this) == WindowMode::Fullscreen {
+                self.set_mode(toplevel, WindowMode::Floating);
+            }
+            let window = self.desk.find_by(is_this).map(|e| e.window.clone());
+            if window.is_some_and(|w| self.app_restore_open(&root, &w, target, &place.container)) {
+                self.app_restore_member_mode(toplevel, place);
+                return true;
+            }
+        }
+        self.app_restore_frame(toplevel, place)
+    }
+
+    /// A window is back in its container: maximized in it, or fullscreen out of it, as it was.
+    pub(crate) fn app_restore_member_mode(
+        &mut self,
+        toplevel: &ToplevelSurface,
+        place: &Placement,
+    ) {
+        if place.maximized {
+            self.set_mode(toplevel, WindowMode::Maximized);
+        }
+        if mode_from_name(&place.mode) == Some(WindowMode::Fullscreen) {
+            let key = container_key(&place.container, place.workspace, &place.output);
+            self.app_restore.fullscreen.push((toplevel.clone(), key));
+            let timer = Timer::from_duration(FULLSCREEN_WAIT);
+            let _ = self.loop_handle.insert_source(timer, |_, _, state| {
+                state.app_restore_fullscreen(true);
+                TimeoutAction::Drop
+            });
+        }
+        self.app_restore_fullscreen(false);
+    }
+
+    /// Fullscreen the windows that were, now that the others of their container are back (or
+    /// `anyway`): alone they would leave an empty container, which goes away.
+    fn app_restore_fullscreen(&mut self, anyway: bool) {
+        for (toplevel, key) in std::mem::take(&mut self.app_restore.fullscreen) {
+            let missing = self.app_restore.places.values().flatten().any(|place| {
+                container_key(&place.container, place.workspace, &place.output) == key
+            });
+            if missing && !anyway {
+                self.app_restore.fullscreen.push((toplevel, key));
+            } else if toplevel.alive() {
+                self.set_mode(&toplevel, WindowMode::Fullscreen);
+            }
+        }
+    }
+
+    /// Show the window of `toplevel` the way its `place` says: floating where it was and as big
+    /// as it was, or snapped, maximized or fullscreen and floating back to there. Returns
+    /// false, having changed nothing, when the place doesn't say.
+    pub(crate) fn app_restore_frame(
+        &mut self,
+        toplevel: &ToplevelSurface,
+        place: &Placement,
+    ) -> bool {
+        let (Some(mode), Some((x, y, width, height))) = (mode_from_name(&place.mode), place.frame)
+        else {
+            return false;
+        };
+        let root = toplevel.wl_surface().clone();
+        let is_this = |w: &Window| w.toplevel().is_some_and(|t| *t.wl_surface() == root);
+        let Some(entry) = self.desk.find_by(is_this) else {
+            return false;
+        };
+        if entry.container.is_some() {
+            return false;
+        }
+        let (now, size) = (entry.pos, entry.window.geometry().size);
+        let monitor = self
+            .outputs
+            .iter()
+            .find(|output| output.name() == place.output)
+            .map(output_rect)
+            .unwrap_or_else(|| self.rect_for_window(now, (size.w, size.h)));
+        let pos = (monitor.0 + x, monitor.1 + y);
+        // Left as it was, partly off the monitor too, as long as some of it can be grabbed.
+        let reachable = x + width > REACHABLE
+            && y + height > REACHABLE
+            && x < monitor.2 - REACHABLE
+            && y >= 0
+            && y < monitor.3 - REACHABLE;
+        let pos = if reachable {
+            pos
+        } else {
+            layout::fit_into(pos, (width, height), monitor)
+        };
+        if self.desk.mode_of(is_this) != WindowMode::Floating && mode == WindowMode::Floating {
+            self.set_mode(toplevel, WindowMode::Floating);
+        }
+        self.desk.set_pos_where(is_this, pos);
+        if mode == WindowMode::Floating {
+            toplevel.with_pending_state(|state| state.size = Some((width, height).into()));
+            toplevel.send_pending_configure();
+        } else {
+            self.set_mode(toplevel, mode);
+            self.desk.set_restore_where(is_this, (pos, (width, height)));
+        }
+        true
     }
 
     /// Whether the restore is starting the app with this app id and its window has not shown
@@ -877,6 +1012,14 @@ impl JffState {
                     .toplevel()
                     .is_some_and(|t| t.wl_surface() == surface)
             });
+            let snapshot = self.session_snapshot(surface);
+            let mode = snapshot.as_ref().map_or("", |saved| mode_name(saved.mode));
+            let frame = snapshot.and_then(|saved| {
+                let monitor = self.outputs.iter().find(|o| o.name() == output)?;
+                let (x, y, ..) = output_rect(monitor);
+                let (width, height) = saved.size;
+                Some((saved.pos.0 - x, saved.pos.1 - y, width, height))
+            });
             if let Some(entry) = entry {
                 if let Some(whole) = containers.iter().find(|c| c.tree.contains(entry.id)) {
                     if let Some((name, text)) = container_facts.get(&whole.id) {
@@ -920,6 +1063,8 @@ impl JffState {
                 layout,
                 maximized,
                 tabs,
+                mode: mode.to_owned(),
+                frame,
             })
         }))
     }
@@ -936,13 +1081,12 @@ impl JffState {
                     return;
                 }
                 self.app_restore.flush_armed = true;
-                let timer =
-                    smithay::reexports::calloop::timer::Timer::from_duration(FLUSH_EVERY - waited);
+                let timer = Timer::from_duration(FLUSH_EVERY - waited);
                 let armed = self.loop_handle.insert_source(timer, |_, _, state| {
                     state.app_restore.flush_armed = false;
                     state.app_restore.last_flush = Some(Instant::now());
                     state.app_restore_flush();
-                    smithay::reexports::calloop::timer::TimeoutAction::Drop
+                    TimeoutAction::Drop
                 });
                 if armed.is_err() {
                     self.app_restore.flush_armed = false;

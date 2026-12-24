@@ -27,7 +27,7 @@ pub struct SavedWindow {
 /// Every saved window, by session id and then by the name the app gave the window.
 pub type Store = HashMap<String, BTreeMap<String, SavedWindow>>;
 
-fn mode_name(mode: WindowMode) -> &'static str {
+pub(crate) fn mode_name(mode: WindowMode) -> &'static str {
     match mode {
         WindowMode::Floating => "floating",
         WindowMode::Maximized => "maximized",
@@ -39,7 +39,7 @@ fn mode_name(mode: WindowMode) -> &'static str {
     }
 }
 
-fn mode_from_name(name: &str) -> Option<WindowMode> {
+pub(crate) fn mode_from_name(name: &str) -> Option<WindowMode> {
     Some(match name {
         "floating" => WindowMode::Floating,
         "maximized" => WindowMode::Maximized,

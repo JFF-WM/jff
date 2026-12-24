@@ -1,7 +1,8 @@
 //! Tests for the list kept by `restore-apps`: `jff_wm::primitives::app_restore`.
 
 use jff_wm::primitives::app_restore::{
-    app_ids, format_apps, is_autostarted, parse_apps, shell_line_command, sorted, Placement,
+    app_ids, format_apps, is_autostarted, parse_apps, pick_place, shell_line_command, sorted,
+    Placement,
 };
 
 fn argv(words: &[&str]) -> Vec<String> {
@@ -21,6 +22,8 @@ fn place(app_id: &str, workspace: Option<usize>, output: &str) -> Placement {
         layout: String::new(),
         maximized: false,
         tabs: false,
+        mode: String::new(),
+        frame: None,
     }
 }
 
@@ -152,9 +155,9 @@ fn a_line_with_only_an_app_id_has_no_place() {
 
 #[test]
 fn bad_lines_are_skipped() {
-    // The last line has twelve fields, one more than the format has.
+    // The last line has fourteen fields, one more than the format has.
     let list = parse_apps(
-        "foot\tx\tDP-1\n\n\tnot an id? \nfirefox\t2\tDP-1\ntoo\t1\tmany\t1\t2\ta\tb\t3\tc\ttrue\ttrue\textra\n",
+        "foot\tx\tDP-1\n\n\tnot an id? \nfirefox\t2\tDP-1\ntoo\t1\tmany\t1\t2\ta\tb\t3\tc\ttrue\ttrue\tfloating\t1,2,3,4\textra\n",
     );
     assert_eq!(list, vec![place("firefox", Some(2), "DP-1")]);
     assert!(parse_apps("").is_empty());
@@ -211,4 +214,36 @@ fn tabs_survive_the_file() {
         let text = format_apps(std::slice::from_ref(&p));
         assert_eq!(parse_apps(&text), vec![p]);
     }
+}
+
+#[test]
+fn the_mode_and_the_frame_survive_the_file() {
+    let mut floating = place("foot", Some(0), "DP-1");
+    floating.mode = "floating".to_owned();
+    floating.frame = Some((-20, 40, 800, 600));
+    let mut tabbed = place("kitty", Some(1), "DP-2");
+    tabbed.title = "nvim".to_owned();
+    tabbed.container = "work".to_owned();
+    tabbed.slot = Some(0);
+    tabbed.tabs = true;
+    tabbed.maximized = true;
+    tabbed.mode = "maximized".to_owned();
+    tabbed.frame = Some((5, 6, 7, 8));
+    let list = sorted([floating, tabbed, place("mpv", None, "")]);
+    assert_eq!(parse_apps(&format_apps(&list)), list);
+}
+
+#[test]
+fn a_running_process_gets_its_own_place() {
+    let places = [(Some(7), "~"), (Some(8), "~"), (Some(9), "nvim")];
+    assert_eq!(pick_place(&places, Some(8), "~"), Some((1, true)));
+    // Its window has another title now.
+    assert_eq!(pick_place(&places, Some(9), "~"), Some((2, true)));
+    // A new process goes by the title.
+    assert_eq!(pick_place(&places, Some(50), "nvim"), Some((2, false)));
+    assert_eq!(pick_place(&places, None, "~"), Some((0, false)));
+    // Two windows of one process are told apart by theirs.
+    let two = [(Some(7), "a"), (Some(7), "b")];
+    assert_eq!(pick_place(&two, Some(7), "b"), Some((1, false)));
+    assert_eq!(pick_place(&[], Some(7), "b"), None);
 }

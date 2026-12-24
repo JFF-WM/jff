@@ -62,6 +62,12 @@ pub struct Placement {
     pub maximized: bool,
     /// Whether the window's container was shown as tabs.
     pub tabs: bool,
+    /// How the window was shown, by the name `desk::session_store` gives the mode. Empty: not
+    /// known.
+    pub mode: String,
+    /// Where the window floats, or floats back to: from the top left of its monitor, and its
+    /// size.
+    pub frame: Option<(i32, i32, i32, i32)>,
 }
 
 /// Whether the process a window belonged to is still there.
@@ -214,18 +220,50 @@ pub fn format_apps(placements: &[Placement]) -> String {
                 out.push_str("\ttrue");
             }
         }
+        if let (false, Some((x, y, w, h))) = (p.mode.is_empty(), p.frame) {
+            let start = out.rfind('\n').map_or(0, |end| end + 1);
+            let tabs = out[start..].matches('\t').count();
+            out.extend(std::iter::repeat_n('\t', 11_usize.saturating_sub(tabs)));
+            out.push_str(&format!("{}\t{x},{y},{w},{h}", escape(&p.mode)));
+        }
         out.push('\n');
     }
     out
+}
+
+fn parse_frame(text: &str) -> Option<(i32, i32, i32, i32)> {
+    let mut parts = text.split(',').map(|part| part.trim().parse::<i32>().ok());
+    let mut next = || parts.next().flatten();
+    let frame = (next()?, next()?, next()?, next()?);
+    (frame.2 > 0 && frame.3 > 0).then_some(frame)
+}
+
+/// Which of `places` (process id and title of each) is that of a window of the process
+/// `proc_id` titled `title`, and whether that is certain. A process that is still running
+/// keeps its own places, whatever its windows are called now.
+pub fn pick_place(
+    places: &[(Option<u64>, &str)],
+    proc_id: Option<u64>,
+    title: &str,
+) -> Option<(usize, bool)> {
+    let own: Vec<usize> = (0..places.len())
+        .filter(|&i| proc_id.is_some() && places[i].0 == proc_id)
+        .collect();
+    if own.is_empty() {
+        return pick_by_title(places.iter().map(|(_, title)| *title), title).map(|i| (i, false));
+    }
+    let i = pick_by_title(own.iter().map(|&i| places[i].1), title)?;
+    Some((own[i], own.len() == 1))
 }
 
 /// The list from the text of the file, sorted whatever the file says.
 pub fn parse_apps(text: &str) -> Vec<Placement> {
     let parsed = text.lines().filter_map(|line| {
         let fields: Vec<&str> = line.split('\t').collect();
-        // Up to eleven fields: app id, workspace, monitor, pid, process id, title, container,
-        // slot, layout, maximized, tabs. A window that is either writes all of them up to it.
-        if fields.len() > 11 {
+        // Up to thirteen fields: app id, workspace, monitor, pid, process id, title, container,
+        // slot, layout, maximized, tabs, mode, frame. A window that has one writes all of them
+        // up to it.
+        if fields.len() > 13 {
             return None;
         }
         let workspace = match fields.get(1).map(|f| f.trim()) {
@@ -244,6 +282,8 @@ pub fn parse_apps(text: &str) -> Vec<Placement> {
             layout: fields.get(8).map(|f| unescape(f)).unwrap_or_default(),
             maximized: fields.get(9).is_some_and(|f| *f == "true" || *f == "1"),
             tabs: fields.get(10).is_some_and(|f| *f == "true" || *f == "1"),
+            mode: fields.get(11).map(|f| unescape(f)).unwrap_or_default(),
+            frame: fields.get(12).and_then(|f| parse_frame(f)),
         })
     });
     sorted(parsed)

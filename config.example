@@ -141,7 +141,8 @@ warp-mouse-to-focus #true
 // Restore the apps of the last session (off by default). While on, jff remembers every open
 // window (its app id, workspace and monitor) in $XDG_STATE_HOME/jff-wm/open-apps. At the next
 // start, after `autostart` has run, each of those apps is started once and its windows are put
-// back on the monitor and workspace they were on. Apps already in `autostart` are not started
+// back on the monitor and workspace they were on, with the size and place they had, or snapped,
+// maximized or fullscreen again. Apps already in `autostart` are not started
 // twice, apps with no .desktop file are skipped. The monitor and workspace saved here win over
 // those of a window-rule. Turning it on in a running session starts saving, and the next start
 // restores. While it is off, jff neither reads nor writes the list.

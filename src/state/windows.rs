@@ -165,25 +165,20 @@ impl JffState {
             // the keyboard still takes it in.
             let maximized = self.desk.mode_of(|w| is_window_for(w, root)) == WindowMode::Maximized;
             tracing::debug!("first buffer of a window that is not floating: maximized={maximized}");
+            // `restore-apps` knows where it was, like for a floating one below.
+            if !dialog && !self.zones_is_member(root) && !self.session_is_restored(root) {
+                if let Some((target, place)) = self.app_restore_send(root) {
+                    if self.app_restore_shown(&toplevel, &target, &place) {
+                        return;
+                    }
+                }
+            }
             if maximized && !self.zones_is_member(root) {
                 let window = self
                     .desk
                     .find_by(|w| is_window_for(w, root))
                     .map(|entry| entry.window.clone());
                 if let Some(window) = window {
-                    // `restore-apps` knows where it was, like for a floating one below.
-                    let place = (!dialog && !self.session_is_restored(root))
-                        .then(|| self.app_restore_send(root))
-                        .flatten();
-                    if let Some((target, place)) = place {
-                        let name = &place.container;
-                        if !name.is_empty() && self.app_restore_open(root, &window, &target, name) {
-                            if place.maximized {
-                                self.set_mode(&toplevel, WindowMode::Maximized);
-                            }
-                            return;
-                        }
-                    }
                     // A window a `container-template` started goes to its container first.
                     if let Some((rule, name)) = self.template_claim(root) {
                         if self.open_in_named_container(&window, &rule, &name) {
@@ -234,12 +229,14 @@ impl JffState {
         // about the monitor and workspace gives way, the rest of it stays.
         let mut restore_named: Option<(WindowRule, String)> = None;
         let mut restore_maximized = false;
+        let mut restore_place = None;
         if restored.is_none() && !dialog && !zoned {
             if let Some((target, place)) = self.app_restore_send(root) {
                 restore_maximized = place.maximized;
                 if !place.container.is_empty() {
-                    restore_named = Some((target, place.container));
+                    restore_named = Some((target, place.container.clone()));
                 }
+                restore_place = Some(place);
                 if let Some(rule) = rule.as_mut() {
                     rule.output = None;
                     rule.workspace = None;
@@ -295,11 +292,15 @@ impl JffState {
                 self.open_in_named_container(window, rule, name)
             };
             if opened {
-                if restore_maximized {
-                    self.set_mode(&toplevel, WindowMode::Maximized);
+                if let Some(place) = restore_place.filter(|_| from_restore) {
+                    self.app_restore_member_mode(&toplevel, &place);
                 }
                 return;
             }
+        }
+        // It was not in a container: it does not join one now either.
+        if restore_place.is_some_and(|place| self.app_restore_frame(&toplevel, &place)) {
+            return;
         }
         // `layout-rule` `tiling` / `tabs`: a plain new window opens inside a container.
         let by_layout = restored.is_none()
