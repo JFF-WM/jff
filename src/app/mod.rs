@@ -11,6 +11,7 @@ use crate::state::JffState;
 pub mod pacing;
 pub mod priority;
 pub mod run;
+pub mod supervise;
 pub mod tty;
 pub mod watchdog;
 pub mod winit;
@@ -43,19 +44,22 @@ impl Backend {
 }
 
 /// winit if a Wayland/X11 session is around, tty otherwise. `JFF_BACKEND=winit|tty` overrides.
+fn uses_winit() -> bool {
+    let nested =
+        std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
+    match std::env::var("JFF_BACKEND").as_deref() {
+        Ok("winit") => true,
+        Ok("tty") => false,
+        _ => nested,
+    }
+}
+
+/// Start the backend [`uses_winit`] says.
 pub fn init(
     handle: &LoopHandle<'static, JffState>,
     config: &Config,
 ) -> anyhow::Result<(Backend, Option<WinitEventLoop>, Vec<Output>)> {
-    let nested =
-        std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
-    let use_winit = match std::env::var("JFF_BACKEND").as_deref() {
-        Ok("winit") => true,
-        Ok("tty") => false,
-        _ => nested,
-    };
-
-    if use_winit {
+    if uses_winit() {
         let (backend, winit_loop, output) = init_winit()?;
         Ok((backend, Some(winit_loop), vec![output]))
     } else {

@@ -241,6 +241,7 @@ impl SessionLockHandler for JffState {
             }
         }
         self.session_lock.locked = true;
+        crate::app::supervise::note_locked(true);
         self.session_lock.confirmation = Some(confirmation);
         // The locker hears "locked" when each of these has shown a frame with only the lock.
         self.session_lock.awaiting = self
@@ -260,6 +261,7 @@ impl SessionLockHandler for JffState {
         }
         tracing::info!("session unlocked");
         self.session_lock.locked = false;
+        crate::app::supervise::note_locked(false);
         self.session_lock.confirmation = None;
         self.session_lock.awaiting.clear();
         self.session_lock.surfaces.clear();

@@ -1,6 +1,7 @@
 //! Watches the main loop from a thread of its own. When the loop stops answering, what the main
-//! thread is doing goes to `freeze.log`, next to `panic.log`. With `end-session-on-deadlock` the
-//! session ends when the main thread waits for a lock nobody will give back.
+//! thread is doing goes to `freeze.log`, next to `panic.log`. With `end-session-on-deadlock` jff
+//! aborts when the main thread waits for a lock nobody will give back, and `supervise` starts it
+//! again.
 //!
 //! Only that ends it. A slow disk, a GPU reset, heavy swapping or a busy loop can also hold the
 //! loop up and then be over: the main thread is not in a futex wait then, or its counters move.
@@ -168,7 +169,7 @@ fn wait_out(main: i32, before: u64) {
         }
         if lock.look(sample) >= END_AFTER && looks > REPORT_AFTER && MAY_END.load(Ordering::Relaxed)
         {
-            note("the main thread waits for a lock nobody gives back, ending the session");
+            note("the main thread waits for a lock nobody gives back, aborting");
             // Leaves a core dump where the system keeps them.
             std::process::abort();
         }

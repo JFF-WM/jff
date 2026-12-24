@@ -76,6 +76,7 @@ mod screenshot_save;
 mod scroll_steps;
 mod startup;
 mod stats;
+mod supervise;
 mod suspend;
 mod swipe;
 mod tab_strip;

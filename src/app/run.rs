@@ -107,6 +107,8 @@ Usage:
 Environment:
   JFF_CONFIG     config file (default: $XDG_CONFIG_HOME/jff/config.kdl, else ~/.config/jff/config.kdl)
   JFF_BACKEND    `winit` or `tty` (default: winit when a Wayland or X11 session is around, else tty)
+  JFF_SUPERVISE  `0`: a crash ends the session, `1`: start again after one when nested too
+                 (default: start again, up to twice a minute, on a monitor)
   JFF_TERMINAL   terminal for `Terminal=true` entries and the terminal action (then TERMINAL, then alacritty)
   JFF_SOCKET     IPC socket `jff msg` talks to (set by the compositor for what it starts)
   RUST_LOG       log filter on stderr (default: info)
@@ -153,6 +155,12 @@ pub fn run() -> anyhow::Result<()> {
         std::process::exit(check_config(&args[2..]));
     }
 
+    // On a monitor this process only watches the compositor, see `supervise`.
+    if super::supervise::wanted() {
+        std::process::exit(super::supervise::run(&args[1..])?);
+    }
+    let started_again = super::supervise::adopt();
+
     // Before the logger and anything that starts a thread: they inherit this priority.
     let priority = crate::app::priority::raise();
     crate::logging::init();
@@ -161,6 +169,10 @@ pub fn run() -> anyhow::Result<()> {
     crate::app::priority::log(priority);
     // Apps an earlier jff froze and did not get to thaw (it crashed): before anything starts.
     crate::feature::freeze::thaw_stale();
+
+    if started_again {
+        tracing::warn!("started again after a crash");
+    }
 
     let mut event_loop: EventLoop<JffState> = EventLoop::try_new()?;
     let display: Display<JffState> = Display::new()?;
@@ -237,6 +249,13 @@ pub fn run() -> anyhow::Result<()> {
     // wp_drm_lease_device_v1 needs the display, which the backend was made without
     if let super::Backend::Tty(tty) = &mut state.backend {
         tty.init_leasing(&state.display_handle);
+    }
+    if started_again {
+        let log = panic_log_path();
+        state.show_error(
+            "jff crashed and was started again",
+            &format!("If it left a message, it is in {}", log.display()),
+        );
     }
     if let Some(why) = startup_error {
         state.show_error("Config error, using defaults", &why);
