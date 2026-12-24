@@ -7,6 +7,7 @@
 mod app;
 mod object;
 mod protocols;
+mod sync;
 mod wire;
 
 use std::io::Write;

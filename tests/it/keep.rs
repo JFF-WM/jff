@@ -1,11 +1,13 @@
 //! `jff-keep` between a bare app and two bare compositors, one after the other.
 
-use std::io::{ErrorKind, Read, Write};
-use std::os::fd::OwnedFd;
+use std::io::{ErrorKind, IoSlice, Read, Write};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::Duration;
+
+use rustix::net::{sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 
 const DISPLAY: u32 = 1;
 
@@ -56,6 +58,23 @@ impl Peer {
         self.0.write_all(&bytes).unwrap();
     }
 
+    /// A request with only a new id and an fd.
+    fn send_fd(&mut self, id: u32, opcode: u16, new: u32, fd: &OwnedFd) {
+        let words = [id, 12 << 16 | u32::from(opcode), new];
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_ne_bytes()).collect();
+        let fds = [fd.as_fd()];
+        let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut control = SendAncillaryBuffer::new(&mut space);
+        control.push(SendAncillaryMessage::ScmRights(&fds));
+        sendmsg(
+            &self.0,
+            &[IoSlice::new(&bytes)],
+            &mut control,
+            SendFlags::empty(),
+        )
+        .unwrap();
+    }
+
     fn word(&mut self) -> std::io::Result<u32> {
         let mut bytes = [0; 4];
         self.0.read_exact(&mut bytes)?;
@@ -84,12 +103,19 @@ impl Peer {
 
     /// As jff: take jff-keep's own registry and sync, and offer wl_compositor as `name`.
     fn greet(&mut self, name: u32) {
+        self.greet_with(name, &["wl_compositor"]);
+    }
+
+    /// As `greet`, `globals` get the names from `name` on.
+    fn greet_with(&mut self, name: u32, globals: &[&str]) {
         let registry = self.expect(DISPLAY, 1)[0];
         let listed = self.expect(DISPLAY, 0)[0];
-        let mut global = vec![name];
-        global.extend(string("wl_compositor"));
-        global.push(6);
-        self.send(registry, 0, &global);
+        for (name, iface) in (name..).zip(globals) {
+            let mut global = vec![name];
+            global.extend(string(iface));
+            global.push(1);
+            self.send(registry, 0, &global);
+        }
         self.send(listed, 0, &[0]);
         self.send(DISPLAY, 1, &[listed]);
     }
@@ -155,6 +181,78 @@ fn an_app_gets_its_objects_back_from_the_next_jff() {
     second.greet(30);
     let surface = check_surface(&mut second, 30);
     assert_eq!(second.next().unwrap().0, surface);
+}
+
+/// What jff is asked for between two commits of the surface, as interface-free opcodes.
+fn until_commit(jff: &mut Peer, surface: u32) -> Vec<Message> {
+    let mut all = Vec::new();
+    loop {
+        let message = jff.next().unwrap();
+        if message.0 == surface && message.1 == 6 {
+            return all;
+        }
+        all.push(message);
+    }
+}
+
+#[test]
+fn the_picture_comes_back_with_its_sync_points() {
+    const GLOBALS: [&str; 3] = [
+        "wl_compositor",
+        "wp_linux_drm_syncobj_manager_v1",
+        "wp_single_pixel_buffer_manager_v1",
+    ];
+    let (keep, mut app, jff) = keep("sync");
+    let mut first = Peer::new(jff.accept().unwrap().0);
+    first.byte();
+    first.greet_with(7, &GLOBALS);
+    app.send(DISPLAY, 1, &[2]);
+    for (id, iface) in (3..).zip(GLOBALS) {
+        let mut bind = vec![app.expect(2, 0)[0]];
+        bind.extend(string(iface));
+        bind.extend([1, id]);
+        app.send(2, 0, &bind);
+    }
+    // The surface, its sync object, a timeline and a buffer.
+    app.send(3, 0, &[6]);
+    app.send(4, 1, &[7, 6]);
+    let fd = OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
+    app.send_fd(4, 2, 8, &fd);
+    app.send(5, 1, &[9, 1, 2, 3, 4]);
+    for point in [10, 20] {
+        app.send(6, 1, &[9, 0, 0]);
+        app.send(7, 1, &[8, 1, point]);
+        app.send(7, 2, &[8, 1, point + 1]);
+        app.send(6, 6, &[]);
+    }
+    // The app needs no timeline object any more, only its points.
+    app.send(8, 0, &[]);
+    let mut commits = 0;
+    while commits < 2 {
+        let (_, opcode, words) = first.next().unwrap();
+        commits += u32::from(opcode == 6 && words.is_empty());
+    }
+
+    drop(jff);
+    drop(first);
+    std::fs::remove_file(keep.1.join("jff")).unwrap();
+    let jff = UnixListener::bind(keep.1.join("jff")).unwrap();
+    let mut second = Peer::new(jff.accept().unwrap().0);
+    second.byte();
+    second.greet_with(30, &GLOBALS);
+    let mut made = Vec::new();
+    for _ in GLOBALS {
+        made.push(*second.next().unwrap().2.last().unwrap());
+    }
+    let surface = second.expect(made[0], 0)[0];
+    let sync = second.expect(made[1], 1)[0];
+    let all = until_commit(&mut second, surface);
+    let points: Vec<_> = all.iter().filter(|message| message.0 == sync).collect();
+    assert_eq!(points.len(), 2, "{all:?}");
+    assert_eq!((points[0].1, &points[0].2[1..]), (1, &[1, 20][..]));
+    assert_eq!((points[1].1, &points[1].2[1..]), (2, &[1, 21][..]));
+    let timeline = points[0].2[0];
+    assert!(all.contains(&(made[1], 2, vec![timeline])), "{all:?}");
 }
 
 #[test]

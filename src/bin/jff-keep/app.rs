@@ -1,6 +1,7 @@
 //! One app: its connection, the one to jff behind it, and the way back after jff died.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -14,12 +15,15 @@ use wayland_client::backend::protocol::Interface;
 
 use crate::object::{replace, Args, Object, Ref, Request};
 use crate::protocols;
+use crate::sync::{self, Point, Points};
 use crate::wire::{message, Arg, Message, Wire};
 
 /// Ids from here on are made by the compositor.
 const SERVER_IDS: u32 = 0xff00_0000;
 /// How long an app is held without a jff.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// The lifetime of a pointer constraint that ends with its first use.
+const ONESHOT: u32 = 1;
 const RETRY: Duration = Duration::from_millis(50);
 
 /// The connection to one jff.
@@ -298,7 +302,8 @@ impl App {
                 self.make(&made.context("no object")?);
                 return Ok(());
             }
-            ("xdg_wm_base", "get_xdg_surface") => {
+            ("xdg_wm_base", "get_xdg_surface")
+            | ("wp_linux_drm_syncobj_manager_v1", "get_surface") => {
                 if let (Some(new), Some(Arg::Object(Some(surface)))) = (&made, request.args.get(1))
                 {
                     *new.shell.surface.borrow_mut() = Rc::downgrade(surface);
@@ -317,6 +322,14 @@ impl App {
                 surface_request(&object, &request);
                 if object.surface.waiting.get() && matches!(name, "attach" | "commit") {
                     return Ok(());
+                }
+            }
+            ("wp_linux_drm_syncobj_surface_v1", "set_acquire_point" | "set_release_point") => {
+                if let Some(surface) = object.shell.surface.borrow().upgrade() {
+                    surface.surface.set_point(&object, &request);
+                    if surface.surface.waiting.get() {
+                        return Ok(());
+                    }
                 }
             }
             _ if made.is_none() => object.remember(request.clone()),
@@ -524,6 +537,19 @@ impl App {
             }
             ("wl_keyboard" | "wl_pointer", "leave") => {
                 object.focus.take();
+            }
+            ("zwp_locked_pointer_v1", "unlocked") | ("zwp_confined_pointer_v1", "unconfined") => {
+                // One for a single time is used up, and would only be in the way.
+                let once = object
+                    .made_by
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(_, request)| {
+                        matches!(request.args.last(), Some(Arg::Word(ONESHOT)))
+                    });
+                if once {
+                    object.made_by.take();
+                }
             }
             ("zwp_linux_buffer_params_v1", "created") => {
                 if let Some(buffer) = &made {
@@ -750,6 +776,9 @@ impl App {
             }
         }
         self.release_buffers(&alive);
+        for object in alive.iter().filter(|object| object.is("wl_surface")) {
+            self.release_points(object);
+        }
         self.drop_revived();
     }
 
@@ -762,6 +791,7 @@ impl App {
             take_serial(window, serial);
             self.call(window, "ack_configure", vec![Arg::Word(serial)]);
             self.show(&surface);
+            self.release_points(&surface);
             self.drop_revived();
         }
     }
@@ -769,6 +799,10 @@ impl App {
     fn show(&mut self, surface: &Ref) {
         if surface.surface.committed.get() {
             self.apply(surface, true);
+            let points = surface.surface.points.borrow().clone();
+            if !points.is_none_or(|points| self.send_points(&points)) {
+                surface.surface.end_points();
+            }
             self.call(surface, "commit", Args::new());
             for frame in surface.surface.frames.take() {
                 self.answer(&frame);
@@ -779,7 +813,35 @@ impl App {
         for request in &pending {
             self.send_jff(surface, request);
         }
+        let points = surface.surface.next_points.borrow().clone();
+        if let Some(points) = points {
+            self.send_points(&points);
+        }
         self.damage(surface);
+    }
+
+    /// Whether this jff takes them.
+    fn send_points(&mut self, points: &Points) -> bool {
+        if !points.owner.alive.get() || !points.owner.in_jff() {
+            return false;
+        }
+        for (name, point) in [
+            ("set_acquire_point", &points.acquire),
+            ("set_release_point", &points.release),
+        ] {
+            if let Some(point) = point {
+                self.call(&points.owner, name, point.args());
+            }
+        }
+        true
+    }
+
+    /// As `release_buffers`, for explicit sync: no jff will see these pictures again.
+    fn release_points(&mut self, surface: &Ref) {
+        let points: Vec<Point> = surface.surface.earlier.take().into();
+        if let Err(err) = sync::release(&points) {
+            let _ = writeln!(std::io::stderr(), "jff-keep: explicit sync: {err}");
+        }
     }
 
     fn apply(&mut self, surface: &Ref, picture: bool) {
@@ -833,7 +895,10 @@ impl App {
             .filter(|object| {
                 matches!(
                     object.iface.name,
-                    "wl_shm_pool" | "zwp_linux_buffer_params_v1" | "wl_region"
+                    "wl_shm_pool"
+                        | "zwp_linux_buffer_params_v1"
+                        | "wl_region"
+                        | "wp_linux_drm_syncobj_timeline_v1"
                 )
             })
             .cloned()
@@ -864,7 +929,11 @@ fn surface_request(object: &Ref, request: &Request) {
         }
         "commit" => {
             surface.committed.set(true);
-            for request in surface.pending.take() {
+            let pending = surface.pending.take();
+            if pending.iter().any(|request| request.name == "attach") {
+                surface.next_picture();
+            }
+            for request in pending {
                 replace(&mut surface.current.borrow_mut(), request);
             }
         }

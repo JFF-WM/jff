@@ -6,6 +6,7 @@ use std::rc::{Rc, Weak};
 
 use wayland_client::backend::protocol::Interface;
 
+use crate::sync::{Point, Points};
 use crate::wire::Arg;
 
 pub type Ref = Rc<Object>;
@@ -51,11 +52,53 @@ pub struct Surface {
     pub frames: RefCell<Vec<Ref>>,
     /// Back in jff, but its window has no first configure yet.
     pub waiting: Cell<bool>,
+    pub next_points: RefCell<Option<Points>>,
+    pub points: RefCell<Option<Points>>,
+    /// When the pictures before the current one are free, the latest last.
+    pub earlier: RefCell<VecDeque<Point>>,
+}
+
+/// An app has no more pictures than this for one surface.
+const PICTURES: usize = 16;
+
+impl Surface {
+    /// Explicit sync for the next commit, from `owner`.
+    pub fn set_point(&self, owner: &Ref, request: &Request) {
+        let mut next = self.next_points.borrow_mut();
+        let next = next.get_or_insert_with(|| Points {
+            owner: owner.clone(),
+            acquire: None,
+            release: None,
+        });
+        match request.name {
+            "set_acquire_point" => next.acquire = Point::of(request),
+            _ => next.release = Point::of(request),
+        }
+    }
+
+    /// A commit brought a new picture.
+    pub fn next_picture(&self) {
+        self.end_points();
+        *self.points.borrow_mut() = self.next_points.take();
+    }
+
+    /// The points of the current picture mean nothing to jff any more.
+    pub fn end_points(&self) {
+        let before = self.points.take();
+        if let Some(release) = before.and_then(|points| points.release) {
+            let mut earlier = self.earlier.borrow_mut();
+            earlier.push_back(release);
+            if earlier.len() > PICTURES {
+                earlier.pop_front();
+            }
+        }
+    }
 }
 
 /// What an `xdg_surface` needs.
 #[derive(Default)]
 pub struct Shell {
+    /// Its `wl_surface`, a `wp_linux_drm_syncobj_surface_v1` has one too.
     pub surface: RefCell<Weak<Object>>,
     /// Configures of this jff the app has not acknowledged.
     pub serials: RefCell<VecDeque<u32>>,
