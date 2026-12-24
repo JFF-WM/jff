@@ -237,15 +237,15 @@ impl JffState {
     }
 
     /// The pid and pidfs id of the process behind the window of `surface`, for the list
-    /// `restore-apps` keeps. `None` for Xwayland windows (the client is xwayland-satellite), and
-    /// when the kernel has no unique pidfd ids.
+    /// `restore-apps` keeps. For Xwayland windows it is that of xwayland-satellite, `None` when
+    /// that has no `keep-alive`. Also `None` when the kernel has no unique pidfd ids.
     pub(crate) fn window_process_identity(&self, surface: &WlSurface) -> Option<(u32, u64)> {
         if !pidfs_supported() {
             return None;
         }
         let client = surface.client()?;
         let pid = self.client_pid(&client)?;
-        if self.close_watch.is_protected(pid) {
+        if self.close_watch.is_protected(pid) && !self.app_restore.x11_kept {
             return None;
         }
         let id = match client.get_data::<ClientState>()?.pidfd.as_ref() {

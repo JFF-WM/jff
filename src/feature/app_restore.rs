@@ -95,6 +95,8 @@ struct Assigned {
 
 #[derive(Default)]
 pub struct AppRestore {
+    /// X11 apps live on when jff dies, as long as the satellite does.
+    pub(crate) x11_kept: bool,
     /// What the file says now (what was last written, or read at startup).
     saved: Vec<Placement>,
     /// What the last session left, as read at startup.

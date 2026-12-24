@@ -861,6 +861,11 @@ cursor {
 //     match process="kitty"
 //     keep-alive
 // }
+// X11 apps all go through one program, so one rule keeps them all: Steam and its games too.
+// window-rule {
+//     match process="xwayland-satellite"
+//     keep-alive
+// }
 
 // A rule with only a tag: names the window, and the rules below can match it.
 // window-rule {
