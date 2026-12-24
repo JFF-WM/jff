@@ -12,6 +12,7 @@ mod border;
 mod brightness;
 mod capture_color;
 mod cast_frame;
+mod clients;
 mod clipboard;
 mod color_font;
 mod color_management;

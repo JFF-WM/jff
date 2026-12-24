@@ -990,7 +990,7 @@ impl JffState {
     }
 
     fn add_client(&mut self, stream: std::os::unix::net::UnixStream, data: ClientState) {
-        if let Err(err) = self.display_handle.insert_client(stream, Arc::new(data)) {
+        if let Err(err) = connect_client(&mut self.display_handle, stream, data) {
             tracing::warn!("error inserting client: {err}");
         }
     }
@@ -1119,7 +1119,7 @@ pub fn is_sandboxed(client: &Client) -> bool {
 }
 
 /// Every client that is connected right now. jff makes all the connections itself, so it keeps
-/// this list from `ClientData` instead of asking the backend to walk libwayland's client list
+/// this list in [`connect_client`] and `ClientData` instead of asking the backend to walk libwayland's client list
 /// (`Handle::with_all_clients`), which loops forever in libwayland-server's
 /// `wl_client_get_destroy_listener` when a monitor is unplugged.
 static CONNECTED_CLIENTS: std::sync::LazyLock<std::sync::Mutex<HashSet<ClientId>>> =
@@ -1133,14 +1133,22 @@ pub fn connected_clients() -> HashSet<ClientId> {
         .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
 }
 
-impl ClientData for ClientState {
-    fn initialized(&self, client_id: ClientId) {
-        CONNECTED_CLIENTS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(client_id);
-    }
+/// Make `stream` a client. Every client has to come through here to be among
+/// [`connected_clients`]: libwayland's backend never calls `ClientData::initialized`.
+pub fn connect_client(
+    handle: &mut DisplayHandle,
+    stream: std::os::unix::net::UnixStream,
+    data: ClientState,
+) -> std::io::Result<Client> {
+    let client = handle.insert_client(stream, Arc::new(data))?;
+    CONNECTED_CLIENTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(client.id());
+    Ok(client)
+}
 
+impl ClientData for ClientState {
     fn disconnected(&self, client_id: ClientId, _reason: DisconnectReason) {
         CONNECTED_CLIENTS
             .lock()

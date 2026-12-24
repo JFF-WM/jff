@@ -208,7 +208,7 @@ impl SecurityContextHandler for JffState {
                     start: Some(crate::feature::startup::ClientStart::of(&stream)),
                     ..ClientState::default()
                 };
-                if let Err(err) = state.display_handle.insert_client(stream, Arc::new(data)) {
+                if let Err(err) = connect_client(&mut state.display_handle, stream, data) {
                     tracing::warn!("error inserting sandboxed client: {err}");
                 }
             });
