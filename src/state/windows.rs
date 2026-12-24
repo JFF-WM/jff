@@ -171,6 +171,19 @@ impl JffState {
                     .find_by(|w| is_window_for(w, root))
                     .map(|entry| entry.window.clone());
                 if let Some(window) = window {
+                    // `restore-apps` knows where it was, like for a floating one below.
+                    let place = (!dialog && !self.session_is_restored(root))
+                        .then(|| self.app_restore_send(root))
+                        .flatten();
+                    if let Some((target, place)) = place {
+                        let name = &place.container;
+                        if !name.is_empty() && self.app_restore_open(root, &window, &target, name) {
+                            if place.maximized {
+                                self.set_mode(&toplevel, WindowMode::Maximized);
+                            }
+                            return;
+                        }
+                    }
                     // A window a `container-template` started goes to its container first.
                     if let Some((rule, name)) = self.template_claim(root) {
                         if self.open_in_named_container(&window, &rule, &name) {
@@ -222,23 +235,10 @@ impl JffState {
         let mut restore_named: Option<(WindowRule, String)> = None;
         let mut restore_maximized = false;
         if restored.is_none() && !dialog && !zoned {
-            if let Some(place) = self.app_restore_place(root) {
-                let target = WindowRule {
-                    output: (!place.output.is_empty())
-                        .then(|| crate::config::RuleOutput::Named(place.output.clone())),
-                    workspace: place.workspace,
-                    ..WindowRule::default()
-                };
-                tracing::info!(
-                    "restore-apps: {:?} goes to workspace {:?} on {:?}",
-                    place.app_id,
-                    place.workspace,
-                    place.output
-                );
-                self.apply_rule_monitor_and_workspace(root, &target);
+            if let Some((target, place)) = self.app_restore_send(root) {
                 restore_maximized = place.maximized;
                 if !place.container.is_empty() {
-                    restore_named = Some((target.clone(), place.container.clone()));
+                    restore_named = Some((target, place.container));
                 }
                 if let Some(rule) = rule.as_mut() {
                     rule.output = None;

@@ -32,7 +32,7 @@ use smithay::desktop::Window;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::IsAlive;
 
-use crate::config::Action;
+use crate::config::{Action, RuleOutput, WindowRule};
 use crate::desk::{ContainerId, WindowId};
 use crate::feature::app_index::AppIndex;
 use crate::feature::osd::toplevel_names;
@@ -258,7 +258,7 @@ impl JffState {
     /// The place saved for the next window of `root`'s app, when the restore has one. Takes it:
     /// the next window of the app gets the next place. Called once for a window, when it first
     /// shows.
-    pub(crate) fn app_restore_place(&mut self, root: &WlSurface) -> Option<Placement> {
+    fn app_restore_place(&mut self, root: &WlSurface) -> Option<Placement> {
         if !self.config.restore_apps() {
             return None;
         }
@@ -289,6 +289,25 @@ impl JffState {
             refit: false,
         });
         Some(place)
+    }
+
+    /// Send the window of `root` to the monitor and workspace of its saved place, if it has one.
+    /// Returns those as a rule, and the place: its container and mode are up to the caller.
+    pub(crate) fn app_restore_send(&mut self, root: &WlSurface) -> Option<(WindowRule, Placement)> {
+        let place = self.app_restore_place(root)?;
+        let target = WindowRule {
+            output: (!place.output.is_empty()).then(|| RuleOutput::Named(place.output.clone())),
+            workspace: place.workspace,
+            ..WindowRule::default()
+        };
+        tracing::info!(
+            "restore-apps: {:?} goes to workspace {:?} on {:?}",
+            place.app_id,
+            place.workspace,
+            place.output
+        );
+        self.apply_rule_monitor_and_workspace(root, &target);
+        Some((target, place))
     }
 
     /// The window `root` has joined container `name`, which the restore is rebuilding: lay the
