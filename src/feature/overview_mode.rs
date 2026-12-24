@@ -125,6 +125,9 @@ const GLASS_RIM_WIDTH: i32 = 8;
 const GLASS_PAD: i32 = 7;
 /// Height of the title bar on top of each window.
 const GLASS_BAR: i32 = 32;
+/// The largest app icon on a tab card, and how far it is from the corner.
+const CARD_ICON: i32 = 26;
+const CARD_ICON_INSET: i32 = 5;
 /// Most painted title bars remembered.
 const MAX_BARS: usize = 64;
 const GLASS_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
@@ -369,6 +372,26 @@ struct Group {
     leaves: Vec<(Window, Rect)>,
     /// The window a click on the cell (and not on a window in it) selects.
     focused: Window,
+    /// How many tabs it shows and whether they go on the right. `None`: not tabbed, or alone.
+    tabs: Option<(usize, bool)>,
+}
+
+impl Group {
+    /// The window and the tab cards of a tabbed container in the glass style, in its `cell`.
+    fn tab_column(&self, cell: Thumb) -> Option<(Thumb, Vec<Rect>)> {
+        let (count, right) = self.tabs?;
+        let (_, (_, _, w, h)) = self.leaves.iter().find(|(leaf, _)| *leaf == self.focused)?;
+        let labelled = !self.label.is_empty();
+        let room = container_view::leaf_thumbs(cell, self.area, &[self.area], labelled);
+        let room = layout::grow(room.first()?.rect(), -GLASS_PAD);
+        Some(overview::tab_column(
+            room,
+            (*w, *h),
+            GLASS_BAR,
+            count,
+            right,
+        ))
+    }
 }
 
 /// A container's cell for one frame of the overview, in the shared space.
@@ -572,6 +595,15 @@ struct TabThumb {
     clip: Option<(Rect, i32)>,
 }
 
+/// A tab beside its floating window, in the glass style. Its picture is in `TabStripPlan::thumbs`.
+struct TabCard {
+    rect: Rect,
+    radius: i32,
+    /// The outline: of the tab shown, or the one under the pointer.
+    mark: Option<[f32; 4]>,
+    badge: Option<MemoryRenderBuffer>,
+}
+
 /// The strip of a tabbed container in its cell.
 struct TabStripPlan {
     picture: MemoryRenderBuffer,
@@ -584,6 +616,10 @@ struct TabStripPlan {
     /// Below 1.0 while the overview opens or closes, for a container the desk does not draw
     /// because the focused one is in front of it (see `OverviewPlan::behind_container`).
     alpha: f32,
+    /// The same for `picture` alone, which gives way to `cards`.
+    picture_alpha: f32,
+    /// What the strip turns into in the glass style.
+    cards: Vec<TabCard>,
 }
 
 /// The title bar of a floating window.
@@ -1242,6 +1278,14 @@ impl JffState {
                 area,
                 leaves,
                 focused,
+                tabs: container
+                    .tabs()
+                    .map(|tabs| {
+                        let right =
+                            tabs.position == crate::primitives::tab_strip::TabPosition::Right;
+                        (self.desk.tab_members(container.id()).len(), right)
+                    })
+                    .filter(|(count, _)| *count > 1),
             });
         }
         groups
@@ -1664,8 +1708,11 @@ fn overview_arrangement(
                 let rects: Vec<Rect> = group.leaves.iter().map(|(_, rect)| *rect).collect();
                 let inside =
                     container_view::leaf_thumbs(slot, group.area, &rects, !group.label.is_empty());
+                let column = group.tab_column(slot).filter(|_| ov.glass());
                 for ((leaf, _), thumb) in group.leaves.iter().zip(inside) {
-                    let thumb = if ov.glass() {
+                    let thumb = if let Some((window, _)) = &column {
+                        *window
+                    } else if ov.glass() {
                         overview::framed(thumb, GLASS_PAD, GLASS_BAR)
                     } else {
                         thumb

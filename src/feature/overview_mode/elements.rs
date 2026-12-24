@@ -410,8 +410,15 @@ fn container_cell_elements(
         if strip.alpha <= 0.0 {
             continue;
         }
+        for card in &strip.cards {
+            card_badge_elements(renderer, plan, card, origin, out);
+        }
         for thumb in &strip.thumbs {
             tab_thumb_elements(renderer, thumb, origin, plan.radius, strip.alpha, out);
+        }
+        card_elements(renderer, plan, &strip.cards, origin, out);
+        if strip.picture_alpha <= 0.0 {
+            continue;
         }
         // The picture is drawn at its own size and shrunk or grown by a rescale element: a
         // memory element given a size has its damage in picture pixels, so only a part of the
@@ -423,7 +430,7 @@ fn container_cell_elements(
             &strip.picture,
             // 1.0 for a strip the desk shows: it is there at full strength when the animation
             // begins and ends.
-            Some(strip.alpha),
+            Some(strip.picture_alpha),
             None,
             None,
             Kind::Unspecified,
@@ -742,6 +749,85 @@ fn glass_elements(
             .map(JffElement::Ring),
         );
     }
+    for i in (0..plan.thumbs.len()).filter(|i| drawn(*i)) {
+        let (rect, radius) = place(i);
+        out.extend(floating_shadow(renderer, rect, radius, shown));
+    }
+}
+
+/// The app icon in the bottom left corner of a tab card. Only on one with room for it.
+fn card_badge_elements(
+    renderer: &mut GlesRenderer,
+    plan: &OverviewPlan,
+    card: &TabCard,
+    origin: Point<i32, Logical>,
+    out: &mut Vec<JffElement>,
+) {
+    let (x, y, _, height) = card.rect;
+    let side = (height * 3 / 10).min(CARD_ICON);
+    let Some(badge) = card.badge.as_ref().filter(|_| side >= 12) else {
+        return;
+    };
+    let zoom = f64::from(side) / f64::from(search_ui::BADGE_BODY);
+    let margin = (f64::from(search_ui::BADGE_MARGIN) * zoom).round() as i32;
+    let corner = Point::<i32, Physical>::from((
+        x + CARD_ICON_INSET - margin - origin.x,
+        y + height - CARD_ICON_INSET - side - margin - origin.y,
+    ));
+    match MemoryRenderBufferRenderElement::from_buffer(
+        &mut *renderer,
+        corner.to_f64(),
+        badge,
+        Some(bar_alpha(plan)),
+        None,
+        None,
+        Kind::Unspecified,
+    ) {
+        Ok(element) => out.push(JffElement::ScaledMemory(
+            RescaleRenderElement::from_element(element, corner, zoom),
+        )),
+        Err(err) => tracing::warn!("error drawing an app icon on a tab: {err:?}"),
+    }
+}
+
+/// What makes the tab cards float like the windows do: the outlines, then the shadows.
+fn card_elements(
+    renderer: &mut GlesRenderer,
+    plan: &OverviewPlan,
+    cards: &[TabCard],
+    origin: Point<i32, Logical>,
+    out: &mut Vec<JffElement>,
+) {
+    let shown = plan.cell_alpha.clamp(0.0, 1.0);
+    if shown <= 0.01 {
+        return;
+    }
+    let place = |card: &TabCard| {
+        let (x, y, w, h) = card.rect;
+        Rectangle::<i32, Logical>::new((x - origin.x, y - origin.y).into(), (w, h).into())
+    };
+    for card in cards {
+        if let Some([r, g, b, a]) = card.mark {
+            let (rect, color) = (place(card), [r, g, b, a * shown]);
+            let still = RingMotion::default();
+            out.extend(
+                soft_ring(renderer, rect, 2, card.radius, color, still).map(JffElement::Ring),
+            );
+        }
+    }
+    for card in cards {
+        out.extend(floating_shadow(renderer, place(card), card.radius, shown));
+    }
+}
+
+/// The shadow under a floating rectangle, with the thin light edge around it.
+fn floating_shadow(
+    renderer: &mut GlesRenderer,
+    rect: Rectangle<i32, Logical>,
+    radius: i32,
+    alpha: f32,
+) -> Option<JffElement> {
+    let faded = |[r, g, b, a]: [f32; 4]| [r, g, b, a * alpha];
     let shadow = RingMotion {
         color2: faded(GLASS_SHADOW),
         phase: GLASS_SHADOW_DROP,
@@ -750,12 +836,7 @@ fn glass_elements(
         margin: GLASS_SHADOW_REACH,
         paper: false,
     };
-    for i in (0..plan.thumbs.len()).filter(|i| drawn(*i)) {
-        let (rect, radius) = place(i);
-        out.extend(
-            soft_ring(renderer, rect, 1, radius, faded(GLASS_EDGE), shadow).map(JffElement::Ring),
-        );
-    }
+    soft_ring(renderer, rect, 1, radius, faded(GLASS_EDGE), shadow).map(JffElement::Ring)
 }
 
 /// The cells of the containers: the name in front, then the outline, then the fill, all behind

@@ -492,3 +492,29 @@ fn a_title_does_not_repeat_the_app_name() {
     assert_eq!(bar_title("Files", "My Files"), "My Files");
     assert_eq!(bar_title("", " notes.txt "), "notes.txt");
 }
+
+#[test]
+fn the_tabs_stand_beside_their_window_level_with_its_title_bar() {
+    use jff_wm::primitives::overview_grid::tab_column;
+    let room = (100, 200, 640, 380);
+    for right in [false, true] {
+        for count in [2, 3, 12] {
+            let (window, cards) = tab_column(room, (1600, 900), 32, count, right);
+            let (x, y, w, h) = window.rect();
+            assert_eq!(cards.len(), count);
+            assert_eq!(cards[0].1, y - 32);
+            for card in &cards {
+                let gap = if right {
+                    card.0 - (x + w)
+                } else {
+                    x - (card.0 + card.2)
+                };
+                assert!((1..=16).contains(&gap));
+                assert!(card.0 >= 100 && card.0 + card.2 <= 740);
+                assert!(card.1 + card.3 <= y + h, "{count} tabs");
+            }
+            assert!((f64::from(w) / f64::from(h) - 16.0 / 9.0).abs() < 0.02);
+            assert!(cards.windows(2).all(|two| two[0].1 + two[0].3 < two[1].1));
+        }
+    }
+}

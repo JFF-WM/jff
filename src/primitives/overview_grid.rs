@@ -189,6 +189,48 @@ pub fn framed(slot: Thumb, pad: i32, bar: i32) -> Thumb {
     }
 }
 
+/// Room between the cards of a [`tab_column`], and between them and the window.
+const CARD_GAP: i32 = 14;
+
+/// A tabbed container whose windows float: the window shown, `size` px on the desk, in the
+/// middle of `room` with `bar` px above it, and beside it a card with its shape for each of the
+/// `count` tabs, level with the title bar. The cards go on the `right`, or else on the left.
+pub fn tab_column(
+    room: Rect,
+    size: Size,
+    bar: i32,
+    count: usize,
+    right: bool,
+) -> (Thumb, Vec<Rect>) {
+    let n = i32::try_from(count).unwrap_or(i32::MAX);
+    let width = (room.2 / 4).clamp(1, 220);
+    let side = width + CARD_GAP;
+    let (w, h) = (f64::from(size.0.max(1)), f64::from(size.1.max(1)));
+    let scale = (f64::from((room.2 - side).max(1)) / w)
+        .min(f64::from((room.3 - bar).max(1)) / h)
+        .min(1.0);
+    let shown = (
+        ((w * scale).round() as i32).max(1),
+        ((h * scale).round() as i32).max(1),
+    );
+    let x = room.0 + (room.2 - side - shown.0) / 2;
+    let y = room.1 + (room.3 - bar - shown.1) / 2;
+    let window = Thumb {
+        pos: (if right { x } else { x + side }, y + bar),
+        size: shown,
+        scale,
+    };
+    // They share the height of the window when they don't all fit.
+    let natural = (f64::from(width) * h / w).round() as i32;
+    let gaps = CARD_GAP.saturating_mul(n - 1);
+    let each = natural.min((bar + shown.1 - gaps) / n.max(1)).max(1);
+    let x = if right { x + shown.0 + CARD_GAP } else { x };
+    let cards = (0..n)
+        .map(|i| (x, y + i * (each + CARD_GAP), width, each))
+        .collect();
+    (window, cards)
+}
+
 /// `thumb` with the title bar `bar` px tall that sits on top of it.
 pub fn with_bar(thumb: Thumb, bar: i32) -> Thumb {
     Thumb {

@@ -129,8 +129,19 @@ impl JffState {
     pub(super) fn overview_tab_hit(&self, p: Point<f64, Logical>) -> Option<Window> {
         use crate::primitives::tab_strip;
         let groups = self.overview_groups();
+        let glass = self.overview.as_ref().is_some_and(Overview::glass);
         for (g, cell) in self.overview_cells(&groups) {
             let group = &groups[g];
+            if glass {
+                let cards = group
+                    .tab_column(cell)
+                    .map_or_else(Vec::new, |(_, cards)| cards);
+                if let Some(index) = tab_strip::tab_at(&cards, (p.x, p.y)) {
+                    let members = self.desk.tab_members(group.id);
+                    return members.get(index).map(|entry| entry.window.clone());
+                }
+                continue;
+            }
             let Some(container) = self.desk.container(group.id) else {
                 continue;
             };
@@ -466,7 +477,8 @@ impl JffState {
                 }
                 let at = pointer.current_location();
                 // A tab of a strip is its own window, not the one its container shows.
-                let hit = if button == BTN_MIDDLE {
+                let glass = self.overview.as_ref().is_some_and(Overview::glass);
+                let hit = if button == BTN_MIDDLE || glass {
                     self.overview_tab_hit(at).or_else(|| self.overview_hit(at))
                 } else {
                     self.overview_hit(at)

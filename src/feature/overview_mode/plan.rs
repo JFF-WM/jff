@@ -502,16 +502,27 @@ impl JffState {
                         );
                     }
                 }
+                let hidden = hidden_containers.contains(&group.id);
+                let alpha = if hidden {
+                    (t as f32).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let (mut cards, mut picture_alpha) = (Vec::new(), alpha);
+                if glass {
+                    // Gone early: it does not end up where the cards do.
+                    picture_alpha *= (1.0 - 3.0 * t as f32).clamp(0.0, 1.0);
+                    (thumbs, cards) =
+                        self.tab_cards(group, *slot, cell, thumbs, pan, style.selection_color);
+                }
                 tab_strips.push(TabStripPlan {
                     picture: buffer.clone(),
                     at: (x + pan, y, thumb.size.0, thumb.size.1),
                     zoom,
                     thumbs,
-                    alpha: if hidden_containers.contains(&group.id) {
-                        (t as f32).clamp(0.0, 1.0)
-                    } else {
-                        1.0
-                    },
+                    alpha,
+                    picture_alpha,
+                    cards,
                 });
             }
         }
@@ -559,6 +570,80 @@ impl JffState {
             plan.title = self.selected_title(&plan);
         }
         Some(plan)
+    }
+
+    /// The tabs of `group` beside its floating window in `cell`, on their way there from
+    /// `desk`, their pictures in the strip on the desk (none in a strip without pictures).
+    /// `carried` is the cell where a drag has it, smaller, or `cell` again.
+    fn tab_cards(
+        &self,
+        group: &Group,
+        cell: Thumb,
+        carried: Thumb,
+        desk: Vec<TabThumb>,
+        pan: i32,
+        color: [f32; 4],
+    ) -> (Vec<TabThumb>, Vec<TabCard>) {
+        let (Some(ov), Some((_, rects))) = (self.overview.as_ref(), group.tab_column(cell)) else {
+            return (Vec::new(), Vec::new());
+        };
+        let t = ov.progress();
+        let factor = carried.scale / cell.scale.max(f64::EPSILON);
+        let small = |length: i32| (f64::from(length) * factor).round() as i32;
+        let corner = small((self.config.radius() * 2 / 3).max(4));
+        let pointer = self.seat.get_pointer().map(|p| p.current_location());
+        let mut thumbs = Vec::new();
+        let mut cards = Vec::new();
+        for (member, rect) in self.desk.tab_members(group.id).iter().zip(rects) {
+            let size = member.window.geometry().size;
+            if size.w <= 0 || size.h <= 0 {
+                continue;
+            }
+            let rect = (
+                carried.pos.0 + small(rect.0 - cell.pos.0) + pan,
+                carried.pos.1 + small(rect.1 - cell.pos.1),
+                small(rect.2).max(1),
+                small(rect.3).max(1),
+            );
+            let scale = f64::from(rect.2) / f64::from(size.w);
+            let end = Thumb {
+                pos: (rect.0, rect.1),
+                size: (rect.2, (f64::from(size.h) * scale).round() as i32),
+                scale,
+            };
+            let from = desk.iter().find(|tab| tab.window == member.window);
+            let (thumb, rect, radius) = match from {
+                Some(from) => {
+                    let (clip, radius) = from.clip.unwrap_or((from.thumb.rect(), 0));
+                    let part =
+                        |a: i32, b: i32| overview::lerp(a.into(), b.into(), t).round() as i32;
+                    let clip = (
+                        part(clip.0, rect.0),
+                        part(clip.1, rect.1),
+                        part(clip.2, rect.2),
+                        part(clip.3, rect.3),
+                    );
+                    let thumb = overview::lerp_thumb(from.thumb, end, t);
+                    (thumb, clip, part(radius, corner))
+                }
+                None => (end, rect, corner),
+            };
+            let hot = pointer.is_some_and(|at| layout::contains(rect, (at.x, at.y)));
+            let shown = member.window == group.focused;
+            let [r, g, b, a] = color;
+            cards.push(TabCard {
+                rect,
+                radius,
+                mark: (hot || shown).then_some([r, g, b, if hot { a } else { a * 0.6 }]),
+                badge: ov.badges.get(&badge_key(&member.window)).cloned(),
+            });
+            thumbs.push(TabThumb {
+                window: member.window.clone(),
+                thumb,
+                clip: Some((rect, radius)),
+            });
+        }
+        (thumbs, cards)
     }
 
     /// The title of the selected thumbnail, painted below its icon. Only that one shows a title:
