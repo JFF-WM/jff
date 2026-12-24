@@ -2933,8 +2933,7 @@ impl JffState {
         }
         let surface = window.toplevel()?.wl_surface();
         let client = surface.client()?;
-        let creds = client.get_credentials(&self.display_handle).ok()?;
-        let pid = u32::try_from(creds.pid).ok()?;
+        let pid = self.client_pid(&client)?;
         window.user_data().insert_if_missing(|| KnownPid(pid));
         Some(pid)
     }
@@ -3111,12 +3110,14 @@ impl JffState {
         }
         for (client, annotations) in self.dbus_annotation.all_client_annotations() {
             // `get_client` takes an object id, not a client id, so ask the backend directly.
-            let pid = self
-                .display_handle
-                .backend_handle()
-                .get_client_credentials(client)
-                .ok()
-                .and_then(|creds| u32::try_from(creds.pid).ok());
+            let backend = self.display_handle.backend_handle();
+            let kept = backend.get_client_data(client.clone()).ok();
+            let kept =
+                kept.and_then(|data| data.downcast_ref::<crate::state::ClientState>()?.kept_pid);
+            let pid = kept.or_else(|| {
+                let creds = backend.get_client_credentials(client).ok()?;
+                u32::try_from(creds.pid).ok()
+            });
             for annotation in annotations {
                 out.push(info(annotation, None, pid));
             }
@@ -3597,7 +3598,7 @@ impl JffState {
 /// private one is created when `create` is set (the compositor) and has to be a real
 /// directory (not a link) of this user with mode exactly 0700 either way, else this is an
 /// error and it is not used. The same code runs on both sides so that they agree on the path.
-fn socket_dir(create: bool) -> anyhow::Result<PathBuf> {
+pub(crate) fn socket_dir(create: bool) -> anyhow::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
         return Ok(PathBuf::from(dir));

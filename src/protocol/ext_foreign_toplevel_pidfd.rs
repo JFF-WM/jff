@@ -244,7 +244,7 @@ impl JffState {
             return None;
         }
         let client = surface.client()?;
-        let pid = u32::try_from(client.get_credentials(&self.display_handle).ok()?.pid).ok()?;
+        let pid = self.client_pid(&client)?;
         if self.close_watch.is_protected(pid) {
             return None;
         }
@@ -265,10 +265,7 @@ impl JffState {
             .map(|entry| &entry.window)
             .find(|w| w.user_data().get::<WindowId>().is_some_and(|w| w.0 == id))?;
         let client = window.toplevel()?.wl_surface().client()?;
-        let pid = client
-            .get_credentials(&self.display_handle)
-            .ok()
-            .and_then(|creds| u32::try_from(creds.pid).ok());
+        let pid = self.client_pid(&client);
         if pid.is_some_and(is_protected) {
             return None;
         }

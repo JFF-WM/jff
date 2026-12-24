@@ -19,6 +19,7 @@ pub mod freeze;
 pub mod gpu_load;
 pub mod hdr_control;
 pub mod icc;
+pub mod keep;
 pub mod key_popup;
 pub mod layout_memory;
 pub mod monitors;

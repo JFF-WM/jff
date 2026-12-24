@@ -838,6 +838,7 @@ pub(super) fn parse_window_rule(node: &KdlNode) -> anyhow::Result<WindowRule> {
             "always-on-top" => rule.always_on_top = flag_value(child)?,
             "sticky" => rule.sticky = flag_value(child)?,
             "live-suggest" => rule.live_suggest = flag_value(child)?,
+            "keep-alive" => rule.keep_alive = flag_value(child)?,
             "content-type" => {
                 rule.content_type = Some(match string_arg(child)?.as_str() {
                     "game" => RuleContentType::Game,
@@ -863,6 +864,11 @@ pub(super) fn parse_window_rule(node: &KdlNode) -> anyhow::Result<WindowRule> {
         });
     } else if scale_aspect.is_some() || scale_filter.is_some() || scale_sharpness.is_some() {
         bail!("scale-aspect, scale-filter and scale-sharpness need a scale-resolution or scale-factor in the same rule");
+    }
+    if rule.keep_alive
+        && (rule.matches.is_empty() || !rule.matches.iter().all(WindowMatch::known_at_connect))
+    {
+        bail!("keep-alive is decided before the app has a window, so its rule needs match process=\"NAME\" and no other match");
     }
     if (rule.csd_blur || rule.csd_opacity.is_some()) && rule.csd_height.is_none() {
         bail!("csd-blur and csd-opacity need a csd-height in the same rule");
@@ -1097,11 +1103,12 @@ pub(super) fn parse_window_match(node: &KdlNode, out: &mut Vec<WindowMatch>) -> 
             "app-id" => WindowMatch::AppId(text()?),
             "title" => WindowMatch::Title(text()?),
             "tag" => WindowMatch::Tag(text()?),
+            "process" => WindowMatch::Process(text()?),
             "dialog" => WindowMatch::Dialog(flag()?),
             "restored" => WindowMatch::Restored(flag()?),
             other => bail!(
-                "unknown match {other:?}: use app-id, title, tag, dialog or restored \
-                 (app-id, title and tag also as not-app-id, not-title, not-tag)"
+                "unknown match {other:?}: use app-id, title, tag, process, dialog or restored \
+                 (the first four also as not-app-id, not-title, not-tag, not-process)"
             ),
         };
         out.push(if negated {

@@ -312,3 +312,42 @@ fn matching_rule_indices_lists_every_rule_that_fits() {
     assert_eq!(config.matching_rule_indices(&facts("b", "t")), vec![1, 2]);
     assert!(config.matching_rule_indices(&facts("c", "u")).is_empty());
 }
+
+#[test]
+fn keep_alive_goes_by_the_process_alone() {
+    let config = Config::parse(
+        "window-rule { match process=\"kitty\"; keep-alive; }\n\
+         window-rule { any { match process=\"foot\"; match process=\"ghostty\" }; keep-alive; }\n\
+         window-rule { match app-id=\"kitty\"; open-centered; }",
+    )
+    .unwrap();
+    assert!(config.keep_alive_for("kitty") && config.keep_alive_for("ghostty"));
+    assert!(!config.keep_alive_for("firefox"));
+    // It leaves the one rule a window gets for its placement alone.
+    let kitty = WindowFacts {
+        process: Some("kitty"),
+        ..facts("kitty", "")
+    };
+    assert!(config.window_rule_for(&kitty).unwrap().centered);
+
+    for body in [
+        "",
+        "match app-id=\"kitty\"",
+        "match process=\"kitty\" title=\"t\"",
+        "any { match process=\"a\"; match app-id=\"b\" }",
+    ] {
+        let text = format!("window-rule {{ {body}; keep-alive }}");
+        assert!(Config::parse(&text).is_err(), "{body}");
+    }
+}
+
+#[test]
+fn any_rule_can_match_the_process() {
+    let config = Config::parse("window-rule { match process=\"mpv\"; always-on-top; }").unwrap();
+    let mpv = WindowFacts {
+        process: Some("mpv"),
+        ..facts("anything", "")
+    };
+    assert!(config.always_on_top_for(&mpv));
+    assert!(!config.always_on_top_for(&facts("mpv", "")));
+}

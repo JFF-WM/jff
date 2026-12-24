@@ -515,6 +515,7 @@ install_jff() {
     install_jff_make || return 1
   else
     step run_install_file "$BINDIR" -Dm755 "$JFF_SRC/target/release/jff" "$BINDIR/jff" || return 1
+    step run_install_file "$BINDIR" -Dm755 "$JFF_SRC/target/release/jff-keep" "$BINDIR/jff-keep" || return 1
     if [ -f "$JFF_SRC/config.example" ]; then
       step run_install_file "$PREFIX/share/jff" -Dm644 "$JFF_SRC/config.example" "$PREFIX/share/jff/config.example" ||
         return 1

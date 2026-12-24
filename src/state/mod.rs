@@ -945,14 +945,48 @@ impl JffState {
     }
 
     pub fn insert_client(&mut self, stream: std::os::unix::net::UnixStream) {
-        let single_output = self.single_output_for(&stream);
-        let data = ClientState {
+        let data = self.client_state(&stream);
+        self.add_client(stream, data);
+    }
+
+    /// A client behind `jff-keep`: `app` is the connection the app itself made.
+    pub(crate) fn insert_kept_client(
+        &mut self,
+        stream: std::os::unix::net::UnixStream,
+        app: std::os::unix::net::UnixStream,
+        returning: bool,
+    ) {
+        let mut data = self.client_state(&app);
+        data.kept_pid = peer_pid(&app);
+        if returning {
+            // It started long ago, that is no start to time.
+            data.start = None;
+            tracing::info!("keep-alive: {:?} is back", data.process);
+        }
+        self.add_client(stream, data);
+    }
+
+    fn client_state(&self, stream: &std::os::unix::net::UnixStream) -> ClientState {
+        ClientState {
             // Taken now, from the socket, so the pid can't have been reused yet.
-            pidfd: crate::protocol::ext_foreign_toplevel_pidfd::peer_pidfd(&stream),
-            single_output,
-            start: Some(crate::feature::startup::ClientStart::of(&stream)),
+            pidfd: crate::protocol::ext_foreign_toplevel_pidfd::peer_pidfd(stream),
+            single_output: self.single_output_for(stream),
+            start: Some(crate::feature::startup::ClientStart::of(stream)),
+            process: peer_pid(stream).and_then(crate::feature::keep::process_name),
             ..ClientState::default()
-        };
+        }
+    }
+
+    /// The process behind `client`: the app, also when `jff-keep` is between them.
+    pub(crate) fn client_pid(&self, client: &Client) -> Option<u32> {
+        let kept = client.get_data::<ClientState>().and_then(|s| s.kept_pid);
+        kept.or_else(|| {
+            let creds = client.get_credentials(&self.display_handle).ok()?;
+            u32::try_from(creds.pid).ok()
+        })
+    }
+
+    fn add_client(&mut self, stream: std::os::unix::net::UnixStream, data: ClientState) {
         if let Err(err) = self.display_handle.insert_client(stream, Arc::new(data)) {
             tracing::warn!("error inserting client: {err}");
         }
@@ -975,6 +1009,15 @@ pub struct ClientState {
     pub single_output: Option<String>,
     /// When its process started and it connected.
     pub start: Option<crate::feature::startup::ClientStart>,
+    /// The name of its process, for `match process`.
+    pub process: Option<String>,
+    /// The app's pid when it is behind `jff-keep`, whose pid the socket has.
+    pub kept_pid: Option<u32>,
+}
+
+/// The name of the process behind `surface`.
+pub(crate) fn process_of(surface: &WlSurface) -> Option<String> {
+    surface.client()?.get_data::<ClientState>()?.process.clone()
 }
 
 /// What a client's `JFF_SINGLE_OUTPUT` asks for.

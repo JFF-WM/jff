@@ -727,11 +727,13 @@ impl JffState {
         let root = toplevel.wl_surface();
         let (app_id, title) = toplevel_names(root);
         let tag = toplevel_tag::tag_of(root);
+        let process = crate::state::process_of(root);
         let dialog = self.is_dialog(window);
         Some(f(&WindowFacts {
             app_id: &app_id,
             title: &title,
             tag: tag.as_deref(),
+            process: process.as_deref(),
             dialog,
             restored: false,
         }))

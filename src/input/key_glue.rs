@@ -414,10 +414,12 @@ impl JffState {
         }
         let (app_id, title) = crate::feature::osd::toplevel_names(&surface);
         let tag = crate::protocol::toplevel_tag::tag_of(&surface);
+        let process = crate::state::process_of(&surface);
         self.config.live_suggest_for(&crate::config::WindowFacts {
             app_id: &app_id,
             title: &title,
             tag: tag.as_deref(),
+            process: process.as_deref(),
             dialog: false,
             restored: false,
         })

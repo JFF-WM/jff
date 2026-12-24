@@ -118,10 +118,7 @@ impl JffState {
             .find(|n| !n.is_empty())
             .unwrap_or_else(|| "a window".to_owned());
 
-        let pid = surface
-            .client()
-            .and_then(|client| client.get_credentials(&self.display_handle).ok())
-            .and_then(|creds| u32::try_from(creds.pid).ok());
+        let pid = surface.client().and_then(|client| self.client_pid(&client));
         let Some(pid) = pid else {
             tracing::warn!("close-kill: {name} did not close, but its pid is not known");
             self.show_error(

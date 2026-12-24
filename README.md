@@ -189,7 +189,7 @@ SDDM, Ly, greetd, …):
 
     sudo make install
 
-This installs the binary, the `jff-session` wrapper, and the `.desktop` file
+This installs `jff`, its helper `jff-keep`, the `jff-session` wrapper, and the `.desktop` file
 under `/usr/share/wayland-sessions/` so the login manager picks it up. Override
 the prefix with `make install PREFIX=/opt/jff`. To remove it:
 

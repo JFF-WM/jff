@@ -248,7 +248,7 @@ pub fn run() -> anyhow::Result<()> {
     let socket_name = socket.socket_name().to_os_string();
     event_loop
         .handle()
-        .insert_source(socket, |stream, _, state| state.insert_client(stream))?;
+        .insert_source(socket, |stream, _, state| state.accept_client(stream))?;
 
     event_loop.handle().insert_source(
         Generic::new(display, Interest::READ, Mode::Level),
@@ -305,6 +305,11 @@ pub fn run() -> anyhow::Result<()> {
             None
         }
     };
+
+    let keep_socket = socket_name.to_string_lossy();
+    if let Err(err) = crate::feature::keep::init(&event_loop.handle(), &keep_socket) {
+        tracing::warn!("keep-alive disabled: {err:#}");
+    }
 
     // xwayland-satellite is optional, when present it exports DISPLAY for spawned apps.
     let mut satellite = crate::feature::xwayland::spawn();

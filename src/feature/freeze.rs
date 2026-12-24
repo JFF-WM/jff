@@ -588,10 +588,7 @@ impl JffState {
         surface: &WlSurface,
     ) -> Result<(u32, OwnedFd), String> {
         let client = surface.client().ok_or("the window has no client")?;
-        let client_pid = client
-            .get_credentials(&self.display_handle)
-            .ok()
-            .and_then(|creds| u32::try_from(creds.pid).ok());
+        let client_pid = self.client_pid(&client);
         // A game in its own Xwayland (`nested-x`): the window's Wayland client is that server,
         // not the game, so the game is found through the server's X display. Freezing the
         // server would stop the picture and leave the game, and its sound, running.
@@ -837,8 +834,7 @@ impl JffState {
     pub(crate) fn surface_client_is_bridge(&self, surface: &WlSurface) -> bool {
         surface
             .client()
-            .and_then(|client| client.get_credentials(&self.display_handle).ok())
-            .and_then(|creds| u32::try_from(creds.pid).ok())
+            .and_then(|client| self.client_pid(&client))
             .is_some_and(|pid| self.close_watch.is_protected(pid))
     }
 }

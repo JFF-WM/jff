@@ -186,6 +186,17 @@ impl Config {
             .find(|rule| !rule.only_tags() && rule.matches(window))
     }
 
+    /// Whether a rule asks for `keep-alive` for the apps of `process`.
+    pub fn keep_alive_for(&self, process: &str) -> bool {
+        let facts = WindowFacts {
+            process: Some(process),
+            ..WindowFacts::default()
+        };
+        self.window_rules
+            .iter()
+            .any(|rule| rule.keep_alive && rule.matches(&facts))
+    }
+
     /// Whether any `window-rule` matches the app id or the title, which a client can change
     /// after its window showed. When none does, a rename cannot change what the rules say.
     pub fn rules_read_names(&self) -> bool {

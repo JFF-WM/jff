@@ -48,6 +48,7 @@ mod input_settings;
 mod input_timestamps;
 mod ipc;
 mod ipc_events;
+mod keep;
 mod key_engine;
 mod key_popup;
 mod late_render;

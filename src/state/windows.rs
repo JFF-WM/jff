@@ -384,6 +384,7 @@ impl JffState {
             return;
         }
         let (app_id, title) = crate::feature::osd::toplevel_names(root);
+        let process = super::process_of(root);
         let app_tag = crate::protocol::toplevel_tag::app_tag_of(root);
         // The tag the user's rules give the window counts here too, even when the placement
         // code has not got to it yet.
@@ -393,6 +394,7 @@ impl JffState {
                     app_id: &app_id,
                     title: &title,
                     tag: app_tag.as_deref(),
+                    process: process.as_deref(),
                     dialog,
                     restored,
                 })
@@ -403,6 +405,7 @@ impl JffState {
             app_id: &app_id,
             title: &title,
             tag: tag.as_deref(),
+            process: process.as_deref(),
             dialog,
             restored,
         };
@@ -473,10 +476,7 @@ impl JffState {
         if self.nested_x.is_empty() {
             return;
         }
-        let pid = root
-            .client()
-            .and_then(|client| client.get_credentials(&self.display_handle).ok())
-            .and_then(|creds| u32::try_from(creds.pid).ok());
+        let pid = root.client().and_then(|client| self.client_pid(&client));
         let Some(view) = pid.and_then(|pid| self.nested_x.view_for(pid)) else {
             return;
         };
@@ -528,6 +528,7 @@ impl JffState {
             return;
         }
         let (app_id, title) = crate::feature::osd::toplevel_names(root);
+        let process = super::process_of(root);
         let app_tag = crate::protocol::toplevel_tag::app_tag_of(root);
         let rule_tag = self
             .config
@@ -535,6 +536,7 @@ impl JffState {
                 app_id: &app_id,
                 title: &title,
                 tag: app_tag.as_deref(),
+                process: process.as_deref(),
                 dialog,
                 restored,
             })
@@ -544,6 +546,7 @@ impl JffState {
             app_id: &app_id,
             title: &title,
             tag: tag.as_deref(),
+            process: process.as_deref(),
             dialog,
             restored,
         });
@@ -579,6 +582,7 @@ impl JffState {
             return;
         };
         let (app_id, title) = crate::feature::osd::toplevel_names(root);
+        let process = super::process_of(root);
         if app_id == seen.app_id && title == seen.title {
             return;
         }
@@ -589,6 +593,7 @@ impl JffState {
                 app_id: &app_id,
                 title: &title,
                 tag: app_tag.as_deref(),
+                process: process.as_deref(),
                 dialog: seen.dialog,
                 restored: seen.restored,
             })
@@ -607,6 +612,7 @@ impl JffState {
             app_id: &app_id,
             title: &title,
             tag: tag.as_deref(),
+            process: process.as_deref(),
             dialog: seen.dialog,
             restored: seen.restored,
         });
@@ -673,6 +679,7 @@ impl JffState {
             return None;
         }
         let (app_id, title) = crate::feature::osd::toplevel_names(root);
+        let process = super::process_of(root);
         // The tag the user's rules give the window, decided before the rest so that every rule
         // below (and the container and layout code later) sees it. One that was set by hand
         // already (the IPC) is kept.
@@ -682,6 +689,7 @@ impl JffState {
                 app_id: &app_id,
                 title: &title,
                 tag: app_tag.as_deref(),
+                process: process.as_deref(),
                 dialog,
                 restored,
             });
@@ -694,6 +702,7 @@ impl JffState {
             app_id: &app_id,
             title: &title,
             tag: tag.as_deref(),
+            process: process.as_deref(),
             dialog,
             restored,
         };

@@ -1,0 +1,196 @@
+//! What is remembered of each object of the app, enough to make it again.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::{Rc, Weak};
+
+use wayland_client::backend::protocol::Interface;
+
+use crate::wire::Arg;
+
+pub type Ref = Rc<Object>;
+pub type Args = Vec<Arg<Ref>>;
+
+/// A request the app made.
+#[derive(Clone)]
+pub struct Request {
+    pub name: &'static str,
+    pub opcode: u16,
+    pub args: Rc<Args>,
+}
+
+pub struct Object {
+    pub iface: &'static Interface,
+    pub version: u32,
+    /// Its id towards the app, 0 while the app doesn't know it.
+    pub app_id: Cell<u32>,
+    /// Its id towards jff, 0 while jff doesn't have it.
+    pub jff_id: Cell<u32>,
+    /// The object and the request it came from. `None` when jff made it.
+    pub made_by: RefCell<Option<(Ref, Request)>>,
+    /// Objects are made again in this order.
+    pub order: u64,
+    /// Until the app destroys it.
+    pub alive: Cell<bool>,
+    /// The requests that shaped it, but for a `wl_surface`, which has `surface`.
+    pub state: RefCell<Vec<Request>>,
+    pub surface: Surface,
+    pub shell: Shell,
+    /// A `wl_buffer` jff has not released.
+    pub busy: Cell<bool>,
+    /// The surface a pointer or keyboard is on.
+    pub focus: RefCell<Weak<Object>>,
+}
+
+/// The double-buffered state of a `wl_surface`.
+#[derive(Default)]
+pub struct Surface {
+    pub pending: RefCell<Vec<Request>>,
+    pub current: RefCell<Vec<Request>>,
+    pub committed: Cell<bool>,
+    pub frames: RefCell<Vec<Ref>>,
+    /// Back in jff, but its window has no first configure yet.
+    pub waiting: Cell<bool>,
+}
+
+/// What an `xdg_surface` needs.
+#[derive(Default)]
+pub struct Shell {
+    pub surface: RefCell<Weak<Object>>,
+    /// Configures of this jff the app has not acknowledged.
+    pub serials: RefCell<VecDeque<u32>>,
+}
+
+impl Object {
+    pub fn new(iface: &'static Interface, version: u32, app_id: u32, order: u64) -> Ref {
+        Rc::new(Self {
+            iface,
+            version,
+            app_id: Cell::new(app_id),
+            jff_id: Cell::new(0),
+            made_by: RefCell::default(),
+            order,
+            alive: Cell::new(true),
+            state: RefCell::default(),
+            surface: Surface::default(),
+            shell: Shell::default(),
+            busy: Cell::new(false),
+            focus: RefCell::default(),
+        })
+    }
+
+    pub fn is(&self, name: &str) -> bool {
+        self.iface.name == name
+    }
+
+    pub fn in_jff(&self) -> bool {
+        self.jff_id.get() != 0
+    }
+
+    /// Whether it can come back at all.
+    pub fn is_kept(&self) -> bool {
+        self.made_by.borrow().is_some()
+            && !matches!(
+                self.iface.name,
+                "wl_callback" | "wl_registry" | "xdg_popup" | "xdg_activation_token_v1"
+            )
+    }
+
+    pub fn remember(&self, request: Request) {
+        if !is_state(self.iface.name, request.name) {
+            return;
+        }
+        let mut state = self.state.borrow_mut();
+        if !adds_up(self.iface.name, request.name) {
+            replace(&mut state, request);
+        } else {
+            state.push(request);
+        }
+    }
+}
+
+/// `request` takes the place of the one that said the same thing before.
+pub fn replace(list: &mut Vec<Request>, request: Request) {
+    list.retain(|old| subject(old.name) != subject(request.name));
+    list.push(request);
+}
+
+/// Requests with the same subject undo each other.
+fn subject(name: &str) -> &str {
+    match name {
+        "unset_maximized" => "set_maximized",
+        "unset_fullscreen" => "set_fullscreen",
+        "unset_mode" => "set_mode",
+        "set_desync" => "set_sync",
+        "place_below" => "place_above",
+        name => name,
+    }
+}
+
+/// Requests that pile up instead of replacing each other.
+fn adds_up(iface: &str, name: &str) -> bool {
+    matches!(
+        (iface, name),
+        ("wl_region", _)
+            | ("zwp_linux_buffer_params_v1", "add")
+            | (
+                "wl_data_source" | "zwp_primary_selection_source_v1",
+                "offer"
+            )
+            | ("xdg_toplevel_icon_v1", "add_buffer")
+    )
+}
+
+/// Not the ones that ask for something once.
+fn is_state(iface: &str, name: &str) -> bool {
+    !matches!(
+        (iface, name),
+        ("xdg_wm_base", "pong")
+            | ("xdg_surface", "ack_configure")
+            | (
+                "xdg_toplevel",
+                "move" | "resize" | "show_window_menu" | "set_minimized"
+            )
+            | ("wl_pointer", "set_cursor")
+            | ("wp_cursor_shape_device_v1", "set_shape")
+            | ("xdg_activation_v1", _)
+            | ("zwp_text_input_v3", _)
+            | ("wl_data_device" | "zwp_primary_selection_device_v1", _)
+            | ("wl_data_offer" | "zwp_primary_selection_offer_v1", _)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(name: &'static str) -> Request {
+        Request {
+            name,
+            opcode: 0,
+            args: Rc::default(),
+        }
+    }
+
+    #[test]
+    fn the_last_word_counts() {
+        let mut list = Vec::new();
+        for name in ["set_title", "set_maximized", "unset_maximized", "set_title"] {
+            replace(&mut list, request(name));
+        }
+        let names: Vec<_> = list.iter().map(|request| request.name).collect();
+        assert_eq!(names, ["unset_maximized", "set_title"]);
+    }
+
+    #[test]
+    fn a_region_keeps_every_rectangle() {
+        let region = crate::protocols::global(b"wl_compositor").unwrap().requests[1]
+            .child_interface
+            .unwrap();
+        let region = Object::new(region, 1, 3, 0);
+        for name in ["add", "subtract", "add"] {
+            region.remember(request(name));
+        }
+        assert_eq!(region.state.borrow().len(), 3);
+    }
+}

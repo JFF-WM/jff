@@ -77,6 +77,7 @@ package() {
   cd "$_pkgname"
 
   install -Dm755 "target/release/$_pkgname" "$pkgdir/usr/bin/$_pkgname"
+  install -Dm755 "target/release/jff-keep" "$pkgdir/usr/bin/jff-keep"
   install -Dm644 config.example "$pkgdir/usr/share/doc/$_pkgname/config.example"
 
   install -dm755 "$pkgdir/usr/share/wayland-sessions"

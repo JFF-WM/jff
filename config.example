@@ -746,6 +746,8 @@ cursor {
 //   match app-id="..."     the app id, exactly
 //   match title="..."      the title contains this text
 //   match tag="..."        the tag of the window: the app's own (xdg-toplevel-tag) or yours (`tag` below)
+//   match process="..."    the name of its process, as `ps` and `top` show it (every X11 window
+//                          is xwayland-satellite)
 //   match dialog=#true     a dialog (has a parent, or said so), #false: not a dialog
 //   match restored=#true   put back by the app's session, #false: a new window
 //   (several match lines, or several key=value pairs on one line, must all hold,
@@ -804,6 +806,10 @@ cursor {
 //                          one (a picture-in-picture player). Set when the window opens, the
 //                          `always-on-top` command of `jff msg` changes it later. A rule with only an
 //                          `always-on-top` does not use up the one rule a window gets
+//   keep-alive             the app runs on when jff stops or dies, and its windows come back to
+//                          the next jff. It waits up to a minute for one, then the app closes.
+//                          Decided when the app starts, so the rule can only match `process`. A
+//                          rule with only a `keep-alive` does not use up the one rule a window gets
 //   sticky                 the window is shown on every workspace of its monitor. Set when the
 //                          window opens, the `sticky` command of `jff msg` changes it later. A
 //                          window in a tiling container is on one workspace, so it is not sticky.
@@ -811,6 +817,13 @@ cursor {
 //
 // Change DP-1 and HDMI-A-2 below to your monitor names.
 // ---------------------------------------------------------------------------------------------
+
+// kitty and what runs in it go on when jff crashes or is restarted, and its windows come back.
+// Good for an app that can't restore its own session. For apps opened after the rule was added.
+// window-rule {
+//     match process="kitty"
+//     keep-alive
+// }
 
 // A rule with only a tag: names the window, and the rules below can match it.
 // window-rule {
@@ -866,7 +879,8 @@ cursor {
 
 // Matching: every `match` line (and every key on a line) has to hold, which is AND.
 // `any { }` is OR: one of its `match` lines has to hold (the keys of a line are still ANDed).
-// `not-app-id`, `not-title` and `not-tag` negate one condition (`dialog` and `restored` take #false).
+// `not-app-id`, `not-title`, `not-tag` and `not-process` negate one condition (`dialog` and
+// `restored` take #false).
 // window-rule {
 //     match not-title="Settings"
 //     any {
