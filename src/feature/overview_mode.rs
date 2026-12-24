@@ -373,7 +373,7 @@ struct Group {
     leaves: Vec<(Window, Rect)>,
     /// The window a click on the cell (and not on a window in it) selects.
     focused: Window,
-    /// How many tabs it shows and whether they go on the right. `None`: not tabbed, or alone.
+    /// How many tabs it shows and whether they go on the right. `None`: not tabbed.
     tabs: Option<(usize, bool)>,
 }
 
@@ -1285,7 +1285,7 @@ impl JffState {
                             tabs.position == crate::primitives::tab_strip::TabPosition::Right;
                         (self.desk.tab_members(container.id()).len(), right)
                     })
-                    .filter(|(count, _)| *count > 1),
+                    .filter(|(count, _)| *count > 0),
             });
         }
         groups
