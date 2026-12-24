@@ -108,6 +108,9 @@ pub struct AppRestore {
     places_until: Option<Instant>,
     /// Apps the restore started that have not shown a window yet, and when they were started.
     starting: Vec<(String, Instant)>,
+    /// The files of the last session were read. Before that they are not written: a monitor
+    /// that appears asks for it.
+    begun: bool,
     /// The session is ending: the file is not touched any more.
     frozen: bool,
     /// Windows that were put in a saved place, so `container-template` can tell a window the
@@ -118,6 +121,10 @@ pub struct AppRestore {
     joined: HashMap<String, Vec<(WlSurface, usize)>>,
     /// The arrangement saved for each container, by container name.
     layouts: HashMap<String, String>,
+    /// The user pressed something since the start: what is in front is theirs to say.
+    touched: bool,
+    /// The windows are put in their old order at the end of this turn of the event loop.
+    ordering: bool,
     /// Windows that go fullscreen again when their container is complete, with its key.
     fullscreen: Vec<(ToplevelSurface, String)>,
     /// The containers the restore started without a name, by container name.
@@ -216,19 +223,24 @@ impl JffState {
     /// Read the list the last session left and get ready to start its apps. Called once at
     /// startup, after `autostart`. Does nothing without `restore-apps`.
     pub fn app_restore_begin(&mut self) {
+        self.app_restore.begun = true;
         if !self.config.restore_apps() {
             return;
         }
         if let Some(path) = workspace_path() {
-            if let Ok(text) = std::fs::read_to_string(path) {
-                if let Some((output, workspace)) = text.trim_end().split_once('\t') {
-                    if let Ok(workspace) = workspace.parse::<usize>() {
-                        if !output.is_empty() && self.outputs.iter().any(|o| o.name() == output) {
-                            self.switch_workspace_on(output, workspace);
-                        } else {
-                            self.switch_workspace(workspace);
-                        }
-                    }
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            // The monitor that was in use comes first.
+            for (n, line) in text.lines().enumerate() {
+                let Some((output, workspace)) = line.split_once('\t') else {
+                    continue;
+                };
+                let Ok(workspace) = workspace.parse::<usize>() else {
+                    continue;
+                };
+                if self.outputs.iter().any(|o| o.name() == output) {
+                    self.switch_workspace_on(output, workspace);
+                } else if n == 0 {
+                    self.switch_workspace(workspace);
                 }
             }
         }
@@ -309,7 +321,79 @@ impl JffState {
             released: false,
             refit: false,
         });
+        self.app_restore_order_soon();
         Some(place)
+    }
+
+    /// The user pressed a key, a button or the screen.
+    pub(crate) fn app_restore_touched(&mut self) {
+        self.app_restore.touched = true;
+    }
+
+    /// Put the windows in their old order once the ones that are opening now are in place.
+    fn app_restore_order_soon(&mut self) {
+        if !std::mem::replace(&mut self.app_restore.ordering, true) {
+            self.loop_handle.insert_idle(|state| {
+                state.app_restore.ordering = false;
+                state.app_restore_order();
+            });
+        }
+    }
+
+    /// Stack the windows that are back like they were, show the tab each container showed and
+    /// go back to the window the user worked in. Again for each window that comes later, until
+    /// the user does something.
+    fn app_restore_order(&mut self) {
+        if self.app_restore.touched {
+            return;
+        }
+        let mut back: Vec<(u32, WlSurface, bool, bool)> = self
+            .app_restore
+            .placed
+            .iter()
+            .filter(|a| a.surface.alive())
+            .filter_map(|a| {
+                Some((
+                    a.place.stack?,
+                    a.surface.clone(),
+                    a.place.front,
+                    a.place.focused,
+                ))
+            })
+            .collect();
+        back.sort_by_key(|(stack, ..)| std::cmp::Reverse(*stack));
+        let is = |w: &Window, surface: &WlSurface| {
+            w.toplevel().is_some_and(|t| t.wl_surface() == surface)
+        };
+        for (_, surface, front, _) in &back {
+            self.desk.raise_where(|w| is(w, surface));
+            if *front {
+                self.desk.set_container_focus(|w| is(w, surface));
+            }
+        }
+        if self.overview_active() || self.session_locked() {
+            return;
+        }
+        // The one that had the keyboard, or until it is there the topmost that can be seen.
+        let shown = |surface: &WlSurface| {
+            self.desk
+                .top_down()
+                .find(|e| is(&e.window, surface) && !self.desk.inactive_tab(e))
+                .map(|e| e.window.clone())
+        };
+        let window = back
+            .iter()
+            .find(|(.., focused)| *focused)
+            .and_then(|(_, surface, ..)| shown(surface))
+            .or_else(|| {
+                back.iter()
+                    .rev()
+                    .find_map(|(_, surface, ..)| shown(surface))
+            });
+        if let Some(window) = window {
+            self.focused_window = Some(window);
+            self.update_keyboard_focus();
+        }
     }
 
     /// Send the window of `root` to the monitor and workspace of its saved place, if it has one.
@@ -998,11 +1082,11 @@ impl JffState {
             container_facts.insert(container.id, (name, layout));
         }
         let starting = !self.app_restore.starting.is_empty();
-        sorted(windows.iter().filter_map(|surface| {
+        sorted((0..).zip(&windows).filter_map(|(stack, surface)| {
             let (workspace, output) = self.session_place(surface)?;
             let (pid, proc_id) = self.app_restore.identities.get(surface).copied().unzip();
             let (mut container, mut slot, mut layout) = (String::new(), None, String::new());
-            let mut tabs = false;
+            let (mut tabs, mut front) = (false, false);
             let mut maximized = self
                 .desk
                 .mode_of(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface))
@@ -1022,6 +1106,10 @@ impl JffState {
             });
             if let Some(entry) = entry {
                 if let Some(whole) = containers.iter().find(|c| c.tree.contains(entry.id)) {
+                    front = self
+                        .desk
+                        .container(whole.id)
+                        .is_some_and(|c| c.focused() == entry.id);
                     if let Some((name, text)) = container_facts.get(&whole.id) {
                         container = name.clone();
                         layout = text.clone();
@@ -1065,6 +1153,13 @@ impl JffState {
                 tabs,
                 mode: mode.to_owned(),
                 frame,
+                stack: Some(stack),
+                front,
+                focused: self
+                    .focused_window
+                    .as_ref()
+                    .and_then(|window| window.toplevel())
+                    .is_some_and(|t| t.wl_surface() == surface),
             })
         }))
     }
@@ -1103,17 +1198,21 @@ impl JffState {
     /// looks at every window: callers that run per frame go through `app_restore_flush_soon`. Does nothing without `restore-apps`, while the apps of the last session
     /// have not been started yet, and once the session is ending.
     pub fn app_restore_flush(&mut self) {
-        if !self.config.restore_apps() || self.app_restore.frozen {
+        if !self.config.restore_apps() || !self.app_restore.begun || self.app_restore.frozen {
             return;
         }
         // Save the active workspace even while apps are still being restored. Otherwise a
         // session that ends before the restore timer finishes keeps the previous workspace.
         if let Some(path) = workspace_path() {
-            let text = format!(
-                "{}\t{}\n",
-                self.active_output_name(),
-                self.current_workspace()
-            );
+            let active = self.active_output_name();
+            let mut text = format!("{active}\t{}\n", self.current_workspace());
+            if self.desk.per_output() {
+                for name in self.outputs.iter().map(|output| output.name()) {
+                    if name != active {
+                        text.push_str(&format!("{name}\t{}\n", self.desk.current_on(&name)));
+                    }
+                }
+            }
             if text != self.app_restore.workspace_saved {
                 if let Some(dir) = path.parent() {
                     let _ = std::fs::create_dir_all(dir);

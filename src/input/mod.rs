@@ -181,6 +181,9 @@ impl JffState {
     fn process_input_event_inner<B: InputBackend>(&mut self, event: InputEvent<B>) {
         // Idle tools (ext-idle-notify) measure time since the last input.
         self.idle_notifier_state.notify_activity(&self.seat);
+        if is_press(&event) {
+            self.app_restore_touched();
+        }
         // Monitors `jff msg dpms off` switched off come back with the next input.
         if self.output_power.waits_for_input() && wakes_monitors(&event) {
             self.wake_dpms_outputs();
@@ -1621,6 +1624,16 @@ impl JffState {
             }
         }
         None
+    }
+}
+
+/// Whether the user pressed something: a key, a button or the screen.
+fn is_press<B: InputBackend>(event: &InputEvent<B>) -> bool {
+    match event {
+        InputEvent::Keyboard { event } => event.state() == KeyState::Pressed,
+        InputEvent::PointerButton { event } => event.state() == ButtonState::Pressed,
+        InputEvent::TouchDown { .. } => true,
+        _ => false,
     }
 }
 

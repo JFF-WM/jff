@@ -68,6 +68,12 @@ pub struct Placement {
     /// Where the window floats, or floats back to: from the top left of its monitor, and its
     /// size.
     pub frame: Option<(i32, i32, i32, i32)>,
+    /// How many windows were on top of it. `None`: not known.
+    pub stack: Option<u32>,
+    /// It was the one its container showed, or worked in.
+    pub front: bool,
+    /// It was the window the user worked in.
+    pub focused: bool,
 }
 
 /// Whether the process a window belonged to is still there.
@@ -221,14 +227,23 @@ pub fn format_apps(placements: &[Placement]) -> String {
             }
         }
         if let (false, Some((x, y, w, h))) = (p.mode.is_empty(), p.frame) {
-            let start = out.rfind('\n').map_or(0, |end| end + 1);
-            let tabs = out[start..].matches('\t').count();
-            out.extend(std::iter::repeat_n('\t', 11_usize.saturating_sub(tabs)));
+            pad_to(&mut out, 11);
             out.push_str(&format!("{}\t{x},{y},{w},{h}", escape(&p.mode)));
+        }
+        if let Some(stack) = p.stack {
+            pad_to(&mut out, 13);
+            out.push_str(&format!("{stack}\t{}\t{}", p.front, p.focused));
         }
         out.push('\n');
     }
     out
+}
+
+/// Tabs up to the start of field `field` (counted from 0) of the last line of `out`.
+fn pad_to(out: &mut String, field: usize) {
+    let start = out.rfind('\n').map_or(0, |end| end + 1);
+    let tabs = out[start..].matches('\t').count();
+    out.extend(std::iter::repeat_n('\t', field.saturating_sub(tabs)));
 }
 
 fn parse_frame(text: &str) -> Option<(i32, i32, i32, i32)> {
@@ -260,10 +275,10 @@ pub fn pick_place(
 pub fn parse_apps(text: &str) -> Vec<Placement> {
     let parsed = text.lines().filter_map(|line| {
         let fields: Vec<&str> = line.split('\t').collect();
-        // Up to thirteen fields: app id, workspace, monitor, pid, process id, title, container,
-        // slot, layout, maximized, tabs, mode, frame. A window that has one writes all of them
-        // up to it.
-        if fields.len() > 13 {
+        // Up to sixteen fields: app id, workspace, monitor, pid, process id, title, container,
+        // slot, layout, maximized, tabs, mode, frame, stack, front, focused. A window that has
+        // one writes all of them up to it.
+        if fields.len() > 16 {
             return None;
         }
         let workspace = match fields.get(1).map(|f| f.trim()) {
@@ -284,6 +299,9 @@ pub fn parse_apps(text: &str) -> Vec<Placement> {
             tabs: fields.get(10).is_some_and(|f| *f == "true" || *f == "1"),
             mode: fields.get(11).map(|f| unescape(f)).unwrap_or_default(),
             frame: fields.get(12).and_then(|f| parse_frame(f)),
+            stack: fields.get(13).and_then(|f| f.trim().parse().ok()),
+            front: fields.get(14).is_some_and(|f| *f == "true"),
+            focused: fields.get(15).is_some_and(|f| *f == "true"),
         })
     });
     sorted(parsed)

@@ -24,6 +24,9 @@ fn place(app_id: &str, workspace: Option<usize>, output: &str) -> Placement {
         tabs: false,
         mode: String::new(),
         frame: None,
+        stack: None,
+        front: false,
+        focused: false,
     }
 }
 
@@ -155,9 +158,9 @@ fn a_line_with_only_an_app_id_has_no_place() {
 
 #[test]
 fn bad_lines_are_skipped() {
-    // The last line has fourteen fields, one more than the format has.
+    // The last line has seventeen fields, one more than the format has.
     let list = parse_apps(
-        "foot\tx\tDP-1\n\n\tnot an id? \nfirefox\t2\tDP-1\ntoo\t1\tmany\t1\t2\ta\tb\t3\tc\ttrue\ttrue\tfloating\t1,2,3,4\textra\n",
+        "foot\tx\tDP-1\n\n\tnot an id? \nfirefox\t2\tDP-1\ntoo\t1\tmany\t1\t2\ta\tb\t3\tc\ttrue\ttrue\tfloating\t1,2,3,4\t0\ttrue\ttrue\textra\n",
     );
     assert_eq!(list, vec![place("firefox", Some(2), "DP-1")]);
     assert!(parse_apps("").is_empty());
@@ -229,7 +232,12 @@ fn the_mode_and_the_frame_survive_the_file() {
     tabbed.maximized = true;
     tabbed.mode = "maximized".to_owned();
     tabbed.frame = Some((5, 6, 7, 8));
-    let list = sorted([floating, tabbed, place("mpv", None, "")]);
+    tabbed.stack = Some(3);
+    tabbed.front = true;
+    let mut only_stacked = place("mpv", Some(0), "DP-1");
+    only_stacked.stack = Some(0);
+    only_stacked.focused = true;
+    let list = sorted([floating, tabbed, only_stacked, place("mpv", None, "")]);
     assert_eq!(parse_apps(&format_apps(&list)), list);
 }
 

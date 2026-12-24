@@ -276,6 +276,8 @@ impl JffState {
         }
         self.desk.set_current_on(output, target);
         self.refocus_topmost();
+        // Not only with the next frame: that may be a while on an idle screen.
+        self.app_restore_flush_soon();
         self.refresh_pointer_focus();
     }
 
