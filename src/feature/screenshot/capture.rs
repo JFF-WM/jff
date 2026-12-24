@@ -1340,7 +1340,10 @@ impl JffState {
         let blur_config = (!self.config.blur().off).then(|| self.config.blur());
         let wallpaper = blur_config
             .filter(|b| b.needs_wallpaper_copy())
-            .map(|_| WallpaperSnapshot::for_output(&output.name()));
+            .map(|_| match screen {
+                true => WallpaperSnapshot::for_output(&output.name()),
+                false => WallpaperSnapshot::for_picture(&output.name()),
+            });
         let snapshot = wallpaper
             .clone()
             .filter(|_| !self.config.blur().behind_windows);

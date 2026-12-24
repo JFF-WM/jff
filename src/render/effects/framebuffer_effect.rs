@@ -86,6 +86,19 @@ impl WallpaperSnapshot {
         })
     }
 
+    /// For a picture of the output called `name` that is not its screen (a screenshot, a
+    /// recording): the same element, with a copy of its own that goes with the frame. Its size,
+    /// colors and layers may differ, and the screen keeps using its copy without a new one.
+    pub fn for_picture(name: &str) -> Self {
+        let screen = Self::for_output(name);
+        let state = screen.0.borrow();
+        Self(Rc::new(RefCell::new(SnapshotState {
+            id: state.id.clone(),
+            commit: state.commit,
+            texture: None,
+        })))
+    }
+
     /// The element that fills the snapshot when drawn. Place it in front of the background
     /// layers so it sees only them. `size` is the output size.
     pub fn element(&self, size: Size<i32, Logical>) -> FramebufferEffectElement {
