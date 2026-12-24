@@ -471,6 +471,8 @@ pub struct JffState {
     pub ws_slide: Option<crate::feature::workspaces::WorkspaceSlide>,
     /// Where tiled windows are drawn, so a reflow glides instead of jumping (`feature/window_anim.rs`).
     pub tile_anim: crate::primitives::tile_anim::Tracker<crate::desk::WindowId>,
+    /// A divider being dragged (`feature/tile_sync.rs`).
+    pub tile_sync: crate::feature::tile_sync::TileSync,
     /// For `overview { auto-open }`: per monitor, the workspace it showed and whether that had no
     /// windows, as of the last look. The overview opens when this turns into "empty".
     pub overview_auto: Vec<(String, (usize, bool))>,
@@ -910,6 +912,7 @@ impl JffState {
             swipe_axis: Default::default(),
             ws_slide: None,
             tile_anim: Default::default(),
+            tile_sync: Default::default(),
             overview_auto: Vec::new(),
             hot_corner_armed: true,
             hot_corner_timer: None,

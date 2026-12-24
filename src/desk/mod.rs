@@ -2168,6 +2168,34 @@ impl<W> Desk<W> {
         area: Rect,
         gap: i32,
     ) -> Vec<(WindowId, Rect)> {
+        let rects = self.container_rects(id, area, gap);
+        if let Some(container) = self.containers.iter_mut().find(|c| c.id == id) {
+            container.area = Some(area);
+        }
+        let places: Vec<(WindowId, Pos)> = rects
+            .iter()
+            .map(|(window, rect)| (*window, (rect.0, rect.1)))
+            .collect();
+        self.place_members(id, &places);
+        rects
+    }
+
+    /// Put members of container `id` at `places`. A fullscreen one keeps the monitor, not its
+    /// place in the tree, and one that has left the container stays where it is.
+    pub fn place_members(&mut self, id: ContainerId, places: &[(WindowId, Pos)]) {
+        for (window, pos) in places {
+            let member = self
+                .entries
+                .iter_mut()
+                .find(|e| e.id == *window && e.container == Some(id));
+            if let Some(entry) = member.filter(|e| e.mode != WindowMode::Fullscreen) {
+                entry.pos = *pos;
+            }
+        }
+    }
+
+    /// The rectangles [`Desk::tile_container`] would give, with every window left alone.
+    pub fn container_rects(&self, id: ContainerId, area: Rect, gap: i32) -> Vec<(WindowId, Rect)> {
         let Some(container) = self.container(id) else {
             return Vec::new();
         };
@@ -2191,17 +2219,6 @@ impl<W> Desk<W> {
             // tree put them.
             if let Some(tile) = rects.iter_mut().find(|(window, _)| *window == zoomed) {
                 tile.1 = area;
-            }
-        }
-        if let Some(container) = self.containers.iter_mut().find(|c| c.id == id) {
-            container.area = Some(area);
-        }
-        for (window, rect) in &rects {
-            if let Some(entry) = self.entries.iter_mut().find(|e| e.id == *window) {
-                // A fullscreen member keeps the monitor, not its place in the tree.
-                if entry.mode != WindowMode::Fullscreen {
-                    entry.pos = (rect.0, rect.1);
-                }
             }
         }
         rects

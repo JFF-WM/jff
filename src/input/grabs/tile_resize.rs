@@ -74,7 +74,7 @@ impl PointerGrab<JffState> for TileResizeGrab {
         let moved = data.resize_member(&self.window, self.edges, self.rect, delta);
         if moved && self.last_layout.elapsed() >= RELAYOUT_EVERY {
             self.last_layout = Instant::now();
-            data.retile_container(self.container);
+            data.retile_together(self.container);
         }
     }
 
@@ -185,7 +185,7 @@ impl PointerGrab<JffState> for TileResizeGrab {
 
     fn unset(&mut self, data: &mut JffState) {
         // However the drag ends, the windows get the size the tree gave them.
-        data.retile_container(self.container);
+        data.end_tile_drag(self.container);
         data.autosave_container_layout(self.container);
     }
 }

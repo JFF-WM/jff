@@ -9,6 +9,77 @@ fn has_size(window: &Window) -> bool {
     size.w > 0 && size.h > 0
 }
 
+/// Hold the commit of `surface` that is about to be made until the GPU has drawn its buffer.
+/// Returns whether it has to wait. `held`: it also waits for the other windows of its container.
+fn wait_for_gpu(state: &mut JffState, surface: &WlSurface, held: bool) -> bool {
+    let mut acquire_point = None;
+    let dmabuf = with_states(surface, |data| {
+        acquire_point.clone_from(
+            &data
+                .cached_state
+                .get::<DrmSyncobjCachedState>()
+                .pending()
+                .acquire_point,
+        );
+        data.cached_state
+            .get::<SurfaceAttributes>()
+            .pending()
+            .buffer
+            .as_ref()
+            .and_then(|assignment| match assignment {
+                BufferAssignment::NewBuffer(buffer) => get_dmabuf(buffer).ok().cloned(),
+                _ => None,
+            })
+    });
+    let Some(dmabuf) = dmabuf else {
+        return false;
+    };
+    let Some(client) = surface.client() else {
+        return false;
+    };
+    let committed = surface.clone();
+    match acquire_point {
+        // Explicit sync: the client says which fence to wait for.
+        Some(acquire_point) => {
+            let Ok((blocker, source)) = acquire_point.generate_blocker() else {
+                return false;
+            };
+            let inserted = state.loop_handle.insert_source(source, move |_, _, data| {
+                let dh = data.display_handle.clone();
+                data.client_compositor_state(&client)
+                    .blocker_cleared(data, &dh);
+                if held {
+                    data.tile_commit_ready(&committed);
+                }
+                Ok(())
+            });
+            if inserted.is_ok() {
+                add_blocker(surface, blocker);
+            }
+            inserted.is_ok()
+        }
+        // Implicit sync: the fences ride on the dmabuf itself, wait until it is readable.
+        None => {
+            let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else {
+                return false;
+            };
+            let inserted = state.loop_handle.insert_source(source, move |_, _, data| {
+                let dh = data.display_handle.clone();
+                data.client_compositor_state(&client)
+                    .blocker_cleared(data, &dh);
+                if held {
+                    data.tile_commit_ready(&committed);
+                }
+                Ok(())
+            });
+            if inserted.is_ok() {
+                add_blocker(surface, blocker);
+            }
+            inserted.is_ok()
+        }
+    }
+}
+
 // ---- wl_compositor / wl_shm / wl_buffer / wl_output -----------------------------------------
 
 impl CompositorHandler for JffState {
@@ -26,62 +97,9 @@ impl CompositorHandler for JffState {
         // buffer waits on the client's fence on the GPU, and the compositor waits on that frame:
         // a client that is stopped or stuck mid-render would freeze everything.
         add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
-            let mut acquire_point = None;
-            let dmabuf = with_states(surface, |data| {
-                acquire_point.clone_from(
-                    &data
-                        .cached_state
-                        .get::<DrmSyncobjCachedState>()
-                        .pending()
-                        .acquire_point,
-                );
-                data.cached_state
-                    .get::<SurfaceAttributes>()
-                    .pending()
-                    .buffer
-                    .as_ref()
-                    .and_then(|assignment| match assignment {
-                        BufferAssignment::NewBuffer(buffer) => get_dmabuf(buffer).ok().cloned(),
-                        _ => None,
-                    })
-            });
-            let Some(dmabuf) = dmabuf else {
-                return;
-            };
-            let Some(client) = surface.client() else {
-                return;
-            };
-            match acquire_point {
-                // Explicit sync: the client says which fence to wait for.
-                Some(acquire_point) => {
-                    let Ok((blocker, source)) = acquire_point.generate_blocker() else {
-                        return;
-                    };
-                    let inserted = state.loop_handle.insert_source(source, move |_, _, data| {
-                        let dh = data.display_handle.clone();
-                        data.client_compositor_state(&client)
-                            .blocker_cleared(data, &dh);
-                        Ok(())
-                    });
-                    if inserted.is_ok() {
-                        add_blocker(surface, blocker);
-                    }
-                }
-                // Implicit sync: the fences ride on the dmabuf itself, wait until it is readable.
-                None => {
-                    let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else {
-                        return;
-                    };
-                    let inserted = state.loop_handle.insert_source(source, move |_, _, data| {
-                        let dh = data.display_handle.clone();
-                        data.client_compositor_state(&client)
-                            .blocker_cleared(data, &dh);
-                        Ok(())
-                    });
-                    if inserted.is_ok() {
-                        add_blocker(surface, blocker);
-                    }
-                }
+            let held = state.hold_tile_commit(surface);
+            if !wait_for_gpu(state, surface, held) && held {
+                state.tile_commit_ready(surface);
             }
         });
     }

@@ -339,7 +339,10 @@ impl JffState {
             let opening = entry
                 .shown
                 .map_or(true, |shown| now.saturating_duration_since(shown) < total);
-            let blocked = !on || opening || entry.mode == crate::desk::WindowMode::Fullscreen;
+            let blocked = !on
+                || opening
+                || entry.mode == crate::desk::WindowMode::Fullscreen
+                || self.tile_sync.follows(entry.container);
             self.tile_anim.update(
                 entry.id,
                 drawn,

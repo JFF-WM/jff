@@ -23,7 +23,7 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::SurfaceCachedState;
 
 use crate::config::{Border, Config, ContainerMode, WindowFacts, WindowRule};
-use crate::desk::{ContainerId, Desk, Entry, Pos, Side, WindowMode};
+use crate::desk::{ContainerId, Desk, Entry, Pos, Side, WindowId, WindowMode};
 use crate::feature::osd::toplevel_names;
 use crate::feature::outputs::output_rect;
 use crate::feature::overview_mode::thumb_elements;
@@ -985,6 +985,8 @@ impl JffState {
             (pos.0, pos.1, size.w, size.h),
         );
         pointer.set_grab(self, grab, serial, Focus::Clear);
+        // After it: an older grab ends its own drag.
+        self.start_tile_drag(id);
         true
     }
 
@@ -1894,7 +1896,30 @@ impl JffState {
 
     /// Lay container `id` out in `area` and tell every member its rectangle.
     fn tile_and_configure(&mut self, id: ContainerId, area: Rect) {
-        // A tabbed container takes the strip's shape from the config again, so a reload moves it.
+        self.drop_tile_step(id);
+        self.refresh_tabs(id);
+        let tiles = self.desk.tile_container(id, area, self.config.snap_gap());
+        self.configure_members(id, &tiles);
+    }
+
+    /// Tell every member of container `id` the rectangle it gets where the container is, and
+    /// return them. The windows stay where they are until [`Desk::place_members`].
+    pub(crate) fn configure_tiles(&mut self, id: ContainerId) -> Vec<(WindowId, Rect)> {
+        self.refresh_tabs(id);
+        let area = self
+            .desk
+            .container(id)
+            .and_then(|container| container.area());
+        let Some(area) = area else {
+            return Vec::new();
+        };
+        let tiles = self.desk.container_rects(id, area, self.config.snap_gap());
+        self.configure_members(id, &tiles);
+        tiles
+    }
+
+    /// A tabbed container takes the strip's shape from the config again, so a reload moves it.
+    fn refresh_tabs(&mut self, id: ContainerId) {
         if self
             .desk
             .container(id)
@@ -1903,14 +1928,16 @@ impl JffState {
             self.desk
                 .set_container_tabs(id, Some(self.config.tabs().layout));
         }
+    }
+
+    fn configure_members(&mut self, id: ContainerId, tiles: &[(WindowId, Rect)]) {
         // Tabs are not maximized windows, they only share the room the strip leaves.
         let zoomed = self
             .desk
             .container(id)
             .filter(|container| container.tabs().is_none())
             .and_then(|container| container.zoomed());
-        let tiles = self.desk.tile_container(id, area, self.config.snap_gap());
-        for (member, rect) in tiles {
+        for &(member, rect) in tiles {
             // A fullscreen member stays as it is until it leaves fullscreen.
             if self
                 .desk

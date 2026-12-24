@@ -37,6 +37,7 @@ pub mod startup;
 pub mod stash;
 pub mod stats;
 pub mod tabs;
+pub mod tile_sync;
 pub mod window_anim;
 pub mod window_stream;
 pub mod workspaces;
