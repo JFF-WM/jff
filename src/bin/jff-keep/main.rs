@@ -14,12 +14,21 @@ use std::io::Write;
 use std::os::fd::AsFd;
 use std::process::ExitCode;
 
+use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let (Some(jff), None) = (args.next(), args.next()) else {
         let _ = writeln!(std::io::stderr(), "jff-keep is started by jff");
         return ExitCode::from(2);
     };
+    // Every buffer of the app is an open file here for as long as the app has it.
+    let limit = getrlimit(Resource::Nofile);
+    let all = Rlimit {
+        current: limit.maximum,
+        ..limit
+    };
+    let _ = setrlimit(Resource::Nofile, all);
     let result = std::io::stdin()
         .as_fd()
         .try_clone_to_owned()

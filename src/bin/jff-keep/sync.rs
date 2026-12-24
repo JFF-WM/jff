@@ -72,7 +72,7 @@ pub fn release(points: &[Point]) -> io::Result<()> {
 
 fn signal(device: &File, point: &Point) -> io::Result<()> {
     let made_by = point.timeline.made_by.borrow();
-    let fd = made_by.iter().flat_map(|(_, request)| request.args.iter());
+    let fd = made_by.iter().flat_map(|made| made.request.args.iter());
     let Some(fd) = fd.into_iter().find_map(|arg| match arg {
         Arg::Fd(fd) => Some(fd),
         _ => None,

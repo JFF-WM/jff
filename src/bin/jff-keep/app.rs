@@ -13,7 +13,7 @@ use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::time::{clock_gettime, ClockId};
 use wayland_client::backend::protocol::Interface;
 
-use crate::object::{replace, Args, Object, Ref, Request};
+use crate::object::{replace, Args, Made, Object, Ref, Request};
 use crate::protocols;
 use crate::sync::{self, Point, Points};
 use crate::wire::{message, Arg, Message, Wire};
@@ -272,7 +272,7 @@ impl App {
             args: Rc::new(args),
         };
         if let Some(new) = &made {
-            *new.made_by.borrow_mut() = Some((object.clone(), request.clone()));
+            *new.made_by.borrow_mut() = Some(Made::new(&object, &request));
             self.objects.insert(new.app_id.get(), new.clone());
         }
 
@@ -396,14 +396,14 @@ impl App {
         if !self.live() || object.in_jff() || !object.is_kept() {
             return;
         }
-        let Some((parent, request)) = object.made_by.borrow().clone() else {
+        let Some(made) = object.made_by.borrow().clone() else {
             return;
         };
-        if parent.is("wl_registry") {
-            self.bind(object, &request);
+        if made.parent.is("wl_registry") {
+            self.bind(object, &made.request);
         } else {
-            self.make(&parent);
-            self.send_jff(&parent, &request);
+            self.make(&made.parent);
+            self.send_jff(&made.parent, &made.again(object));
         }
         if !object.is("xdg_surface") {
             self.replay(object);
@@ -411,7 +411,7 @@ impl App {
     }
 
     fn bind(&mut self, object: &Ref, request: &Request) {
-        let [Arg::Word(name), Arg::NewAny(iface, version, _)] = request.args.as_slice() else {
+        let [Arg::Word(name)] = request.args.as_slice() else {
             return;
         };
         let global = self.globals.iter().find(|global| global.name == *name);
@@ -421,7 +421,7 @@ impl App {
         let Some(jff) = &mut self.jff else { return };
         let args = [
             Arg::Word(jff_name),
-            Arg::NewAny(iface.clone(), *version, jff.add(object)),
+            Arg::NewAny(object.iface.name.into(), object.version, jff.add(object)),
         ];
         let registry = jff.registry.jff_id.get();
         jff.wire.push(registry, request.opcode, &args);
@@ -540,13 +540,9 @@ impl App {
             }
             ("zwp_locked_pointer_v1", "unlocked") | ("zwp_confined_pointer_v1", "unconfined") => {
                 // One for a single time is used up, and would only be in the way.
-                let once = object
-                    .made_by
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|(_, request)| {
-                        matches!(request.args.last(), Some(Arg::Word(ONESHOT)))
-                    });
+                let once = object.made_by.borrow().as_ref().is_some_and(|made| {
+                    matches!(made.request.args.last(), Some(Arg::Word(ONESHOT)))
+                });
                 if once {
                     object.made_by.take();
                 }
@@ -683,6 +679,7 @@ impl App {
         }
         let id = object.app_id.get();
         self.objects.remove(&id);
+        object.surface.clear();
         if id < SERVER_IDS {
             let display = self.display.clone();
             self.tell(&display, "delete_id", vec![Arg::Word(id)]);
@@ -749,7 +746,7 @@ impl App {
         let windows: Vec<Ref> = alive
             .iter()
             .filter(|object| object.is("xdg_toplevel"))
-            .filter_map(|object| Some(object.made_by.borrow().as_ref()?.0.clone()))
+            .filter_map(|object| Some(object.made_by.borrow().as_ref()?.parent.clone()))
             .collect();
         let is_window = |object: &Ref| windows.iter().any(|window| Rc::ptr_eq(window, object));
         for object in &alive {
@@ -964,6 +961,6 @@ fn created(params: &Ref, buffer: &Ref) {
             opcode: opcode as u16,
             args: Rc::new(args),
         };
-        *buffer.made_by.borrow_mut() = Some((params.clone(), request));
+        *buffer.made_by.borrow_mut() = Some(Made::new(params, &request));
     }
 }

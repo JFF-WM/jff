@@ -20,6 +20,40 @@ pub struct Request {
     pub args: Rc<Args>,
 }
 
+/// How an object came to be. The new object is left out of the arguments: it would hold itself,
+/// and with it its fds, for good.
+#[derive(Clone)]
+pub struct Made {
+    pub parent: Ref,
+    pub request: Request,
+    at: usize,
+}
+
+impl Made {
+    pub fn new(parent: &Ref, request: &Request) -> Self {
+        let is_new = |arg: &Arg<Ref>| matches!(arg, Arg::New(_) | Arg::NewAny(..));
+        let args = request.args.iter().filter(|arg| !is_new(arg)).cloned();
+        Self {
+            parent: parent.clone(),
+            request: Request {
+                args: Rc::new(args.collect()),
+                ..request.clone()
+            },
+            at: request.args.iter().position(is_new).unwrap_or(0),
+        }
+    }
+
+    /// The request that makes `object` once more.
+    pub fn again(&self, object: &Ref) -> Request {
+        let mut args = self.request.args.to_vec();
+        args.insert(self.at, Arg::New(object.clone()));
+        Request {
+            args: Rc::new(args),
+            ..self.request.clone()
+        }
+    }
+}
+
 pub struct Object {
     pub iface: &'static Interface,
     pub version: u32,
@@ -27,8 +61,8 @@ pub struct Object {
     pub app_id: Cell<u32>,
     /// Its id towards jff, 0 while jff doesn't have it.
     pub jff_id: Cell<u32>,
-    /// The object and the request it came from. `None` when jff made it.
-    pub made_by: RefCell<Option<(Ref, Request)>>,
+    /// `None` when jff made it.
+    pub made_by: RefCell<Option<Made>>,
     /// Objects are made again in this order.
     pub order: u64,
     /// Until the app destroys it.
@@ -80,6 +114,16 @@ impl Surface {
     pub fn next_picture(&self) {
         self.end_points();
         *self.points.borrow_mut() = self.next_points.take();
+    }
+
+    /// The app destroyed it. Its sync object holds the surface, so this has to let go.
+    pub fn clear(&self) {
+        self.pending.take();
+        self.current.take();
+        self.frames.take();
+        self.next_points.take();
+        self.points.take();
+        self.earlier.take();
     }
 
     /// The points of the current picture mean nothing to jff any more.

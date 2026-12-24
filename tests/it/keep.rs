@@ -58,10 +58,12 @@ impl Peer {
         self.0.write_all(&bytes).unwrap();
     }
 
-    /// A request with only a new id and an fd.
-    fn send_fd(&mut self, id: u32, opcode: u16, new: u32, fd: &OwnedFd) {
-        let words = [id, 12 << 16 | u32::from(opcode), new];
-        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_ne_bytes()).collect();
+    /// A request with an fd, which is not part of `args`.
+    fn send_fd(&mut self, id: u32, opcode: u16, args: &[u32], fd: &OwnedFd) {
+        let size = 8 + 4 * args.len() as u32;
+        let head = [id, size << 16 | u32::from(opcode)];
+        let words = head.iter().chain(args);
+        let bytes: Vec<u8> = words.flat_map(|word| word.to_ne_bytes()).collect();
         let fds = [fd.as_fd()];
         let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
         let mut control = SendAncillaryBuffer::new(&mut space);
@@ -217,7 +219,7 @@ fn the_picture_comes_back_with_its_sync_points() {
     app.send(3, 0, &[6]);
     app.send(4, 1, &[7, 6]);
     let fd = OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
-    app.send_fd(4, 2, 8, &fd);
+    app.send_fd(4, 2, &[8], &fd);
     app.send(5, 1, &[9, 1, 2, 3, 4]);
     for point in [10, 20] {
         app.send(6, 1, &[9, 0, 0]);
@@ -334,4 +336,55 @@ fn a_window_keeps_its_menu() {
     assert_eq!(shell[1], surface);
     assert_eq!(second.expect(shell[0], 0), gtk);
     assert_eq!(second.next().unwrap().0, surface);
+}
+
+#[test]
+fn what_the_app_destroys_is_let_go() {
+    const GLOBALS: [&str; 3] = ["wl_compositor", "wp_linux_drm_syncobj_manager_v1", "wl_shm"];
+    let (keep, mut app, jff) = keep("files");
+    let mut first = Peer::new(jff.accept().unwrap().0);
+    first.byte();
+    first.greet_with(7, &GLOBALS);
+    app.send(DISPLAY, 1, &[2]);
+    for (id, iface) in (3..).zip(GLOBALS) {
+        let mut bind = vec![app.expect(2, 0)[0]];
+        bind.extend(string(iface));
+        bind.extend([1, id]);
+        app.send(2, 0, &bind);
+        first.next().unwrap();
+    }
+    let files = || {
+        let path = format!("/proc/{}/fd", keep.0.id());
+        std::fs::read_dir(path).unwrap().count()
+    };
+    let before = files();
+    let fd = OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
+    // A window with a sync object, a timeline and a picture, opened and closed.
+    for _ in 0..40 {
+        app.send(3, 0, &[6]);
+        app.send(4, 1, &[7, 6]);
+        app.send_fd(4, 2, &[8], &fd);
+        app.send_fd(5, 0, &[9, 4096], &fd);
+        app.send(9, 0, &[10, 0, 1, 1, 4, 0]);
+        app.send(6, 1, &[10, 0, 0]);
+        app.send(7, 1, &[8, 0, 1]);
+        app.send(7, 2, &[8, 0, 2]);
+        app.send(6, 6, &[]);
+        for (id, opcode) in [(10, 0), (9, 1), (8, 0), (7, 0), (6, 0)] {
+            app.send(id, opcode, &[]);
+        }
+        let mut ids = Vec::new();
+        while ids.len() < 5 {
+            let (id, opcode, words) = first.next().unwrap();
+            // Destroyed: a request without arguments that is no commit.
+            if words.is_empty() && opcode != 6 {
+                ids.push(id);
+            }
+        }
+        for id in ids {
+            first.send(DISPLAY, 1, &[id]);
+            app.expect(DISPLAY, 1);
+        }
+    }
+    assert_eq!(files(), before);
 }
