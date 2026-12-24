@@ -12,7 +12,8 @@
 //! Each line also keeps the pid and the pidfs id of the window's process (pidfd, Linux 6.9+).
 //! At the start an app whose process is still running (a fresh pidfd with the same id that
 //! `poll` says has not exited) is not started again, one whose process exited, or whose pid was
-//! recycled, is. No `/proc`.
+//! recycled, is. No `/proc`. An app with a `keep-alive` rule is never started: the ones that
+//! outlived the last jff come back by themselves, and still get their saved places.
 //!
 //! The places are handed out as the windows open: the first window an app opens takes the
 //! first place saved for its app id, the next one the next, and so on, for [`GRACE`] after the
@@ -723,12 +724,21 @@ impl JffState {
             self.app_restore
                 .starting
                 .push((app_id.clone(), Instant::now()));
+            let command = AppIndex::command_of(entry);
+            // `jff-keep` brings those back, with what ran in them. A new one would be empty.
+            if command
+                .as_ref()
+                .is_some_and(|argv| self.is_kept_alive(argv))
+            {
+                tracing::info!("restore-apps: {} has keep-alive, not started", entry.name);
+                continue;
+            }
             // Its process outlived the last compositor: starting it again would run it twice.
             if self.app_restore_survived(&app_id) {
                 tracing::info!("restore-apps: {} is still running, not started", entry.name);
                 continue;
             }
-            if AppIndex::command_of(entry).is_some_and(|argv| is_autostarted(&argv, &autostarted)) {
+            if command.is_some_and(|argv| is_autostarted(&argv, &autostarted)) {
                 tracing::info!("restore-apps: {} is in autostart already", entry.name);
                 continue;
             }
@@ -744,6 +754,13 @@ impl JffState {
             self.show_error("Could not restore some apps", &failures.join("\n"));
         }
         true
+    }
+
+    /// Whether a `keep-alive` rule fits the program of `argv`.
+    fn is_kept_alive(&self, argv: &[String]) -> bool {
+        argv.first()
+            .and_then(|program| std::path::Path::new(program).file_name()?.to_str())
+            .is_some_and(|name| self.config.keep_alive_for(name))
     }
 
     /// The monitors that saved windows were on and that are not connected now, each once.
