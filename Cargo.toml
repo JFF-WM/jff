@@ -110,3 +110,7 @@ opt-level = 3
 [build-dependencies]
 cc = "1"
 pkg-config = "0.3"
+
+# xdg-shell version 8, not in a released wayland-protocols yet. The smithay fork carries it.
+[patch.crates-io]
+wayland-protocols = { git = "https://github.com/killown/smithay", branch = "jff" }

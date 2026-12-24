@@ -605,6 +605,10 @@ impl JffState {
                 self.session_restore(toplevel, &surface, pending);
             }
         }
+        // Where the app had it before comes ahead of where it wants a new one.
+        if !self.session_is_restored(&surface) {
+            self.open_on_initial_output(toplevel);
+        }
         crate::protocol::gtk_shell::send_configure(toplevel);
         toplevel.send_configure();
     }

@@ -192,7 +192,12 @@ fn is_state(iface: &str, name: &str) -> bool {
             | ("xdg_surface", "ack_configure")
             | (
                 "xdg_toplevel",
-                "move" | "resize" | "show_window_menu" | "set_minimized"
+                "move"
+                    | "resize"
+                    | "show_window_menu"
+                    | "set_minimized"
+                    | "set_initial_output"
+                    | "set_initial_output_from_pointer"
             )
             | ("wl_pointer", "set_cursor")
             | ("wp_cursor_shape_device_v1", "set_shape")

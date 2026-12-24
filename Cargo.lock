@@ -1702,7 +1702,7 @@ checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/killown/smithay?branch=jff#233a28963b2843ff137bd672536e055890039fc9"
+source = "git+https://github.com/killown/smithay?branch=jff#0b6c00be5b46ffd7878f631b4b024cc0d91f6129"
 dependencies = [
  "appendlist",
  "bitflags",
@@ -2262,8 +2262,7 @@ dependencies = [
 [[package]]
 name = "wayland-protocols"
 version = "0.32.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23d0c813de3daa2ed6520af85a3bd49b0e722a3078506899aa9686fea58dc4b6"
+source = "git+https://github.com/killown/smithay?branch=jff#0b6c00be5b46ffd7878f631b4b024cc0d91f6129"
 dependencies = [
  "bitflags",
  "wayland-backend",

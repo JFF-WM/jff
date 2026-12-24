@@ -3,6 +3,8 @@
 
 use super::*;
 
+use smithay::wayland::shell::xdg::{InitialOutput, XdgToplevelSurfaceData};
+
 /// How long a window that opened into a container waits for the size of its tile.
 const OPEN_HOLD: std::time::Duration = std::time::Duration::from_millis(200);
 
@@ -950,10 +952,40 @@ impl JffState {
         self.set_mode(surface, target);
     }
 
-    /// Move a window to `output` for a fullscreen request that names it, keeping its offset on
-    /// the monitor it was on. Gives the rect of `output`, `None` when the window stays where it
-    /// is (a member of a container covers the monitor of its container, a window that is gone).
-    pub(super) fn move_for_fullscreen(
+    /// xdg-shell version 8: put a window that is about to open on the monitor its app asked for.
+    /// What places it later, a rule or `restore-apps`, still moves it.
+    pub(crate) fn open_on_initial_output(&mut self, toplevel: &ToplevelSurface) {
+        let root = toplevel.wl_surface();
+        let wanted = with_states(root, |states| {
+            let role = states.data_map.get::<XdgToplevelSurfaceData>()?;
+            role.lock().ok()?.initial_output.take()
+        });
+        let output = match wanted {
+            None => return,
+            Some(InitialOutput::Output(output)) => Output::from_resource(&output),
+            Some(InitialOutput::Pointer(pointer)) if pointer.is_alive() => self.output_at_pointer(),
+            Some(InitialOutput::Pointer(_)) => None,
+        };
+        // It may be gone by now.
+        let Some(output) = output.filter(|output| self.outputs.contains(output)) else {
+            return;
+        };
+        tracing::info!("the app wants its window on {}", output.name());
+        let Some(monitor) = self.move_to_output(toplevel, &output) else {
+            return;
+        };
+        let room = geom::fit_size((i32::MAX, i32::MAX), (monitor.2, monitor.3), WINDOW_MARGIN);
+        toplevel.with_pending_state(|state| state.bounds = Some(room.into()));
+        // It asked to be maximized or the like before: that was measured on the other monitor.
+        let mode = self.desk.mode_of(|w| is_window_for(w, root));
+        if mode != WindowMode::Floating {
+            self.set_mode_on(toplevel, mode, Some(monitor));
+        }
+    }
+
+    /// Move a window to `output`, keeping its offset on the monitor it was on. Gives the rect of
+    /// `output`, `None` when the window stays where it is (a member of a container covers the monitor of its container, a window that is gone).
+    pub(super) fn move_to_output(
         &mut self,
         surface: &ToplevelSurface,
         output: &Output,

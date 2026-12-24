@@ -280,7 +280,7 @@ impl XdgShellHandler for JffState {
             .as_ref()
             .and_then(Output::from_resource)
             .filter(|output| self.outputs.contains(output));
-        let monitor = named.and_then(|output| self.move_for_fullscreen(&surface, &output));
+        let monitor = named.and_then(|output| self.move_to_output(&surface, &output));
         self.set_mode_on(&surface, WindowMode::Fullscreen, monitor);
     }
 
