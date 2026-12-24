@@ -84,6 +84,8 @@ struct Assigned {
     seen: Option<(usize, String)>,
     /// Its process says which place is its own, no title can change that.
     certain: bool,
+    /// It is minimized, always on top and so on again.
+    stated: bool,
     /// The user moved the window: the restore leaves its workspace and monitor alone.
     released: bool,
     /// Its place changed after it was put somewhere (a late title swapped places): its container
@@ -318,6 +320,7 @@ impl JffState {
             since: Instant::now(),
             seen: None,
             certain,
+            stated: false,
             released: false,
             refit: false,
         });
@@ -335,9 +338,41 @@ impl JffState {
         if !std::mem::replace(&mut self.app_restore.ordering, true) {
             self.loop_handle.insert_idle(|state| {
                 state.app_restore.ordering = false;
+                state.app_restore_states();
                 state.app_restore_order();
             });
         }
+    }
+
+    /// The windows that just came back are out of sight, always on top or on every workspace
+    /// again, or not, whatever a `window-rule` said when they opened.
+    fn app_restore_states(&mut self) {
+        let mut back: Vec<(WlSurface, Placement)> = self
+            .app_restore
+            .placed
+            .iter_mut()
+            .filter(|a| a.surface.alive() && a.place.stack.is_some())
+            .filter(|a| !a.stated)
+            .map(|a| {
+                a.stated = true;
+                (a.surface.clone(), a.place.clone())
+            })
+            .collect();
+        // The last one to go is the first to come back with `unminimize`.
+        back.sort_by_key(|(_, place)| place.hidden);
+        for (surface, place) in back {
+            let is_this = |w: &Window| w.toplevel().is_some_and(|t| *t.wl_surface() == surface);
+            self.desk.set_above_where(is_this, place.above);
+            self.desk.set_sticky_where(is_this, place.sticky);
+            self.desk.set_scratch_where(is_this, place.scratch);
+            if place.hidden.is_some() {
+                match self.desk.container_of(is_this) {
+                    Some(container) => self.desk.hide_container(container),
+                    None => self.desk.hide_where(is_this, place.scratch),
+                };
+            }
+        }
+        self.update_keyboard_focus();
     }
 
     /// Stack the windows that are back like they were, show the tab each container showed and
@@ -648,7 +683,9 @@ impl JffState {
                 let a = &self.app_restore.placed[i];
                 (a.surface.clone(), a.place.clone())
             };
-            if self.zones_is_member(&root) {
+            // A sticky one goes along with the workspace that is shown.
+            let is_this = |w: &Window| w.toplevel().is_some_and(|t| *t.wl_surface() == root);
+            if self.zones_is_member(&root) || self.desk.is_sticky(is_this) {
                 continue;
             }
             // Its place changed: put its container right as well, once.
@@ -1087,6 +1124,7 @@ impl JffState {
             let (pid, proc_id) = self.app_restore.identities.get(surface).copied().unzip();
             let (mut container, mut slot, mut layout) = (String::new(), None, String::new());
             let (mut tabs, mut front) = (false, false);
+            let (mut hidden, mut scratch, mut above, mut sticky) = (None, false, false, false);
             let mut maximized = self
                 .desk
                 .mode_of(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface))
@@ -1105,6 +1143,8 @@ impl JffState {
                 Some((saved.pos.0 - x, saved.pos.1 - y, width, height))
             });
             if let Some(entry) = entry {
+                (hidden, scratch) = (entry.hidden, entry.scratch);
+                (above, sticky) = (self.desk.entry_is_above(entry), entry.sticky);
                 if let Some(whole) = containers.iter().find(|c| c.tree.contains(entry.id)) {
                     front = self
                         .desk
@@ -1155,6 +1195,10 @@ impl JffState {
                 frame,
                 stack: Some(stack),
                 front,
+                hidden,
+                scratch,
+                above,
+                sticky,
                 focused: self
                     .focused_window
                     .as_ref()

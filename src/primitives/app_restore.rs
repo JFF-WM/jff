@@ -74,6 +74,14 @@ pub struct Placement {
     pub front: bool,
     /// It was the window the user worked in.
     pub focused: bool,
+    /// Out of sight (minimized, or away in the scratchpad), higher for one that went later.
+    pub hidden: Option<u64>,
+    /// It belongs to the scratchpad.
+    pub scratch: bool,
+    /// Always on top.
+    pub above: bool,
+    /// Shown on every workspace.
+    pub sticky: bool,
 }
 
 /// Whether the process a window belonged to is still there.
@@ -233,6 +241,13 @@ pub fn format_apps(placements: &[Placement]) -> String {
         if let Some(stack) = p.stack {
             pad_to(&mut out, 13);
             out.push_str(&format!("{stack}\t{}\t{}", p.front, p.focused));
+            let hidden = p.hidden.map(|at| at.to_string()).unwrap_or_default();
+            if p.hidden.is_some() || p.scratch || p.above || p.sticky {
+                out.push_str(&format!(
+                    "\t{hidden}\t{}\t{}\t{}",
+                    p.scratch, p.above, p.sticky
+                ));
+            }
         }
         out.push('\n');
     }
@@ -275,10 +290,10 @@ pub fn pick_place(
 pub fn parse_apps(text: &str) -> Vec<Placement> {
     let parsed = text.lines().filter_map(|line| {
         let fields: Vec<&str> = line.split('\t').collect();
-        // Up to sixteen fields: app id, workspace, monitor, pid, process id, title, container,
-        // slot, layout, maximized, tabs, mode, frame, stack, front, focused. A window that has
-        // one writes all of them up to it.
-        if fields.len() > 16 {
+        // Up to twenty fields: app id, workspace, monitor, pid, process id, title, container,
+        // slot, layout, maximized, tabs, mode, frame, stack, front, focused, hidden, scratch,
+        // above, sticky. A window that has one writes all of them up to it.
+        if fields.len() > 20 {
             return None;
         }
         let workspace = match fields.get(1).map(|f| f.trim()) {
@@ -302,6 +317,10 @@ pub fn parse_apps(text: &str) -> Vec<Placement> {
             stack: fields.get(13).and_then(|f| f.trim().parse().ok()),
             front: fields.get(14).is_some_and(|f| *f == "true"),
             focused: fields.get(15).is_some_and(|f| *f == "true"),
+            hidden: fields.get(16).and_then(|f| f.trim().parse().ok()),
+            scratch: fields.get(17).is_some_and(|f| *f == "true"),
+            above: fields.get(18).is_some_and(|f| *f == "true"),
+            sticky: fields.get(19).is_some_and(|f| *f == "true"),
         })
     });
     sorted(parsed)
