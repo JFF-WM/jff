@@ -158,3 +158,37 @@ fn filter_damage_clips_to_the_region() {
     region.filter_damage(crop, dst, &damage, &mut out);
     assert_eq!(out, [Rectangle::new((2, 2).into(), (4, 4).into())]);
 }
+
+#[test]
+fn a_region_that_means_everything_stays_usable() {
+    let everything = RegionAttributes {
+        rects: vec![
+            (
+                RectangleKind::Add,
+                Rectangle::new((0, 0).into(), (i32::MAX, i32::MAX).into()),
+            ),
+            (
+                RectangleKind::Add,
+                Rectangle::new((i32::MIN, i32::MIN).into(), (i32::MAX, i32::MAX).into()),
+            ),
+            (
+                RectangleKind::Add,
+                Rectangle::new((-5, -5).into(), (i32::MAX, i32::MAX).into()),
+            ),
+        ],
+    };
+    let mut out = Vec::new();
+    region_to_non_overlapping_rects(&everything, &mut out);
+    let surface = Rectangle::<i32, Logical>::from_size((600, 400).into());
+    let area: i32 = out
+        .iter()
+        .filter_map(|rect| rect.intersection(surface))
+        .map(|rect| rect.size.w * rect.size.h)
+        .sum();
+    assert_eq!(area, 600 * 400);
+    // moving and growing them has room
+    for rect in &out {
+        assert!(rect.loc.x.checked_add(rect.size.w + 1_000_000).is_some());
+        assert!(rect.loc.y.checked_add(rect.size.h + 1_000_000).is_some());
+    }
+}

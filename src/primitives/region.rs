@@ -6,6 +6,10 @@ use std::sync::Arc;
 use smithay::utils::{Logical, Physical, Point, Rectangle, Scale};
 use smithay::wayland::compositor::{RectangleKind, RegionAttributes};
 
+/// How far from the surface's origin a region reaches at most. Clients say "everything" with
+/// `i32::MAX`, and adding to that overflows. No surface comes close to this.
+const REACH: i32 = 1 << 24;
+
 /// Flatten a `wl_region` into a list of non-overlapping rectangles.
 ///
 /// A `wl_region` is a *recipe*: "add this rectangle", "subtract this rectangle", applied in
@@ -32,12 +36,13 @@ pub fn region_to_non_overlapping_rects(
         .map(|(kind, r)| {
             (
                 *kind,
-                r.loc.x,
-                r.loc.y,
-                r.loc.x.saturating_add(r.size.w),
-                r.loc.y.saturating_add(r.size.h),
+                r.loc.x.clamp(-REACH, REACH),
+                r.loc.y.clamp(-REACH, REACH),
+                r.loc.x.saturating_add(r.size.w).clamp(-REACH, REACH),
+                r.loc.y.saturating_add(r.size.h).clamp(-REACH, REACH),
             )
         })
+        .filter(|&(_, x1, y1, x2, y2)| x1 < x2 && y1 < y2)
         .collect();
 
     let lines: BTreeSet<i32> = rects

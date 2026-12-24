@@ -162,8 +162,9 @@ pub fn visible_rect(
 }
 
 /// The rectangle a layer surface's blur covers, in frame coordinates: the bounds of the
-/// client's blur region, or `fallback_geo` (surface coordinates) when it sent none. This is what
-/// `layer-radius` rounds. `None` when nothing is blurred (an empty region, no buffer).
+/// client's blur region on the surface, or `fallback_geo` (surface coordinates) when it sent
+/// none. This is what `layer-radius` rounds. `None` when nothing is blurred (an empty region,
+/// no buffer).
 pub fn blur_bounds(
     surface: &WlSurface,
     surface_loc: Point<i32, Logical>,
@@ -172,7 +173,12 @@ pub fn blur_bounds(
     with_states(surface, |states| match get_cached_blur_region(states) {
         Some(rects) => {
             let view = surface_view_geo(states)?;
-            let bounds = rects.iter().copied().reduce(|a, b| a.merge(b))?;
+            // Only what is on the surface: the region may reach past it.
+            let surface = Rectangle::from_size(view.size);
+            let bounds = rects
+                .iter()
+                .filter_map(|rect| rect.intersection(surface))
+                .reduce(|a, b| a.merge(b))?;
             Some(Rectangle::new(
                 bounds.loc + view.loc + surface_loc,
                 bounds.size,
