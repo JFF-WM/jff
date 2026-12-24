@@ -24,6 +24,21 @@ use wayland_protocols::xdg::{
     xdg_output::zv1::client::zxdg_output_manager_v1,
 };
 
+/// Protocols that are not in wayland-protocols, from `protocols/`.
+macro_rules! interfaces {
+    ($name:ident, $file:literal) => {
+        #[allow(clippy::all, non_upper_case_globals, dead_code, unused_imports)]
+        mod $name {
+            use wayland_client::backend as wayland_backend;
+            use wayland_client::protocol::__interfaces::*;
+            wayland_scanner::generate_interfaces!($file);
+        }
+    };
+}
+interfaces!(kde_appmenu, "protocols/kde-appmenu.xml");
+interfaces!(dbus_annotation, "protocols/xdg-dbus-annotation-v1.xml");
+interfaces!(gtk_shell, "protocols/gtk-shell.xml");
+
 pub fn display() -> &'static Interface {
     wl_display::WlDisplay::interface()
 }
@@ -60,6 +75,10 @@ pub fn global(name: &[u8]) -> Option<&'static Interface> {
         wp_cursor_shape_manager_v1::WpCursorShapeManagerV1::interface(),
         wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1::interface(),
         ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1::interface(),
+        // Where the menu of a window is on DBus.
+        &kde_appmenu::ORG_KDE_KWIN_APPMENU_MANAGER_INTERFACE,
+        &dbus_annotation::XDG_DBUS_ANNOTATION_MANAGER_V1_INTERFACE,
+        &gtk_shell::GTK_SHELL1_INTERFACE,
     ];
     all.into_iter().find(|iface| iface.name.as_bytes() == name)
 }

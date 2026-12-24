@@ -268,3 +268,70 @@ fn an_app_jff_disconnects_is_gone() {
         ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset
     ));
 }
+
+#[test]
+fn a_window_keeps_its_menu() {
+    const GLOBALS: [&str; 4] = [
+        "wl_compositor",
+        "org_kde_kwin_appmenu_manager",
+        "xdg_dbus_annotation_manager_v1",
+        "gtk_shell1",
+    ];
+    let (keep, mut app, jff) = keep("menu");
+    let mut first = Peer::new(jff.accept().unwrap().0);
+    first.byte();
+    first.greet_with(7, &GLOBALS);
+    app.send(DISPLAY, 1, &[2]);
+    for (id, iface) in (3..).zip(GLOBALS) {
+        let mut bind = vec![app.expect(2, 0)[0]];
+        bind.extend(string(iface));
+        bind.extend([1, id]);
+        app.send(2, 0, &bind);
+    }
+    let address = |path| [string(":1.42"), string(path)].concat();
+    let gtk = [
+        string("org.app"),
+        vec![0],
+        string("/menubar"),
+        vec![0, 0],
+        string(":1.42"),
+    ]
+    .concat();
+    // The surface, and what each protocol says about it.
+    app.send(3, 0, &[7]);
+    app.send(4, 0, &[8, 7]);
+    app.send(8, 0, &address("/old"));
+    app.send(8, 0, &address("/kde"));
+    let menu = string("com.canonical.dbusmenu");
+    app.send(5, 2, &[&menu[..], &[9, 7]].concat());
+    app.send(9, 1, &address("/annotation"));
+    app.send(6, 0, &[10, 7]);
+    app.send(10, 0, &gtk);
+    // It asks for the focus once, not again when it comes back.
+    app.send(10, 3, &[1]);
+    while first.next().unwrap().2 != [1] {}
+
+    drop(jff);
+    drop(first);
+    std::fs::remove_file(keep.1.join("jff")).unwrap();
+    let jff = UnixListener::bind(keep.1.join("jff")).unwrap();
+    let mut second = Peer::new(jff.accept().unwrap().0);
+    second.byte();
+    second.greet_with(30, &GLOBALS);
+    let mut made = Vec::new();
+    for _ in GLOBALS {
+        made.push(*second.next().unwrap().2.last().unwrap());
+    }
+    let surface = second.expect(made[0], 0)[0];
+    let kde = second.expect(made[1], 0);
+    assert_eq!(kde[1], surface);
+    assert_eq!(second.expect(kde[0], 0), address("/kde"));
+    let annotation = second.expect(made[2], 2);
+    let id = annotation[annotation.len() - 2];
+    assert_eq!(annotation, [&menu[..], &[id, surface]].concat());
+    assert_eq!(second.expect(id, 1), address("/annotation"));
+    let shell = second.expect(made[3], 0);
+    assert_eq!(shell[1], surface);
+    assert_eq!(second.expect(shell[0], 0), gtk);
+    assert_eq!(second.next().unwrap().0, surface);
+}

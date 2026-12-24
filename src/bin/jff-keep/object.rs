@@ -164,6 +164,7 @@ fn subject(name: &str) -> &str {
         "unset_maximized" => "set_maximized",
         "unset_fullscreen" => "set_fullscreen",
         "unset_mode" => "set_mode",
+        "unset_modal" => "set_modal",
         "set_desync" => "set_sync",
         "place_below" => "place_above",
         name => name,
@@ -202,6 +203,11 @@ fn is_state(iface: &str, name: &str) -> bool {
             | ("wl_pointer", "set_cursor")
             | ("wp_cursor_shape_device_v1", "set_shape")
             | ("xdg_activation_v1", _)
+            | ("gtk_shell1", _)
+            | (
+                "gtk_surface1",
+                "present" | "request_focus" | "titlebar_gesture"
+            )
             | ("zwp_text_input_v3", _)
             | ("wl_data_device" | "zwp_primary_selection_device_v1", _)
             | ("wl_data_offer" | "zwp_primary_selection_offer_v1", _)
