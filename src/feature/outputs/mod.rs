@@ -936,6 +936,9 @@ pub fn same_pixel(from: (f64, f64), to: (f64, f64), scale: f64) -> bool {
 /// `JffState::redraw_to_be_safe`.
 const SAFETY_REDRAW_AFTER: Duration = Duration::from_millis(50);
 
+/// The longest frame of a game (40 fps) that the cursor waits for, see [`GamePace`].
+const GAME_FRAME: Duration = Duration::from_millis(25);
+
 /// The frame that follows requests that seem to change nothing.
 #[derive(Default)]
 pub struct SafetyRedraw {
@@ -945,6 +948,52 @@ pub struct SafetyRedraw {
     pub wanted: bool,
     /// When it was last asked for.
     asked: Option<Instant>,
+}
+
+/// The last two commits of the fullscreen window of a monitor.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GamePace {
+    last: Option<Instant>,
+    gap: Option<Duration>,
+}
+
+impl GamePace {
+    pub fn commit(&mut self, now: Instant) {
+        self.gap = self.last.map(|last| now.saturating_duration_since(last));
+        self.last = Some(now);
+    }
+
+    /// Whether the window's next frame comes soon enough to bring the cursor along. A frame
+    /// only for the cursor would hold up the game's. With VRR or tearing the game sets the
+    /// pace, else it has to draw at half the refresh rate at least.
+    pub fn brings_cursor(&self, refresh: Duration, game_sets_pace: bool, now: Instant) -> bool {
+        let mut limit = refresh * 2;
+        if game_sets_pace {
+            limit = limit.max(GAME_FRAME);
+        }
+        match (self.last, self.gap) {
+            (Some(last), Some(gap)) => gap <= limit && now.saturating_duration_since(last) <= limit,
+            _ => false,
+        }
+    }
+}
+
+/// Whether a cursor that takes `cursor` around the pointer shows on the monitor `rect` with the
+/// pointer at `at`.
+pub fn cursor_touches(
+    cursor: Rectangle<i32, Logical>,
+    at: Point<f64, Logical>,
+    rect: Rect,
+) -> bool {
+    let at = at.to_i32_floor::<i32>();
+    // a pixel more on each side, for the rounding of the scale
+    let area = (
+        at.x + cursor.loc.x - 1,
+        at.y + cursor.loc.y - 1,
+        cursor.size.w + 3,
+        cursor.size.h + 3,
+    );
+    layout::intersects(area, rect)
 }
 
 /// What a monitor needs when the timer of [`SafetyRedraw`] ends.
@@ -1010,6 +1059,16 @@ impl JffState {
     /// times a second, and all that changes most of the time is the cursor.
     pub fn redraw_after_motion(&mut self, from: Point<f64, Logical>, focused: Option<&Window>) {
         let pointer = self.pointer();
+        if narrow_redraws()
+            && pointer.is_grabbed()
+            && !self.overlay_holds_the_scene()
+            && self.focused_window.as_ref() == focused
+        {
+            // a button is held, which can change more than the cursor
+            let all = self.outputs.clone();
+            self.redraw_for_cursor(all);
+            return;
+        }
         if !narrow_redraws()
             || pointer.is_grabbed()
             || self.overlay_holds_the_scene()
@@ -1020,16 +1079,12 @@ impl JffState {
             return;
         }
         let to = pointer.current_location();
-        // A game that hides the cursor draws its own.
-        let hidden = matches!(
-            self.cursor.render_cursor(),
-            crate::render::cursor::RenderCursor::Hidden
-        );
-        if to != from && !hidden {
-            // The same test the frame uses to draw the cursor.
+        let millis = self.start_time.elapsed().as_millis() as u32;
+        // `None` in a game that hides the cursor and draws its own.
+        let cursor = self.cursor.render_cursor().area(millis);
+        if let Some(cursor) = cursor.filter(|_| to != from) {
             let near = |at: Point<f64, Logical>, output: &Output| {
-                let rect = layout::grow(output_rect(output), crate::app::tty::CURSOR_MARGIN);
-                layout::contains(rect, (at.x, at.y))
+                cursor_touches(cursor, at, output_rect(output))
             };
             let zoomed = self.zoomed();
             let moved = |output: &Output| {
@@ -1046,9 +1101,20 @@ impl JffState {
                 .cloned()
                 .collect();
             if !shown.is_empty() {
-                crate::zone!("why: cursor moved");
-                self.queue_redraw_on(&shown);
+                self.redraw_for_cursor(shown);
+                return;
             }
+        }
+        self.redraw_to_be_safe();
+    }
+
+    /// Ask for a frame on `outputs`, but not where a game's next one shows the cursor as well.
+    /// Should that one not come, the safety redraw does.
+    fn redraw_for_cursor(&mut self, mut outputs: Vec<Output>) {
+        outputs.retain(|output| !self.game_brings_cursor(output));
+        if !outputs.is_empty() {
+            crate::zone!("why: cursor moved");
+            self.queue_redraw_on(&outputs);
         }
         self.redraw_to_be_safe();
     }
@@ -1111,6 +1177,7 @@ impl JffState {
             if let Some(shown) = self.monitors_showing(root) {
                 crate::zone!("why: commit");
                 self.commit_batch.narrow_commits += 1;
+                self.note_game_commit(root, &shown);
                 self.queue_redraw_on(&shown);
                 return;
             }

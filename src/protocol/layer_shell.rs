@@ -62,7 +62,7 @@ pub const OVERLAY_ONLY: [Layer; 1] = [Layer::Overlay];
 /// Whether the client acknowledged the Fullscreen state and committed it. This is the state
 /// of the newest configure the client acked, not the pending one: a window that was only asked
 /// to go fullscreen (`with_pending_state`) has not shown it yet.
-fn fullscreen_committed(wl_surface: &WlSurface) -> bool {
+pub fn fullscreen_committed(wl_surface: &WlSurface) -> bool {
     with_states(wl_surface, |states| {
         let mut cached = states.cached_state.get::<ToplevelCachedState>();
         cached

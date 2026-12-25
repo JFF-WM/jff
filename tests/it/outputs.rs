@@ -189,3 +189,42 @@ fn the_safety_redraw_leaves_a_monitor_alone_that_keeps_drawing() {
     );
     assert_eq!(safety_need(at(10), None, at(60)), SafetyNeed::Frame);
 }
+
+#[test]
+fn the_cursor_waits_for_a_game_that_keeps_drawing() {
+    use jff_wm::feature::outputs::GamePace;
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let refresh = Duration::from_millis(6);
+    let paced = |gap: u64| {
+        let mut pace = GamePace::default();
+        pace.commit(at(100 - gap));
+        pace.commit(at(100));
+        pace
+    };
+    assert!(!GamePace::default().brings_cursor(refresh, true, at(100)));
+    assert!(paced(6).brings_cursor(refresh, false, at(105)));
+    // the game stopped
+    assert!(!paced(6).brings_cursor(refresh, false, at(120)));
+    // one picture now and then is not a game
+    assert!(!paced(90).brings_cursor(refresh, true, at(101)));
+    // 60 fps: the cursor is smoother on its own, unless the game sets the pace
+    assert!(!paced(17).brings_cursor(refresh, false, at(101)));
+    assert!(paced(17).brings_cursor(refresh, true, at(101)));
+}
+
+#[test]
+fn a_monitor_is_redrawn_only_for_a_cursor_that_reaches_it() {
+    use jff_wm::feature::outputs::cursor_touches;
+    use smithay::utils::Rectangle;
+    let arrow = Rectangle::<i32, Logical>::new((-4, -4).into(), (24, 24).into());
+    let right = (0, 0, 2560, 1080);
+    let touches = |x: f64| cursor_touches(arrow, (x, 500.0).into(), right);
+    assert!(!touches(-200.0));
+    assert!(!touches(-30.0));
+    assert!(touches(-10.0));
+    assert!(touches(100.0));
+    assert!(touches(2562.0));
+    assert!(!touches(2600.0));
+}

@@ -535,6 +535,8 @@ struct TtyOutput {
     last_vblank: Option<Duration>,
     /// When a frame was last drawn, also one that changed nothing.
     drawn_at: Option<std::time::Instant>,
+    /// How often the fullscreen window commits.
+    game: crate::feature::outputs::GamePace,
     /// The frame in flight was queued as an async (tearing) flip, so its presentation is not
     /// vsync'd. Set when the frame is queued, read at its vblank.
     async_flip: bool,
@@ -1161,6 +1163,36 @@ impl JffState {
                 lit.queue_redraw();
             }
         }
+    }
+
+    /// `root` committed, a window shown on `outputs`. Counts it if it is a fullscreen one.
+    pub fn note_game_commit(&mut self, root: &WlSurface, outputs: &[Output]) {
+        if !crate::protocol::layer_shell::fullscreen_committed(root) {
+            return;
+        }
+        if let Backend::Tty(tty) = &mut self.backend {
+            for lit in tty.outputs.values_mut() {
+                if outputs.contains(&lit.output) {
+                    lit.game.commit(std::time::Instant::now());
+                }
+            }
+        }
+    }
+
+    /// Whether a fullscreen game keeps `output` drawing, see
+    /// [`GamePace`](crate::feature::outputs::GamePace).
+    pub fn game_brings_cursor(&self, output: &Output) -> bool {
+        let Backend::Tty(tty) = &self.backend else {
+            return false;
+        };
+        tty.outputs
+            .values()
+            .find(|lit| lit.output == *output)
+            .is_some_and(|lit| {
+                let sets_pace = lit.vrr_on || lit.async_flip;
+                lit.game
+                    .brings_cursor(lit.refresh(), sets_pace, std::time::Instant::now())
+            })
     }
 
     /// When `output` last drew a frame, `None` when that is not known.

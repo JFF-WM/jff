@@ -644,6 +644,7 @@ impl Tty {
             late_frame: None,
             last_vblank: None,
             drawn_at: None,
+            game: Default::default(),
             async_flip: false,
             gamma: None,
             client_gamma: None,

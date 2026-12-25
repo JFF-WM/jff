@@ -17,7 +17,7 @@ use smithay::backend::renderer::utils::{with_renderer_surface_state, CommitCount
 use smithay::desktop::utils::bbox_from_surface_tree;
 use smithay::input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{IsAlive, Logical, Point, Transform};
+use smithay::utils::{IsAlive, Logical, Point, Rectangle, Transform};
 use smithay::wayland::compositor::{with_states, with_surface_tree_downward, TraversalAction};
 use xcursor::parser::parse_xcursor;
 use xcursor::CursorTheme;
@@ -132,6 +132,26 @@ pub fn surface_tree_signature(root: &WlSurface) -> Vec<CommitCounter> {
 }
 
 impl RenderCursor {
+    /// The part of the screen the cursor takes with the pointer at (0, 0). `None` like
+    /// [`Self::look`].
+    pub fn area(&self, millis: u32) -> Option<Rectangle<i32, Logical>> {
+        match self {
+            RenderCursor::Hidden => None,
+            RenderCursor::Named(cursor) => {
+                let frame = cursor.frame(millis);
+                Some(Rectangle::new(
+                    (-frame.hotspot.x, -frame.hotspot.y).into(),
+                    frame.size.into(),
+                ))
+            }
+            RenderCursor::Surface { hotspot, surface } => {
+                let mut area = bbox_from_surface_tree(surface, (0, 0));
+                area.loc -= *hotspot;
+                (area.size.w > 0 && area.size.h > 0).then_some(area)
+            }
+        }
+    }
+
     /// The look of this cursor at `scale`, `millis` after start (themed cursors can animate).
     /// `None` when there is no picture: hidden, or a client's surface that has nothing in it.
     pub fn look(&self, millis: u32, scale: f64) -> Option<CursorLook> {
