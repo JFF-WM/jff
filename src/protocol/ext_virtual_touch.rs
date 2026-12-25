@@ -213,6 +213,7 @@ impl Dispatch<ExtVirtualTouchV1, VirtualTouch> for JffState {
     ) {
         use ext_virtual_touch_v1::Request;
 
+        state.redraw_all_after_batch();
         let update = match request {
             Request::Down { time, id, x, y } => Update::Down {
                 time,

@@ -297,11 +297,7 @@ pub fn run() -> anyhow::Result<()> {
             crate::protocol::color_management::flush_pending_info(state);
             crate::protocol::color_management::refresh_feedbacks(state);
             state.refresh_capture_colors();
-            // a commit, a request that moved a window, a new client... Not when all the batch
-            // did was commits of windows, which asked for the monitors that show them.
-            if !state.batch_redraw_is_narrow() {
-                state.queue_redraw_all();
-            }
+            state.redraw_after_batch();
             Ok(PostAction::Continue)
         },
     )?;

@@ -61,6 +61,7 @@ impl Dispatch<WpPointerWarpV1, ()> for JffState {
         {
             // a bad request is ignored, the protocol lets us
             if surface.client() == pointer.client() {
+                state.redraw_all_after_batch();
                 state.warp_pointer(&surface, (x, y).into(), serial);
             }
         }

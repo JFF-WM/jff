@@ -8,10 +8,11 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use smithay::backend::input::{AbsolutePositionEvent, InputBackend, InputTime};
-use smithay::desktop::layer_map_for_output;
 use smithay::desktop::space::SpaceElement;
+use smithay::desktop::{layer_map_for_output, WindowSurfaceType};
 use smithay::input::pointer::MotionEvent;
 use smithay::output::{Output, Scale as OutputScale};
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::protocol::wl_output::Transform as WireTransform;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -921,6 +922,19 @@ pub struct CommitBatch {
     scene: u64,
 }
 
+/// How long a change that nothing noticed can stay off the screen, see
+/// `JffState::redraw_to_be_safe`.
+const SAFETY_REDRAW_AFTER: Duration = Duration::from_millis(50);
+
+/// The frame that follows requests that seem to change nothing.
+#[derive(Default)]
+pub struct SafetyRedraw {
+    /// The timer runs.
+    armed: bool,
+    /// No frame was asked for on every monitor since.
+    pub wanted: bool,
+}
+
 impl JffState {
     /// A batch of client requests begins. Remembers how the scene looks, so that its end can
     /// tell whether the requests changed anything besides the buffers of windows.
@@ -936,20 +950,51 @@ impl JffState {
     }
 
     /// A request that needs a frame on every monitor and that `scene_signature` cannot see
-    /// (a cursor image, a capture, a gamma table, a monitor switched on or off).
+    /// (a cursor image, input from a client, a capture, a gamma table, a monitor switched on or
+    /// off).
     pub fn redraw_all_after_batch(&mut self) {
         self.commit_batch.needs_all = true;
     }
 
-    /// A batch of client requests ended. `true` when all it did was commits of window buffers,
-    /// and `queue_redraw_for_commit` already asked for frames on the monitors that show them:
-    /// the frame on every monitor that follows any other batch is not needed.
-    pub fn batch_redraw_is_narrow(&self) -> bool {
-        narrow_redraws()
-            && self.commit_batch.narrow_commits > 0
-            && !self.commit_batch.needs_all
-            && !self.overlay_holds_the_scene()
-            && self.commit_batch.scene == self.scene_signature()
+    /// A batch of client requests ended: ask for the frames it needs.
+    pub fn redraw_after_batch(&mut self) {
+        let batch = &self.commit_batch;
+        if !narrow_redraws()
+            || batch.needs_all
+            || self.overlay_holds_the_scene()
+            || batch.scene != self.scene_signature()
+        {
+            self.queue_redraw_all();
+        } else if batch.narrow_commits == 0 {
+            self.redraw_to_be_safe();
+        }
+        // Else all it did was commits of buffers, and `queue_redraw_for_commit` asked for frames
+        // on the monitors that show them.
+    }
+
+    /// Nothing that is known to be drawn changed (an answer to a ping, a destroyed buffer).
+    /// A frame comes a little later all the same, for what `scene_signature` may not see, unless
+    /// every monitor is asked for one before.
+    fn redraw_to_be_safe(&mut self) {
+        self.safety_redraw.wanted = true;
+        if self.safety_redraw.armed {
+            return;
+        }
+        let armed = self.loop_handle.insert_source(
+            Timer::from_duration(SAFETY_REDRAW_AFTER),
+            |_, _, state: &mut JffState| {
+                state.safety_redraw.armed = false;
+                if state.safety_redraw.wanted {
+                    crate::zone!("safety_redraw");
+                    state.queue_redraw_all();
+                }
+                TimeoutAction::Drop
+            },
+        );
+        self.safety_redraw.armed = armed.is_ok();
+        if armed.is_err() {
+            self.queue_redraw_all();
+        }
     }
 
     /// `root`, the toplevel at the root of a surface tree that just committed, has new content.
@@ -968,13 +1013,22 @@ impl JffState {
         self.queue_redraw_all();
     }
 
-    /// The monitors that draw the window whose toplevel surface is `root`, by the same test the
+    /// The monitors that draw the window or panel whose surface is `root`, by the same test the
     /// frame uses to take a window in. `None` when it is not certain.
     fn monitors_showing(&self, root: &WlSurface) -> Option<Vec<Output>> {
         // The commit that maps something, or changes the tree, may change the monitors a window
         // is on.
         if self.window_outputs_dirty.load(Ordering::Relaxed) {
             return None;
+        }
+        // A panel is drawn on its own monitor only.
+        let of_panel = self.layer_outputs().find(|output| {
+            layer_map_for_output(output)
+                .layer_for_surface(root, WindowSurfaceType::TOPLEVEL)
+                .is_some()
+        });
+        if let Some(output) = of_panel {
+            return Some(vec![output.clone()]);
         }
         let entry = self
             .desk

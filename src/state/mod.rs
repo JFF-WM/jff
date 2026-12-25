@@ -162,6 +162,7 @@ pub struct JffState {
     pub window_outputs_dirty: AtomicBool,
     /// What the commits of the current batch of client requests asked for (`JFF_NARROW_REDRAW`).
     pub commit_batch: crate::feature::outputs::CommitBatch,
+    pub safety_redraw: crate::feature::outputs::SafetyRedraw,
     /// `window_list` while the publishers of one event-loop iteration share it: whether
     /// sharing is on, and the list once someone asked for it (see `share_window_list`).
     pub window_list_memo: std::sync::Mutex<(
@@ -787,6 +788,7 @@ impl JffState {
             // The first pass always runs.
             window_outputs_dirty: AtomicBool::new(true),
             commit_batch: Default::default(),
+            safety_redraw: Default::default(),
             window_list_memo: std::sync::Mutex::new((false, None)),
             output_globals,
             retiring_globals: Vec::new(),

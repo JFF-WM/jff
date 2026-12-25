@@ -792,7 +792,7 @@ impl JffState {
     }
 
     /// The monitors: every output that has a layer map.
-    fn layer_outputs(&self) -> impl Iterator<Item = &Output> {
+    pub(crate) fn layer_outputs(&self) -> impl Iterator<Item = &Output> {
         self.outputs.iter()
     }
 

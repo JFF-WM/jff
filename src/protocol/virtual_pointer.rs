@@ -138,6 +138,7 @@ impl Dispatch<ZwlrVirtualPointerV1, PointerData> for JffState {
     ) {
         use zwlr_virtual_pointer_v1::Request;
 
+        state.redraw_all_after_batch();
         // Idle tools (ext-idle-notify) count this as input, like a real mouse.
         if !matches!(request, Request::Destroy) {
             state.idle_notifier_state.notify_activity(&state.seat);

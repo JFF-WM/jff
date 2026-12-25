@@ -23,6 +23,7 @@ use crate::state::JffState;
 
 impl VirtualKeyboardHandler for JffState {
     fn process_virtual_keyboard_event(&mut self, event: InputEvent<VirtualKeyboardBackend>) {
+        self.redraw_all_after_batch();
         match event {
             InputEvent::Keyboard { event } => {
                 // Idle tools count this as input, like a real keyboard.

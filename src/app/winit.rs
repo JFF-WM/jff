@@ -195,6 +195,7 @@ impl JffState {
     /// TTY backend it is drawn at the end of the event loop pass, once per vblank at most, a
     /// monitor that is never asked draws nothing.
     pub fn queue_redraw_all(&mut self) {
+        self.safety_redraw.wanted = false;
         if self.backend.is_tty() {
             self.queue_redraw_tty();
         } else if let Backend::Winit(winit) = &self.backend {
