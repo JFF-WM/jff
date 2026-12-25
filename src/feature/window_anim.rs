@@ -3,7 +3,7 @@
 //! * Open: starting from when the window first had something to show (`Entry::shown`) its
 //!   alpha goes 0 -> 1, and for some styles it also scales or moves, see [`open_frame`].
 //! * Close: a destroyed window is gone immediately, so just before removing it we take a
-//!   picture (`JffState::capture_window`, the same one the window screenshot uses) and keep
+//!   picture (`JffState::window_texture`, a texture) and keep
 //!   drawing that picture, fading out, as a [`Ghost`]. If the picture can't be taken (the
 //!   surface is already dead) the window just disappears, like before.
 //!
@@ -17,17 +17,14 @@
 
 use std::time::{Duration, Instant};
 
-use smithay::backend::allocator::Fourcc;
-use smithay::backend::renderer::element::memory::{
-    MemoryRenderBuffer, MemoryRenderBufferRenderElement,
-};
-use smithay::backend::renderer::element::Kind;
-use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::element::texture::TextureRenderElement;
+use smithay::backend::renderer::element::{Id, Kind};
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
+use smithay::backend::renderer::Renderer;
 use smithay::desktop::Window;
 use smithay::utils::{Logical, Physical, Point, Scale, Size, Transform};
 
 use crate::config::OpenStyle;
-use crate::feature::screenshot::capture::Captured;
 use crate::primitives::layout::Rect;
 use crate::render::effects::rounded::is_fullscreen;
 use crate::render::elements::JffElement;
@@ -185,7 +182,10 @@ pub fn ghost_frame(motion: GhostMotion, window: Rect, t: f32) -> (f32, (f64, f64
 
 /// The picture of a window that went away, minimized or came back, fading and moving.
 pub struct Ghost {
-    buffer: MemoryRenderBuffer,
+    /// Drawn once from the window, on the GPU only: a copy in memory takes long enough to miss a
+    /// frame.
+    picture: GlesTexture,
+    id: Id,
     /// What the picture shows, in logical pixels: it has more pixels on a scaled monitor.
     size: Size<i32, Logical>,
     /// Top-left corner of the window geometry, in the shared space.
@@ -197,9 +197,9 @@ pub struct Ghost {
 }
 
 impl Ghost {
-    /// `picture` is premultiplied RGBA, as `capture_window` returns it.
+    /// `picture` is what `window_texture` returns.
     pub fn new(
-        picture: &Captured,
+        picture: GlesTexture,
         pos: (i32, i32),
         size: Size<i32, Logical>,
         workspace: usize,
@@ -209,7 +209,7 @@ impl Ghost {
 
     /// A ghost that does `motion` (`pos` and `size` are the window's).
     pub fn moving(
-        picture: &Captured,
+        picture: GlesTexture,
         pos: (i32, i32),
         size: Size<i32, Logical>,
         workspace: usize,
@@ -217,14 +217,8 @@ impl Ghost {
     ) -> Self {
         Self {
             size,
-            buffer: MemoryRenderBuffer::from_slice(
-                &picture.rgba,
-                Fourcc::Abgr8888,
-                (picture.width as i32, picture.height as i32),
-                1,
-                Transform::Normal,
-                None,
-            ),
+            picture,
+            id: Id::new(),
             pos: pos.into(),
             workspace,
             started: Instant::now(),
@@ -260,18 +254,21 @@ pub fn ghost_elements(
         let loc: Point<f64, Physical> =
             Point::<f64, Logical>::from((x - f64::from(origin.x), y - f64::from(origin.y)))
                 .to_physical(Scale::from(crate::render::effects::frame_scale::get()));
-        match MemoryRenderBufferRenderElement::from_buffer(
-            &mut *renderer,
-            loc,
-            &ghost.buffer,
-            Some(alpha),
-            None,
-            Some(size),
-            Kind::Unspecified,
-        ) {
-            Ok(element) => out.push(JffElement::Memory(element)),
-            Err(err) => tracing::warn!("error drawing a closing window: {err:?}"),
-        }
+        out.push(JffElement::Texture(
+            TextureRenderElement::from_static_texture(
+                ghost.id.clone(),
+                renderer.context_id(),
+                loc,
+                ghost.picture.clone(),
+                1,
+                Transform::Normal,
+                Some(alpha),
+                None,
+                Some(size),
+                None,
+                Kind::Unspecified,
+            ),
+        ));
     }
 }
 
@@ -285,10 +282,9 @@ impl JffState {
         if !self.can_animate_window(window) {
             return None;
         }
-        let color = self.window_output_color(window);
-        match self.capture_window_in(window, color) {
+        match self.window_texture(window) {
             Ok(picture) => Some(Ghost::moving(
-                &picture,
+                picture,
                 pos,
                 window.geometry().size,
                 workspace,
@@ -311,11 +307,10 @@ impl JffState {
         if !self.can_animate_window(window) {
             return;
         }
-        let color = self.window_output_color(window);
-        match self.capture_window_in(window, color) {
+        match self.window_texture(window) {
             Ok(picture) => {
                 self.closing.push(Ghost::moving(
-                    &picture,
+                    picture,
                     pos,
                     window.geometry().size,
                     workspace,
@@ -388,12 +383,10 @@ impl JffState {
         {
             return;
         }
-        // The picture is made in the colors of the monitor it fades on, which draws it as it is.
-        let color = self.window_output_color(window);
-        match self.capture_window_in(window, color) {
+        match self.window_texture(window) {
             Ok(picture) => {
                 self.closing
-                    .push(Ghost::new(&picture, pos, window.geometry().size, workspace))
+                    .push(Ghost::new(picture, pos, window.geometry().size, workspace))
             }
             Err(why) => tracing::debug!("no close animation: {why}"),
         }

@@ -5,16 +5,18 @@ use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement
 use smithay::backend::renderer::element::render_elements;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
+use smithay::backend::renderer::element::texture::TextureRenderElement;
 use smithay::backend::renderer::element::utils::{RelocateRenderElement, RescaleRenderElement};
 use smithay::backend::renderer::gles::element::PixelShaderElement;
-use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 
 use crate::render::effects::border::BorderElement;
 use crate::render::effects::framebuffer_effect::FramebufferEffectElement;
 use crate::render::effects::hdr::HdrFrameElement;
 use crate::render::effects::magnifier::MagnifiedElement;
 use crate::render::effects::rounded::{
-    RoundedMemoryElement, RoundedScaledMemoryElement, RoundedSurfaceElement, RoundedThumbElement,
+    RoundedMemoryElement, RoundedScaledMemoryElement, RoundedSurfaceElement, RoundedTextureElement,
+    RoundedThumbElement,
 };
 
 render_elements! {
@@ -40,6 +42,9 @@ render_elements! {
     /// A window's border: a ring that keeps its id while it changes colour or turns.
     Border = BorderElement,
     LinearMemory = RoundedMemoryElement,
+    /// The picture of a window that is gone or on its way.
+    Texture = TextureRenderElement<GlesTexture>,
+    LinearTexture = RoundedTextureElement,
     LinearScaledMemory = RoundedScaledMemoryElement,
     /// The working-space texture of an HDR output, drawn through the final pass.
     Hdr = HdrFrameElement,

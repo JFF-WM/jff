@@ -26,12 +26,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
+use smithay::backend::renderer::element::texture::TextureRenderElement;
 use smithay::backend::renderer::element::utils::{RelocateRenderElement, RescaleRenderElement};
 use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement};
 use smithay::backend::renderer::gles::element::PixelShaderElement;
 use smithay::backend::renderer::gles::{
-    GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, Uniform, UniformName,
-    UniformType,
+    GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
+    UniformName, UniformType,
 };
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
 use smithay::backend::renderer::Frame;
@@ -309,6 +310,11 @@ impl Rounding {
         JffElement::from(self.element(element, false))
     }
 
+    /// The picture of a window, drawn through the shader.
+    pub fn wrap_texture(&self, element: TextureRenderElement<GlesTexture>) -> JffElement {
+        JffElement::from(self.element(element, false))
+    }
+
     /// A painted picture drawn at another size, through the shader.
     pub fn wrap_scaled_memory(
         &self,
@@ -368,6 +374,9 @@ pub type RoundedThumbElement = RoundedElement<ThumbSurface>;
 
 /// A painted picture drawn through the shader.
 pub type RoundedMemoryElement = RoundedElement<MemoryRenderBufferRenderElement<GlesRenderer>>;
+
+/// The picture of a window drawn through the shader.
+pub type RoundedTextureElement = RoundedElement<TextureRenderElement<GlesTexture>>;
 
 /// A painted picture drawn at another size, through the shader.
 pub type RoundedScaledMemoryElement =

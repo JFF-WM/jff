@@ -442,6 +442,32 @@ pub(crate) fn render_to_rgba<E: RenderElement<GlesRenderer>>(
     })
 }
 
+/// Render `elements` (front to back, in picture pixels) into a new texture of `size`, for the
+/// same renderer to draw from. Nothing is read back and the CPU waits for nothing.
+fn render_to_texture<E: RenderElement<GlesRenderer>>(
+    renderer: &mut GlesRenderer,
+    size: (i32, i32),
+    scale: f64,
+    elements: &[E],
+    clear: [f32; 4],
+) -> Result<GlesTexture, String> {
+    if size.0 <= 0 || size.1 <= 0 {
+        return Err("nothing to capture: the picture would be empty".to_string());
+    }
+    let mut texture: GlesTexture = renderer
+        .create_buffer(Fourcc::Abgr8888, size.into())
+        .map_err(|err| format!("could not create an offscreen buffer: {err:?}"))?;
+    let mut target = renderer
+        .bind(&mut texture)
+        .map_err(|err| format!("could not draw into the offscreen buffer: {err:?}"))?;
+    let physical: Size<i32, Physical> = size.into();
+    OutputDamageTracker::new(physical, scale, Transform::Normal)
+        .render_output(renderer, &mut target, 0, elements, clear)
+        .map_err(|err| format!("could not render the picture: {err:?}"))?;
+    drop(target);
+    Ok(texture)
+}
+
 /// Render `elements` (front to back, in picture pixels) straight into `dmabuf`, a buffer a
 /// client made for a capture. Nothing is read back to the CPU.
 pub(crate) fn render_to_dmabuf<E: RenderElement<GlesRenderer>>(
@@ -1609,7 +1635,14 @@ impl JffState {
         crate::zone!("capture_window");
         // A picture in a file (or a stream) is sRGB.
         let color = crate::protocol::color_management::capture_color(&self.config);
-        self.capture_window_in(window, color)
+        let (elements, scale_factor, size) = self.window_surface_elements(window, color, 1.0)?;
+        render_to_rgba(
+            self.backend.renderer(),
+            (size.w, size.h),
+            scale_factor,
+            &elements,
+            [0.0; 4],
+        )
     }
 
     /// A picture of `window` that fits in `max_w` by `max_h` pixels (never enlarged), drawn at
@@ -1652,16 +1685,14 @@ impl JffState {
         )
     }
 
-    /// [`JffState::capture_window`] with the colors of the picture chosen: surfaces are converted
-    /// to `color` (`None`: left as their clients drew them). The picture of a window that is
-    /// closing is made in the colors of its monitor, so the fade can be drawn as it is.
-    pub(crate) fn capture_window_in(
-        &mut self,
-        window: &Window,
-        color: Option<OutputColor>,
-    ) -> Result<Captured, String> {
+    /// The picture of [`JffState::capture_window`] as a texture, for the animation of a window
+    /// that closes or minimizes. It is made in the colors of its monitor, so it can be drawn there
+    /// as it is.
+    pub(crate) fn window_texture(&mut self, window: &Window) -> Result<GlesTexture, String> {
+        crate::zone!("window_texture");
+        let color = self.window_output_color(window);
         let (elements, scale_factor, size) = self.window_surface_elements(window, color, 1.0)?;
-        render_to_rgba(
+        render_to_texture(
             self.backend.renderer(),
             (size.w, size.h),
             scale_factor,

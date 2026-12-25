@@ -117,6 +117,7 @@ pub fn linearize(
             JffElement::Surface(inner) => rounding.wrap(inner),
             JffElement::Thumb(inner) => rounding.wrap_thumb(inner),
             JffElement::Memory(inner) => rounding.wrap_memory(inner),
+            JffElement::Texture(inner) => rounding.wrap_texture(inner),
             JffElement::ScaledMemory(inner) => rounding.wrap_scaled_memory(inner),
             JffElement::Solid(inner) => JffElement::Solid(solid(space, &inner)),
             other => other,
