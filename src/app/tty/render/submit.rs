@@ -1,6 +1,7 @@
 //! Giving a frame to the output's compositor, and queueing it for the vblank.
 
 use super::super::*;
+use crate::render::hwga_gpu;
 
 /// The blocking wait for the GPU was logged already: once per run is enough.
 static FENCE_WAIT_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -58,6 +59,7 @@ pub(super) fn submit_plain(
     } = show;
     let async_flip = matches!(presentation, PresentationMode::Async);
     let mut out = Submitted::default();
+    let timer = hwga_gpu::begin(renderer);
     match lit.compositor.render_frame(
         &mut *renderer,
         elements,
@@ -170,5 +172,6 @@ pub(super) fn submit_plain(
         }
         Err(err) => tracing::warn!("error rendering frame: {err}"),
     }
+    hwga_gpu::finish(renderer, timer, out.queued.then_some(&hwga_gpu::FRAME));
     out
 }

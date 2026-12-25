@@ -28,6 +28,7 @@ use crate::primitives::hdr_output::{frame_content_peak, FinalPass};
 use crate::protocol::color_management::WorkingSpace;
 use crate::render::effects::rounded::Rounding;
 use crate::render::elements::JffElement;
+use crate::render::hwga_gpu;
 
 const SHADER: &str = include_str!("shaders/hdr_final.frag");
 
@@ -42,6 +43,7 @@ fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
         return cached.0.clone();
     }
     let vec3 = |name| UniformName::new(name, UniformType::_3f);
+    crate::zone!("build shader");
     let compiled = renderer
         .compile_custom_texture_shader(
             SHADER,
@@ -306,6 +308,7 @@ impl HdrFrame {
     ) -> Result<(HdrFrameElement, RenderElementStates), DamageError<GlesError>> {
         crate::zone!("hdr_render");
         let _drawing = super::gamut::begin_hdr_draw();
+        let timer = hwga_gpu::begin(renderer);
         let (damage, states) = {
             let mut target = renderer
                 .bind(&mut self.texture)
@@ -316,6 +319,7 @@ impl HdrFrame {
             // The next pass draws from this texture on the same context, so it is ordered after this one.
             (result.damage.cloned(), result.states)
         };
+        hwga_gpu::finish(renderer, timer, Some(&hwga_gpu::HDR));
         self.age = 1;
         if let Some(damage) = damage.filter(|damage| !damage.is_empty()) {
             self.damage.add(damage);

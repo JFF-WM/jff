@@ -29,6 +29,7 @@ use smithay::gpu_span_location;
 use smithay::utils::{Buffer, Size};
 
 use crate::config;
+use crate::render::hwga_gpu;
 
 /// Blur settings for one blur. Cheap to copy and compare, so effects can detect changes with
 /// `==`.
@@ -77,6 +78,7 @@ struct Programs {
 pub struct BlurProgram(Rc<Programs>);
 
 unsafe fn compile_program(gl: &ffi::Gles2, fragment: &str) -> Result<Program, GlesError> {
+    crate::zone!("build shader");
     let id = unsafe { link_program(gl, include_str!("shaders/blur.vert"), fragment)? };
 
     let uniform = |name: &std::ffi::CStr| unsafe { gl.GetUniformLocation(id, name.as_ptr()) };
@@ -248,6 +250,7 @@ impl Blur {
                 // Clear stale errors so the check below reflects only our work.
                 while gl.GetError() != ffi::NO_ERROR {}
 
+                let timer = hwga_gpu::start(gl);
                 let saved = SavedGlState::capture(gl);
 
                 gl.Disable(ffi::BLEND);
@@ -284,6 +287,7 @@ impl Blur {
                 end_program(gl, &programs.up);
 
                 gl.DeleteFramebuffers(1, &fbo);
+                hwga_gpu::end(gl, timer, Some(&hwga_gpu::BLUR));
 
                 let error = gl.GetError();
                 saved.restore(gl);

@@ -6,4 +6,5 @@
 pub mod cursor;
 pub mod effects;
 pub mod elements;
+pub mod hwga_gpu;
 pub mod private;
