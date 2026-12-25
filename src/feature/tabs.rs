@@ -15,6 +15,7 @@
 //! over the shown tab of its own container it is tiled with it, at an edge or off the container it
 //! leaves it.
 
+use std::cell::OnceCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -77,9 +78,15 @@ pub struct TabStrips {
 }
 
 struct Painted {
-    /// What it was painted from: painted again when this changes.
+    /// What all of it was painted from: painted again whole when this changes.
     key: u64,
-    buffer: MemoryRenderBuffer,
+    /// What each tab shows. Only the tabs that change are painted again: a title can change
+    /// many times a second.
+    tabs: Vec<u64>,
+    /// The tabs of a flat strip. Of a glass one its icons and titles, in front of `glass`.
+    front: MemoryRenderBuffer,
+    /// The whole glass strip in one picture, made when asked for.
+    whole: OnceCell<MemoryRenderBuffer>,
     /// The strip in the shared space.
     at: Rect,
     /// The size of the picture, in its own pixels (the strip's size at the monitor's scale).
@@ -87,18 +94,48 @@ struct Painted {
     glass: Option<Glass>,
 }
 
-/// A strip of glass cards in layers, front to back: the labels, the highlight, the cards and
-/// their blur.
+impl Painted {
+    fn picture(&self) -> &MemoryRenderBuffer {
+        let Some(glass) = &self.glass else {
+            return &self.front;
+        };
+        self.whole.get_or_init(|| {
+            let (width, height) = self.pixels;
+            let mut all = bytes_of(&glass.cards);
+            if let Some(active) = glass.active {
+                let scale = f64::from(width) / f64::from(self.at.2.max(1));
+                let at = |v: i32| (f64::from(v) * scale).round() as i32;
+                let corner = (at(active.0 - self.at.0), at(active.1 - self.at.1));
+                put_over(
+                    &mut all,
+                    (width, height),
+                    &glass.highlight,
+                    corner,
+                    glass.highlight_pixels,
+                );
+            }
+            put_over(
+                &mut all,
+                (width, height),
+                &self.front,
+                (0, 0),
+                (width, height),
+            );
+            buffer_from(&all, width, height)
+        })
+    }
+}
+
+/// What a glass strip has behind its labels, front to back: the highlight, the cards and their
+/// blur.
 struct Glass {
     /// What the cards were painted from. The titles change far more often than they do.
     key: u64,
-    labels: MemoryRenderBuffer,
     highlight: MemoryRenderBuffer,
     /// The size of `highlight` on the desk: another one is painted when the cards resize.
     highlight_size: (i32, i32),
+    highlight_pixels: (i32, i32),
     cards: MemoryRenderBuffer,
-    /// `cards` with the highlight in place, for the picture of the whole strip.
-    canvas: Vec<Pixel>,
     /// The blur behind each card that is drawn.
     blurs: Vec<(Id, Rect)>,
     /// The card with the highlight.
@@ -118,6 +155,29 @@ impl Glass {
         Some(tab_strip::slide(from, to, elapsed))
     }
 
+    /// Move the highlight to the card at `active`: it slides there when `slides` and it keeps
+    /// its size.
+    fn highlight_to(&mut self, active: Option<Rect>, look: &Look<'_>, slides: bool) {
+        if self.active == active {
+            return;
+        }
+        let size = active.map_or((1, 1), |rect| (rect.2, rect.3));
+        let now = Instant::now();
+        let from = if slides && self.highlight_size == size && active.is_some() {
+            self.highlight_at(now)
+        } else {
+            None
+        };
+        self.slide = from
+            .map(|at| at.map(|v| v.round() as i32))
+            .map(|at| ((at[0], at[1], at[2], at[3]), now));
+        self.active = active;
+        if self.highlight_size != size {
+            (self.highlight, self.highlight_pixels) = paint_highlight(look, active);
+            self.highlight_size = size;
+        }
+    }
+
     fn sliding(&self, now: Instant) -> bool {
         self.slide
             .is_some_and(|(_, since)| now.saturating_duration_since(since) < tab_strip::SLIDE)
@@ -134,6 +194,15 @@ struct Label {
     /// A window of the tab asks for attention (a chat message, a finished build): the tab shows
     /// a dot, which goes when the window gets the keyboard, so it is seen in a hidden tab.
     urgent: bool,
+}
+
+impl Label {
+    fn key(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (&self.app_id, &self.title).hash(&mut hasher);
+        (self.active, self.hidden, self.urgent).hash(&mut hasher);
+        hasher.finish()
+    }
 }
 
 impl TabStrips {
@@ -196,7 +265,7 @@ impl TabStrips {
                 .collect();
             let mut hasher = DefaultHasher::new();
             (strip, area, tabs, scale.to_bits(), style.radius).hash(&mut hasher);
-            (fonts.is_some(), config.blur().off).hash(&mut hasher);
+            (fonts.is_some(), config.blur().off, labels.len()).hash(&mut hasher);
             for color in [
                 style.urgent,
                 style.background,
@@ -213,28 +282,22 @@ impl TabStrips {
             ] {
                 color.map(f32::to_bits).hash(&mut hasher);
             }
+            let key = hasher.finish();
             for label in &labels {
-                (label.active, label.hidden, label.urgent).hash(&mut hasher);
+                (label.hidden, label.urgent).hash(&mut hasher);
             }
             let cards_key = hasher.finish();
-            for label in &labels {
-                (
-                    &label.app_id,
-                    &label.title,
-                    label.active,
-                    label.hidden,
-                    label.urgent,
-                )
-                    .hash(&mut hasher);
-            }
-            let key = hasher.finish();
-            if self
-                .painted
-                .get(&container.id())
-                .is_some_and(|p| p.key == key)
-            {
+            let tab_keys: Vec<u64> = labels.iter().map(Label::key).collect();
+            let before = self.painted.get(&container.id()).filter(|p| p.key == key);
+            let changed: Vec<bool> = tab_keys
+                .iter()
+                .enumerate()
+                .map(|(i, key)| before.is_none_or(|p| p.tabs.get(i) != Some(key)))
+                .collect();
+            if before.is_some() && !changed.contains(&true) {
                 continue;
             }
+            crate::zone!("tabs: paint");
             let icons: Vec<Option<Arc<Icon>>> = members
                 .iter()
                 .zip(&labels)
@@ -248,33 +311,47 @@ impl TabStrips {
                 scale: scale as f32,
                 solid: config.blur().off,
             };
-            let (canvas, glass, width, height) = if tabs.style == TabStyle::Glass {
-                let before = self.painted.remove(&container.id()).and_then(|p| p.glass);
-                let slides = config.window_animations();
-                let (front, width, height) = paint(fonts, &labels, &icons, &look);
-                let mut glass = match before {
-                    Some(glass) if glass.key == cards_key => glass,
-                    before => paint_glass(&look, &labels, cards_key, before, slides),
-                };
-                glass.labels = buffer_of(&front, width, height);
-                let mut whole = glass.canvas.clone();
-                for (under, above) in whole.iter_mut().zip(&front) {
-                    let keep = 1.0 - above[3];
-                    for (u, a) in under.iter_mut().zip(above) {
-                        *u = a + *u * keep;
-                    }
-                }
-                (whole, Some(glass), width, height)
-            } else {
-                let (canvas, width, height) = paint(fonts, &labels, &icons, &look);
-                (canvas, None, width, height)
+            let before = self.painted.remove(&container.id());
+            let same = before.as_ref().is_some_and(|p| p.key == key);
+            let (canvas, width, height) = paint(fonts, &labels, &icons, &look, &changed);
+            let (front, glass) = match before {
+                Some(before) => (Some(before.front).filter(|_| same), before.glass),
+                None => (None, None),
             };
-            let buffer = buffer_of(&canvas, width, height);
+            let front = match front {
+                Some(mut front) => {
+                    let areas = look
+                        .rects
+                        .iter()
+                        .zip(&changed)
+                        .filter(|(_, changed)| **changed)
+                        .filter_map(|(rect, _)| look.pixels_of(*rect, (width, height)));
+                    copy_areas(&mut front, &canvas, width, areas.collect());
+                    front
+                }
+                None => buffer_of(&canvas, width, height),
+            };
+            let glass = (tabs.style == TabStyle::Glass).then(|| {
+                let slides = config.window_animations();
+                let active = labels
+                    .iter()
+                    .zip(&look.rects)
+                    .find(|(label, _)| label.active && !label.hidden)
+                    .map(|(_, rect)| *rect);
+                let mut glass = match glass {
+                    Some(glass) if glass.key == cards_key => glass,
+                    before => paint_glass(&look, &labels, cards_key, before),
+                };
+                glass.highlight_to(active, &look, slides);
+                glass
+            });
             self.painted.insert(
                 container.id(),
                 Painted {
                     key,
-                    buffer,
+                    tabs: tab_keys,
+                    front,
+                    whole: OnceCell::new(),
                     at: strip,
                     pixels: (width, height),
                     glass,
@@ -304,7 +381,7 @@ impl TabStrips {
     ) -> Option<(&MemoryRenderBuffer, Rect, (i32, i32))> {
         self.painted
             .get(&container)
-            .map(|painted| (&painted.buffer, painted.at, painted.pixels))
+            .map(|painted| (painted.picture(), painted.at, painted.pixels))
     }
 
     /// The strip of `container` as a frame element, if it has one painted. Call it right after
@@ -349,10 +426,10 @@ impl TabStrips {
             };
         let (x, y) = (f64::from(painted.at.0), f64::from(painted.at.1));
         let Some(glass) = &painted.glass else {
-            push(renderer, &painted.buffer, x, y);
+            push(renderer, &painted.front, x, y);
             return;
         };
-        push(renderer, &glass.labels, x, y);
+        push(renderer, &painted.front, x, y);
         if let Some(at) = glass.highlight_at(Instant::now()) {
             push(renderer, &glass.highlight, at[0], at[1]);
         }
@@ -401,7 +478,7 @@ impl TabStrips {
         match MemoryRenderBufferRenderElement::from_buffer(
             &mut *renderer,
             corner.to_f64(),
-            &painted.buffer,
+            painted.picture(),
             None,
             None,
             None,
@@ -553,26 +630,106 @@ struct Look<'a> {
     solid: bool,
 }
 
+impl Look<'_> {
+    /// `rect` in the pixels of the picture, which has `size`. `None` when it is outside.
+    fn pixels_of(&self, rect: Rect, size: (i32, i32)) -> Option<Rect> {
+        let at = |v: i32| v as f32 * self.scale;
+        let (x, y) = (rect.0 - self.strip.0, rect.1 - self.strip.1);
+        let left = (at(x).floor() as i32).max(0);
+        let top = (at(y).floor() as i32).max(0);
+        let right = (at(x + rect.2).ceil() as i32).min(size.0);
+        let bottom = (at(y + rect.3).ceil() as i32).min(size.1);
+        (right > left && bottom > top).then_some((left, top, right - left, bottom - top))
+    }
+}
+
 /// The corner of a picture on a card with corners of `radius`.
 pub fn card_inner_radius(radius: i32) -> i32 {
     (radius - tab_strip::CARD_PAD).max(4)
 }
 
+fn to_bytes(pixel: &Pixel) -> [u8; 4] {
+    // most of a strip is empty
+    if *pixel == [0.0; 4] {
+        return [0; 4];
+    }
+    pixel.map(|channel| (channel.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+}
+
 fn buffer_of(canvas: &[Pixel], width: i32, height: i32) -> MemoryRenderBuffer {
     let mut rgba = Vec::with_capacity(canvas.len() * 4);
     for pixel in canvas {
-        for channel in pixel {
-            rgba.push((channel.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-        }
+        rgba.extend_from_slice(&to_bytes(pixel));
     }
+    buffer_from(&rgba, width, height)
+}
+
+fn buffer_from(rgba: &[u8], width: i32, height: i32) -> MemoryRenderBuffer {
     MemoryRenderBuffer::from_slice(
-        &rgba,
+        rgba,
         Fourcc::Abgr8888,
         (width, height),
         1,
         Transform::Normal,
         None,
     )
+}
+
+/// Copy `areas` of `canvas` into `buffer`, both `width` wide. Only they go to the GPU again.
+fn copy_areas(buffer: &mut MemoryRenderBuffer, canvas: &[Pixel], width: i32, areas: Vec<Rect>) {
+    let drawn = buffer.render().draw(|bytes| {
+        for &(x, y, w, h) in &areas {
+            for row in y..y + h {
+                let from = (row * width + x) as usize;
+                let pixels = &canvas[from..from + w as usize];
+                let bytes = &mut bytes[from * 4..(from + w as usize) * 4];
+                for (pixel, bytes) in pixels.iter().zip(bytes.chunks_exact_mut(4)) {
+                    bytes.copy_from_slice(&to_bytes(pixel));
+                }
+            }
+        }
+        let damage = areas
+            .iter()
+            .map(|&(x, y, w, h)| Rectangle::new((x, y).into(), (w, h).into()));
+        Ok::<_, std::convert::Infallible>(damage.collect())
+    });
+    let Ok(()) = drawn;
+}
+
+fn bytes_of(buffer: &MemoryRenderBuffer) -> Vec<u8> {
+    let mut copy = Vec::new();
+    let read = buffer.clone().render().draw(|bytes| {
+        copy.extend_from_slice(bytes);
+        Ok::<_, std::convert::Infallible>(Vec::new())
+    });
+    let Ok(()) = read;
+    copy
+}
+
+/// Put `above`, of `above_size`, over the premultiplied `under` with its corner at `at`.
+fn put_over(
+    under: &mut [u8],
+    size: (i32, i32),
+    above: &MemoryRenderBuffer,
+    at: (i32, i32),
+    above_size: (i32, i32),
+) {
+    let above = bytes_of(above);
+    for y in at.1.max(0)..(at.1 + above_size.1).min(size.1) {
+        for x in at.0.max(0)..(at.0 + above_size.0).min(size.0) {
+            let from = (((y - at.1) * above_size.0 + x - at.0) * 4) as usize;
+            let to = ((y * size.0 + x) * 4) as usize;
+            let keep = 255 - u32::from(above[from + 3]);
+            if keep == 255 {
+                continue;
+            }
+            for c in 0..4 {
+                let sum =
+                    u32::from(above[from + c]) + (u32::from(under[to + c]) * keep + 127) / 255;
+                under[to + c] = sum.min(255) as u8;
+            }
+        }
+    }
 }
 
 /// A glass card in the pixels of `canvas` (`width` wide): `fill`, lit from above, a thin `rim`
@@ -588,6 +745,24 @@ struct Card {
 }
 
 impl Card {
+    /// The pixels of row `py` that are so far from the edge that only the fill shows, with a
+    /// rim of `line` pixels.
+    fn inside(&self, py: i32, line: f32) -> std::ops::Range<i32> {
+        let [x, y, w, h] = self.at;
+        let row = py as f32 + 0.5;
+        let from_edge = (row - y).min(y + h - row);
+        let rim = line + 1.0;
+        if from_edge < rim {
+            return 0..0;
+        }
+        let side = if from_edge >= self.radius {
+            rim
+        } else {
+            rim.max(self.radius)
+        };
+        (x + side).ceil() as i32..(x + w - side).floor() as i32
+    }
+
     fn paint(&self, canvas: &mut [Pixel], width: i32) {
         let height = canvas.len() as i32 / width.max(1);
         let [x, y, w, h] = self.at;
@@ -600,7 +775,15 @@ impl Card {
         for py in rows {
             // lighter towards the top, as glass is under a light
             let light = 1.0 - ((py as f32 + 0.5 - y) / h).clamp(0.0, 1.0);
+            let inside = self.inside(py, line);
             for px in cols.clone() {
+                if inside.contains(&px) {
+                    let pixel = &mut canvas[(py * width + px) as usize];
+                    let [r, g, b, a] = self.fill;
+                    over(pixel, [r, g, b], a);
+                    over(pixel, [1.0; 3], 0.07 * light * light);
+                    continue;
+                }
                 let d = sd_round_box(
                     px as f32 + 0.5,
                     py as f32 + 0.5,
@@ -630,25 +813,42 @@ impl Card {
     }
 }
 
-/// The layers of a glass strip under its labels. `before` is the strip as it was: its
-/// highlight slides from where it is when `slides`, and its blurs keep their ids.
-fn paint_glass(
-    look: &Look<'_>,
-    labels: &[Label],
-    key: u64,
-    before: Option<Glass>,
-    slides: bool,
-) -> Glass {
+fn dense(look: &Look<'_>, mut color: [f32; 4]) -> [f32; 4] {
+    if look.solid {
+        color[3] = 1.0 - (1.0 - color[3]) * 0.25;
+    }
+    color
+}
+
+/// The highlight of the card at `active` and its size in pixels.
+fn paint_highlight(look: &Look<'_>, active: Option<Rect>) -> (MemoryRenderBuffer, (i32, i32)) {
+    let Some(rect) = active else {
+        return (buffer_of(&[[0.0; 4]], 1, 1), (1, 1));
+    };
+    let glass = &look.style.glass;
+    let (w, h) = (rect.2 as f32 * look.scale, rect.3 as f32 * look.scale);
+    let (width, height) = ((w.ceil() as i32).max(1), (h.ceil() as i32).max(1));
+    let mut lit: Vec<Pixel> = vec![[0.0; 4]; (width * height) as usize];
+    Card {
+        at: [0.0, 0.0, w, h],
+        radius: look.style.radius as f32 * look.scale,
+        scale: look.scale,
+        fill: dense(look, glass.active),
+        rim: glass.active_rim,
+        shadow: false,
+    }
+    .paint(&mut lit, width);
+    (buffer_of(&lit, width, height), (width, height))
+}
+
+/// The cards of a glass strip. `before` is the strip as it was: its blurs keep their ids and
+/// its highlight stays where it is, see [`Glass::highlight_to`].
+fn paint_glass(look: &Look<'_>, labels: &[Label], key: u64, before: Option<Glass>) -> Glass {
+    crate::zone!("tabs: paint cards");
     let (strip, scale, style) = (look.strip, look.scale, look.style);
     let width = ((strip.2 as f32 * scale).round() as i32).max(1);
     let height = ((strip.3 as f32 * scale).round() as i32).max(1);
     let glass = &style.glass;
-    let dense = |mut color: [f32; 4]| {
-        if look.solid {
-            color[3] = 1.0 - (1.0 - color[3]) * 0.25;
-        }
-        color
-    };
     let radius = style.radius as f32 * scale;
     let place = |rect: Rect| {
         [
@@ -659,7 +859,6 @@ fn paint_glass(
         ]
     };
     let mut cards: Vec<Pixel> = vec![[0.0; 4]; (width * height) as usize];
-    let mut active = None;
     let mut shown = Vec::new();
     for (rect, label) in look.rects.iter().zip(labels) {
         if label.hidden {
@@ -669,7 +868,7 @@ fn paint_glass(
             at: place(*rect),
             radius,
             scale,
-            fill: dense(glass.inactive),
+            fill: dense(look, glass.inactive),
             rim: glass.rim,
             shadow: true,
         }
@@ -687,58 +886,24 @@ fn paint_glass(
             .paint(&mut cards, width);
         }
         shown.push(*rect);
-        if label.active {
-            active = Some(*rect);
-        }
     }
-    let highlight = |at: [f32; 4]| Card {
-        at,
-        radius,
-        scale,
-        fill: dense(glass.active),
-        rim: glass.active_rim,
-        shadow: false,
+    let (active, slide, old_blurs) = match before {
+        Some(before) => (before.active, before.slide, before.blurs),
+        None => (None, None, Vec::new()),
     };
-    let size = active.map_or((1, 1), |rect| (rect.2, rect.3));
-    let (hw, hh) = (
-        ((size.0 as f32 * scale).ceil() as i32).max(1),
-        ((size.1 as f32 * scale).ceil() as i32).max(1),
-    );
-    let mut lit: Vec<Pixel> = vec![[0.0; 4]; (hw * hh) as usize];
-    let mut canvas = cards.clone();
-    if let Some(rect) = active {
-        highlight([0.0, 0.0, size.0 as f32 * scale, size.1 as f32 * scale]).paint(&mut lit, hw);
-        highlight(place(rect)).paint(&mut canvas, width);
-    }
-    let now = Instant::now();
-    let from = before
-        .as_ref()
-        .filter(|before| slides && before.active != active && before.highlight_size == size)
-        .and_then(|before| before.highlight_at(now))
-        .map(|at| at.map(|v| v.round() as i32))
-        .map(|at| (at[0], at[1], at[2], at[3]));
-    let slide = match (&before, from) {
-        (_, Some(from)) if active.is_some() => Some((from, now)),
-        // The cards were painted again on the way: it goes on.
-        (Some(before), _) if before.active == active => before.slide,
-        _ => None,
-    };
-    let mut ids = before
-        .map(|before| before.blurs)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(id, _)| id);
+    // Painted here too: the colours may be others.
+    let (highlight, highlight_pixels) = paint_highlight(look, active);
+    let mut ids = old_blurs.into_iter().map(|(id, _)| id);
     let blurs = shown
         .into_iter()
         .map(|rect| (ids.next().unwrap_or_else(Id::new), rect))
         .collect();
     Glass {
         key,
-        labels: buffer_of(&[[0.0; 4]], 1, 1),
-        highlight: buffer_of(&lit, hw, hh),
-        highlight_size: size,
+        highlight,
+        highlight_size: active.map_or((1, 1), |rect| (rect.2, rect.3)),
+        highlight_pixels,
         cards: buffer_of(&cards, width, height),
-        canvas,
         blurs,
         active,
         slide,
@@ -746,12 +911,14 @@ fn paint_glass(
 }
 
 /// The strip as premultiplied RGBA at the scale of `look`. Of a glass strip only what is in
-/// front of the cards: the icons, the titles and the room of the pictures.
+/// front of the cards: the icons, the titles and the room of the pictures. The tabs that are not
+/// `wanted` are left out.
 fn paint(
     fonts: Option<&Fonts>,
     labels: &[Label],
     icons: &[Option<Arc<Icon>>],
     look: &Look<'_>,
+    wanted: &[bool],
 ) -> (Vec<Pixel>, i32, i32) {
     let (strip, tabs, style, scale) = (look.strip, look.tabs, look.style, look.scale);
     let is_glass = tabs.style == TabStyle::Glass;
@@ -764,8 +931,8 @@ fn paint(
             over(pixel, [bg[0], bg[1], bg[2]], bg[3]);
         }
     }
-    for ((rect, label), icon) in look.rects.iter().zip(labels).zip(icons) {
-        if label.hidden {
+    for (((rect, label), icon), wanted) in look.rects.iter().zip(labels).zip(icons).zip(wanted) {
+        if label.hidden || !wanted {
             continue;
         }
         if is_glass {
@@ -815,6 +982,10 @@ fn paint(
         let rows = (y0.floor() as i32 - 1).max(0)..(y1.ceil() as i32 + 1).min(ch);
         let cols = (x0.floor() as i32 - 1).max(0)..(x1.ceil() as i32 + 1).min(cw);
         for py in rows {
+            // glass has its fill in the cards
+            if fill[3] <= 0.0 {
+                break;
+            }
             for px in cols.clone() {
                 let d = sd_round_box(
                     px as f32 + 0.5,
