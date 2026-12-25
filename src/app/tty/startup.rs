@@ -153,9 +153,17 @@ pub fn init(
                 _ => {}
             }
             state.note_physical_input(&event);
-            state.process_input_event(event);
-            // the pointer moved, a key changed something...
-            state.queue_redraw_all();
+            if matches!(event, InputEvent::PointerMotion { .. }) {
+                let from = state.pointer().current_location();
+                let focused = state.focused_window.clone();
+                state.process_input_event(event);
+                state.redraw_after_motion(from, focused.as_ref());
+            } else {
+                state.process_input_event(event);
+                // a key or a button changed something
+                crate::zone!("why: key, button or scroll");
+                state.queue_redraw_all();
+            }
         })
         .map_err(|e| anyhow!("failed to insert the libinput source: {}", e.error))?;
 

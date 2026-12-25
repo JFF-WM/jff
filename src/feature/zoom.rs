@@ -345,6 +345,11 @@ impl JffState {
         }
     }
 
+    /// Whether the screen is zoomed, or on its way back to normal.
+    pub fn zoomed(&self) -> bool {
+        self.zoom.zoom.active(Instant::now())
+    }
+
     /// Whether the zoom is changing, so frames have to keep coming.
     pub fn zoom_animating(&self) -> bool {
         self.zoom.zoom.animating(Instant::now())

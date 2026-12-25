@@ -32,6 +32,7 @@ impl JffState {
         if let Backend::Tty(tty) = &mut self.backend {
             if let Some(lit) = tty.outputs.get_mut(&(dev, crtc)) {
                 if ongoing {
+                    crate::zone!("why: animation");
                     lit.queue_redraw();
                 }
             }
@@ -145,6 +146,7 @@ impl JffState {
             return;
         };
         if redraw_needed || ongoing {
+            crate::zone!("why: animation or waiting");
             lit.queue_redraw();
         }
         if matches!(lit.redraw, RedrawState::Idle) {

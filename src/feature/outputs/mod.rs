@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use smithay::backend::input::{AbsolutePositionEvent, InputBackend, InputTime};
 use smithay::desktop::space::SpaceElement;
-use smithay::desktop::{layer_map_for_output, WindowSurfaceType};
+use smithay::desktop::{layer_map_for_output, Window, WindowSurfaceType};
 use smithay::input::pointer::MotionEvent;
 use smithay::output::{Output, Scale as OutputScale};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
@@ -922,6 +922,16 @@ pub struct CommitBatch {
     scene: u64,
 }
 
+/// Whether a cursor that went from `from` to `to`, both counted from the corner of a monitor of
+/// `scale`, is drawn where it was and over the same things.
+pub fn same_pixel(from: (f64, f64), to: (f64, f64), scale: f64) -> bool {
+    // The cursor is put on the nearest pixel, what is under it goes by the pixel it is in.
+    let drawn = |at: (f64, f64)| ((at.0 * scale).round(), (at.1 * scale).round());
+    let over = |at: (f64, f64)| (at.0.floor(), at.1.floor());
+    // With a fractional scale the pixel depends on the picture of the cursor too.
+    from == to || (scale.fract() == 0.0 && drawn(from) == drawn(to) && over(from) == over(to))
+}
+
 /// How long a change that nothing noticed can stay off the screen, see
 /// `JffState::redraw_to_be_safe`.
 const SAFETY_REDRAW_AFTER: Duration = Duration::from_millis(50);
@@ -964,12 +974,60 @@ impl JffState {
             || self.overlay_holds_the_scene()
             || batch.scene != self.scene_signature()
         {
+            crate::zone!("why: clients, all monitors");
             self.queue_redraw_all();
         } else if batch.narrow_commits == 0 {
             self.redraw_to_be_safe();
         }
         // Else all it did was commits of buffers, and `queue_redraw_for_commit` asked for frames
         // on the monitors that show them.
+    }
+
+    /// The mouse moved from `from`, with the focus on `focused`. A fast one does so a thousand
+    /// times a second, and all that changes most of the time is the cursor.
+    pub fn redraw_after_motion(&mut self, from: Point<f64, Logical>, focused: Option<&Window>) {
+        let pointer = self.pointer();
+        if !narrow_redraws()
+            || pointer.is_grabbed()
+            || self.overlay_holds_the_scene()
+            || self.focused_window.as_ref() != focused
+        {
+            crate::zone!("why: motion, all monitors");
+            self.queue_redraw_all();
+            return;
+        }
+        let to = pointer.current_location();
+        // A game that hides the cursor draws its own.
+        let hidden = matches!(
+            self.cursor.render_cursor(),
+            crate::render::cursor::RenderCursor::Hidden
+        );
+        if to != from && !hidden {
+            // The same test the frame uses to draw the cursor.
+            let near = |at: Point<f64, Logical>, output: &Output| {
+                let rect = layout::grow(output_rect(output), crate::app::tty::CURSOR_MARGIN);
+                layout::contains(rect, (at.x, at.y))
+            };
+            let zoomed = self.zoomed();
+            let moved = |output: &Output| {
+                let rect = output_rect(output);
+                let place =
+                    |at: Point<f64, Logical>| (at.x - f64::from(rect.0), at.y - f64::from(rect.1));
+                let scale = output.current_scale().fractional_scale();
+                zoomed || !same_pixel(place(from), place(to), scale)
+            };
+            let shown: Vec<Output> = self
+                .outputs
+                .iter()
+                .filter(|output| (near(from, output) || near(to, output)) && moved(output))
+                .cloned()
+                .collect();
+            if !shown.is_empty() {
+                crate::zone!("why: cursor moved");
+                self.queue_redraw_on(&shown);
+            }
+        }
+        self.redraw_to_be_safe();
     }
 
     /// Nothing that is known to be drawn changed (an answer to a ping, a destroyed buffer).
@@ -985,7 +1043,7 @@ impl JffState {
             |_, _, state: &mut JffState| {
                 state.safety_redraw.armed = false;
                 if state.safety_redraw.wanted {
-                    crate::zone!("safety_redraw");
+                    crate::zone!("why: to be safe");
                     state.queue_redraw_all();
                 }
                 TimeoutAction::Drop
@@ -1004,6 +1062,7 @@ impl JffState {
     pub fn queue_redraw_for_commit(&mut self, root: &WlSurface) {
         if narrow_redraws() {
             if let Some(shown) = self.monitors_showing(root) {
+                crate::zone!("why: commit");
                 self.commit_batch.narrow_commits += 1;
                 self.queue_redraw_on(&shown);
                 return;

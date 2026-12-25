@@ -498,6 +498,7 @@ impl JffState {
                 }
             });
         } else {
+            crate::zone!("empty frame");
             // Nothing went to the display, so no vblank is coming. What clients committed is
             // already on screen: their barriers go, their callbacks wait for the estimated vblank.
             tty.queue_estimated_vblank(dev, crtc);

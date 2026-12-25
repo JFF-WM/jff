@@ -87,7 +87,7 @@ fn spawn_terminal() {
 impl JffState {
     /// The seat's pointer. `seat.add_pointer()` runs once at startup (state/mod.rs), so it is
     /// always there, this is the single place that relies on it.
-    fn pointer(&self) -> PointerHandle<Self> {
+    pub(crate) fn pointer(&self) -> PointerHandle<Self> {
         self.seat
             .get_pointer()
             .expect("seat has a pointer: added at startup")

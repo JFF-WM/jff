@@ -2,7 +2,7 @@
 
 use jff_wm::config::{Config, ModeRequest, OutputTransform};
 use jff_wm::feature::outputs::{
-    mhz_to_hz, upright_point, Monitor, MonitorMode, Retirement, GLOBAL_GRACE,
+    mhz_to_hz, same_pixel, upright_point, Monitor, MonitorMode, Retirement, GLOBAL_GRACE,
 };
 use jff_wm::primitives::tile_tree::Axis;
 use smithay::utils::{Logical, Point, Size, Transform};
@@ -153,4 +153,18 @@ fn split_takes_one_known_name() {
     ] {
         assert!(Config::parse(bad).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn a_cursor_that_stays_on_its_pixel_needs_no_frame() {
+    assert!(same_pixel((10.1, 5.0), (10.4, 5.2), 1.0));
+    assert!(!same_pixel((10.4, 5.0), (10.6, 5.0), 1.0));
+    // the same place on the screen, but over the next window
+    assert!(!same_pixel((9.9, 5.0), (10.1, 5.0), 1.0));
+    // half a logical pixel is a whole one on a monitor with scale 2
+    assert!(!same_pixel((10.1, 5.0), (10.4, 5.0), 2.0));
+    assert!(same_pixel((10.1, 5.0), (10.2, 5.0), 2.0));
+    // not known, so a frame is drawn
+    assert!(!same_pixel((10.1, 5.0), (10.2, 5.0), 1.25));
+    assert!(same_pixel((10.1, 5.0), (10.1, 5.0), 1.25));
 }
