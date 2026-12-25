@@ -1702,7 +1702,7 @@ checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/killown/smithay?branch=jff#0b6c00be5b46ffd7878f631b4b024cc0d91f6129"
+source = "git+https://github.com/killown/smithay?branch=jff#6333e27be63352382e105881d9bba795dd7c2976"
 dependencies = [
  "appendlist",
  "bitflags",
@@ -2262,7 +2262,7 @@ dependencies = [
 [[package]]
 name = "wayland-protocols"
 version = "0.32.13"
-source = "git+https://github.com/killown/smithay?branch=jff#0b6c00be5b46ffd7878f631b4b024cc0d91f6129"
+source = "git+https://github.com/killown/smithay?branch=jff#6333e27be63352382e105881d9bba795dd7c2976"
 dependencies = [
  "bitflags",
  "wayland-backend",
