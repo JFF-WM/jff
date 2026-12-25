@@ -51,6 +51,8 @@ use crate::state::JffState;
 
 /// How often the text is repainted, and the monitor redrawn for it.
 pub const REFRESH: Duration = Duration::from_millis(250);
+/// A window that committed this lately is not waited for: its frames carry the text.
+const STILL_DRAWS: Duration = Duration::from_millis(100);
 /// `jff msg stats` keeps the counters running this long after its last request.
 pub const COLLECT_FOR: Duration = Duration::from_secs(10);
 
@@ -379,10 +381,22 @@ impl StatsOverlay {
         }
     }
 
+    /// Whether the window committed something lately, so its next frame is on the way.
+    fn window_draws(&self) -> bool {
+        let now = crate::protocol::presentation::monotonic_now();
+        self.client
+            .last()
+            .is_some_and(|last| now.saturating_sub(last) < STILL_DRAWS)
+    }
+
     /// The picture of the last snapshot, repainted when its text changed. `None` while the
     /// font loads or when there is no snapshot yet.
+    ///
+    /// While the window keeps drawing, the text waits for one of its frames: a frame with only
+    /// new text in it would take the place of the window's next one.
     fn picture(&mut self, fonts: &Fonts) -> Option<(&MemoryRenderBuffer, i32)> {
-        if !self.dirty && self.painted.is_some() {
+        let nothing_new = self.client.total() == self.seen_total;
+        if self.painted.is_some() && (!self.dirty || (nothing_new && self.window_draws())) {
             return self.painted.as_ref().map(|p| (&p.buffer, p.width));
         }
         self.dirty = false;
@@ -667,7 +681,9 @@ impl JffState {
             .insert_source(Timer::from_duration(REFRESH), |_, _, state| {
                 let ended = state.stats.expire(Instant::now());
                 if state.stats.active() {
-                    state.queue_redraw_all();
+                    if !state.stats.window_draws() {
+                        state.queue_redraw_all();
+                    }
                     TimeoutAction::ToDuration(REFRESH)
                 } else {
                     state.stats.timer_armed = false;
