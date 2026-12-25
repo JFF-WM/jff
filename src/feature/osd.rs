@@ -191,6 +191,12 @@ impl Osd {
         &self.fonts
     }
 
+    /// Where the fonts are or will be, for a thread that paints with them.
+    pub(crate) fn shared_fonts(&mut self) -> FontsSlot {
+        self.start_loading();
+        Arc::clone(&self.fonts)
+    }
+
     /// The fonts, once loaded. `None` while loading, and when none could be found.
     pub(crate) fn fonts(&mut self) -> Option<&Fonts> {
         self.start_loading();

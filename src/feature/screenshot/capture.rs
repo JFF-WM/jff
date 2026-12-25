@@ -965,10 +965,10 @@ impl JffState {
             return None;
         }
         let inset = stats::overlay_inset(output, &win, rect);
-        let fonts = self.osd.fonts();
+        let fonts = self.osd.shared_fonts();
         let scale = output.current_scale().fractional_scale();
         self.stats
-            .element(self.backend.renderer(), fonts, inset, scale)
+            .element(self.backend.renderer(), &fonts, inset, scale)
     }
 
     /// The stats overlay for a picture of `window` alone: at its top right corner, when it is the
@@ -983,9 +983,9 @@ impl JffState {
             return None;
         }
         let inset = (at.0, at.1, window.geometry().size.w);
-        let fonts = self.osd.fonts();
+        let fonts = self.osd.shared_fonts();
         self.stats
-            .element(self.backend.renderer(), fonts, inset, scale)
+            .element(self.backend.renderer(), &fonts, inset, scale)
     }
 
     /// Draw `output` as its monitor shows it into `dmabuf`, for a monitor on a GPU that only scans out.

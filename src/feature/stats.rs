@@ -19,6 +19,7 @@
 //! numbers without drawing anything.
 
 use std::collections::HashMap;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use smithay::backend::allocator::Fourcc;
@@ -38,7 +39,7 @@ use smithay::utils::{Physical, Point, Transform};
 
 use crate::desk::Desk;
 use crate::feature::osd::{
-    draw_text, elide, half_line, over, sd_round_box, text_width, Fonts, Picture, Pixel,
+    draw_text, elide, half_line, over, sd_round_box, text_width, Fonts, FontsSlot, Picture, Pixel,
 };
 use crate::primitives::gpu_load::Sampler as GpuSampler;
 use crate::primitives::layout::{self, Rect};
@@ -90,6 +91,8 @@ pub enum Mode {
     Overlay,
 }
 
+type Painting = (Picture, Vec<Section>, String);
+
 struct Painted {
     buffer: MemoryRenderBuffer,
     width: i32,
@@ -138,6 +141,8 @@ pub struct StatsOverlay {
     /// It used to be built on every frame, a few times a second would do.
     dirty: bool,
     painted: Option<Painted>,
+    /// The next picture, painted on a thread of its own: it takes longer than a frame has.
+    painting: Option<mpsc::Receiver<Painting>>,
 }
 
 impl Default for StatsOverlay {
@@ -171,6 +176,7 @@ impl StatsOverlay {
             last: None,
             dirty: false,
             painted: None,
+            painting: None,
         }
     }
 
@@ -243,6 +249,7 @@ impl StatsOverlay {
         self.last = None;
         self.dirty = false;
         self.painted = None;
+        self.painting = None;
     }
 
     /// The window being followed is `surface` on monitor `output`. Another window starts the
@@ -390,17 +397,51 @@ impl StatsOverlay {
     }
 
     /// The picture of the last snapshot, repainted when its text changed. `None` while the
-    /// font loads or when there is no snapshot yet.
+    /// font loads or when the first one is not painted yet.
     ///
     /// While the window keeps drawing, the text waits for one of its frames: a frame with only
     /// new text in it would take the place of the window's next one.
-    fn picture(&mut self, fonts: &Fonts) -> Option<(&MemoryRenderBuffer, i32)> {
+    fn picture(&mut self, fonts: &FontsSlot) -> Option<(&MemoryRenderBuffer, i32)> {
         let nothing_new = self.client.total() == self.seen_total;
-        if self.painted.is_some() && (!self.dirty || (nothing_new && self.window_draws())) {
-            return self.painted.as_ref().map(|p| (&p.buffer, p.width));
+        if self.painted.is_none() || !(nothing_new && self.window_draws()) {
+            self.take_painting();
+            if self.dirty && self.painting.is_none() {
+                self.start_painting(fonts);
+            }
         }
+        self.painted.as_ref().map(|p| (&p.buffer, p.width))
+    }
+
+    /// Use the picture that was being painted, if it is done.
+    fn take_painting(&mut self) {
+        let done = match self.painting.as_ref().map(mpsc::Receiver::try_recv) {
+            None | Some(Err(mpsc::TryRecvError::Empty)) => return,
+            Some(done) => done,
+        };
+        self.painting = None;
+        let Ok((picture, sections, header)) = done else {
+            return;
+        };
+        self.painted = Some(Painted {
+            width: picture.width,
+            buffer: MemoryRenderBuffer::from_slice(
+                &picture.rgba,
+                Fourcc::Abgr8888,
+                (picture.width, picture.height),
+                1,
+                Transform::Normal,
+                None,
+            ),
+            sections,
+            header,
+        });
+    }
+
+    fn start_painting(&mut self, fonts: &FontsSlot) {
+        let (Some(Some(_)), Some(snapshot)) = (fonts.get(), self.last.as_ref()) else {
+            return;
+        };
         self.dirty = false;
-        let snapshot = self.last.as_ref()?;
         let sections = crate::primitives::stats::sections(snapshot);
         let header = if snapshot.app_id.is_empty() {
             "(window without an app id)".to_owned()
@@ -411,23 +452,23 @@ impl StatsOverlay {
             .painted
             .as_ref()
             .is_some_and(|p| p.sections == sections && p.header == header);
-        if !same {
-            let picture = paint(fonts, &header, &sections);
-            self.painted = Some(Painted {
-                width: picture.width,
-                buffer: MemoryRenderBuffer::from_slice(
-                    &picture.rgba,
-                    Fourcc::Abgr8888,
-                    (picture.width, picture.height),
-                    1,
-                    Transform::Normal,
-                    None,
-                ),
-                sections,
-                header,
-            });
+        if same {
+            return;
         }
-        self.painted.as_ref().map(|p| (&p.buffer, p.width))
+        let (send, painting) = mpsc::channel();
+        let fonts = fonts.clone();
+        let spawned = std::thread::Builder::new()
+            .name("jff-stats".into())
+            .spawn(move || {
+                if let Some(Some(fonts)) = fonts.get() {
+                    let picture = paint(fonts, &header, &sections);
+                    let _ = send.send((picture, sections, header));
+                }
+            });
+        match spawned {
+            Ok(_) => self.painting = Some(painting),
+            Err(err) => tracing::warn!("cannot paint the stats overlay: {err}"),
+        }
     }
 
     /// The overlay as an element at the top right of a monitor `area_w` wide (`inset` is where
@@ -436,11 +477,10 @@ impl StatsOverlay {
     pub fn element(
         &mut self,
         renderer: &mut GlesRenderer,
-        fonts: Option<&Fonts>,
+        fonts: &FontsSlot,
         inset: (i32, i32, i32),
         scale: f64,
     ) -> Option<JffElement> {
-        let fonts = fonts?;
         let (zone_x, zone_y, zone_w) = inset;
         let (buffer, width) = self.picture(fonts)?;
         if width + 2 * MARGIN > zone_w {

@@ -347,10 +347,10 @@ impl JffState {
                 Some((_, win)) => crate::feature::stats::overlay_inset(&lit.output, win, rect),
                 None => (0, 0, rect.2),
             };
-            let fonts = self.osd.fonts();
+            let fonts = self.osd.shared_fonts();
             if let Some(element) = self
                 .stats
-                .element(&mut *renderer, fonts, inset, output_scale)
+                .element(&mut *renderer, &fonts, inset, output_scale)
             {
                 elements.splice(osd_at..osd_at, [element]);
             }
