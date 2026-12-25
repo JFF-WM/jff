@@ -340,7 +340,10 @@ impl JffState {
                 None => (0, 0, rect.2),
             };
             let fonts = self.osd.fonts();
-            if let Some(element) = self.stats.element(&mut *renderer, fonts, inset) {
+            if let Some(element) = self
+                .stats
+                .element(&mut *renderer, fonts, inset, output_scale)
+            {
                 elements.splice(osd_at..osd_at, [element]);
             }
         }

@@ -417,19 +417,24 @@ impl StatsOverlay {
     }
 
     /// The overlay as an element at the top right of a monitor `area_w` wide (`inset` is where
-    /// the usable area starts: x, y, width). `None` until there is something to show.
+    /// the usable area starts: x, y, width) drawn at `scale`. `None` until there is something to
+    /// show, and in an area too narrow for it.
     pub fn element(
         &mut self,
         renderer: &mut GlesRenderer,
         fonts: Option<&Fonts>,
         inset: (i32, i32, i32),
+        scale: f64,
     ) -> Option<JffElement> {
         let fonts = fonts?;
         let (zone_x, zone_y, zone_w) = inset;
         let (buffer, width) = self.picture(fonts)?;
+        if width + 2 * MARGIN > zone_w {
+            return None;
+        }
         let loc: Point<f64, Physical> = (
-            f64::from(zone_x + zone_w - width - MARGIN),
-            f64::from(zone_y + MARGIN),
+            f64::from(zone_x + zone_w - width - MARGIN) * scale,
+            f64::from(zone_y + MARGIN) * scale,
         )
             .into();
         match MemoryRenderBufferRenderElement::from_buffer(

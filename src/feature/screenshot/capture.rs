@@ -966,7 +966,26 @@ impl JffState {
         }
         let inset = stats::overlay_inset(output, &win, rect);
         let fonts = self.osd.fonts();
-        self.stats.element(self.backend.renderer(), fonts, inset)
+        let scale = output.current_scale().fractional_scale();
+        self.stats
+            .element(self.backend.renderer(), fonts, inset, scale)
+    }
+
+    /// The stats overlay for a picture of `window` alone: at its top right corner, when it is the
+    /// window the overlay is shown for. `at` is where the window is in what is drawn.
+    fn stats_on_window(
+        &mut self,
+        window: &Window,
+        at: (i32, i32),
+        scale: f64,
+    ) -> Option<JffElement> {
+        if !self.stats.drawn() || self.focused_window.as_ref() != Some(window) {
+            return None;
+        }
+        let inset = (at.0, at.1, window.geometry().size.w);
+        let fonts = self.osd.fonts();
+        self.stats
+            .element(self.backend.renderer(), fonts, inset, scale)
     }
 
     /// Draw `output` as its monitor shows it into `dmabuf`, for a monitor on a GPU that only scans out.
@@ -1574,9 +1593,9 @@ impl JffState {
             scale: scale_factor,
             _color_scope: color_scope,
         };
-        // A live capture (screencopy, image-copy) shows what the monitor shows, so the stats
-        // overlay is in it too. The screen path adds its own, and a file is the desktop as it is.
-        if show_overview && !screen {
+        // The stats overlay is there to be shown to others, so it is in screenshots and recordings.
+        // The screen path adds its own.
+        if !screen {
             if let Some(element) = self.stats_overlay_for(output, false) {
                 frame.elements.insert(0, element);
             }
@@ -1635,7 +1654,11 @@ impl JffState {
         crate::zone!("capture_window");
         // A picture in a file (or a stream) is sRGB.
         let color = crate::protocol::color_management::capture_color(&self.config);
-        let (elements, scale_factor, size) = self.window_surface_elements(window, color, 1.0)?;
+        let (mut elements, scale_factor, size) =
+            self.window_surface_elements(window, color, 1.0)?;
+        if let Some(overlay) = self.stats_on_window(window, (0, 0), scale_factor) {
+            elements.insert(0, overlay);
+        }
         render_to_rgba(
             self.backend.renderer(),
             (size.w, size.h),
@@ -1718,7 +1741,10 @@ impl JffState {
     ) -> Result<Option<Vec<Rectangle<i32, BufferCoords>>>, String> {
         // A picture in a stream is sRGB.
         let color = crate::protocol::color_management::capture_color(&self.config);
-        let (elements, scale, size) = self.window_surface_elements(window, color, 1.0)?;
+        let (mut elements, scale, size) = self.window_surface_elements(window, color, 1.0)?;
+        if let Some(overlay) = self.stats_on_window(window, (0, 0), scale) {
+            elements.insert(0, overlay);
+        }
         let size = (size.w, size.h);
         let buffer = dmabuf.size();
         if (buffer.w, buffer.h) != size {
@@ -2044,6 +2070,10 @@ impl JffState {
             snapshot.as_ref().map(|s| (s, (on.2, on.3).into())),
             true,
         ));
+        let at = (pos.0 - on.0, pos.1 - on.1);
+        if let Some(overlay) = self.stats_on_window(window, at, scale_factor) {
+            elements.insert(0, overlay);
+        }
 
         Ok(ShownFrame {
             elements,
@@ -2080,8 +2110,11 @@ impl JffState {
             // Nothing behind the window to show: its own surfaces on a transparent background.
             let color = crate::protocol::color_management::capture_color(&self.config);
             let color = Some(crate::protocol::color_management::hdr_color(color, space));
-            let (elements, scale_factor, size) =
+            let (mut elements, scale_factor, size) =
                 self.window_surface_elements(window, color, 1.0)?;
+            if let Some(overlay) = self.stats_on_window(window, (0, 0), scale_factor) {
+                elements.insert(0, overlay);
+            }
             let renderer = self.backend.renderer();
             let linear = hdr_frame::linearize(&mut *renderer, elements, space);
             let half_rgba = render_to_working(
