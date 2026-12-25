@@ -28,7 +28,7 @@ impl JffState {
         advance_frame_sequence(&output);
         self.send_frame_callbacks(&output);
 
-        let ongoing = self.animations_ongoing();
+        let ongoing = self.animations_ongoing(&output);
         if let Backend::Tty(tty) = &mut self.backend {
             if let Some(lit) = tty.outputs.get_mut(&(dev, crtc)) {
                 if ongoing {
@@ -142,7 +142,7 @@ impl JffState {
         // Draw again right away when a commit or an animation asked for it. Otherwise the
         // monitor goes idle: nothing is drawn until something asks for it. The drawing itself
         // happens at the end of this event loop pass, see `redraw_queued_outputs`.
-        let ongoing = self.animations_ongoing();
+        let ongoing = self.animations_ongoing(&output);
         let Backend::Tty(tty) = &mut self.backend else {
             return;
         };

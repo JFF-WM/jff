@@ -102,7 +102,7 @@ impl JffState {
     ///
     /// Deliberately generous: a false positive costs frames, a false negative freezes an
     /// animation halfway.
-    pub fn animations_ongoing(&mut self) -> bool {
+    pub fn animations_ongoing(&mut self, output: &Output) -> bool {
         // slides, the carried thumbnail and the selection ring run on the wall clock
         if self.overview.is_some() {
             crate::zone!("moving: overview");
@@ -153,13 +153,15 @@ impl JffState {
             return true;
         }
         let clock = self.start_time.elapsed();
-        // a window held to a frame rate has a callback waiting: the monitor keeps cycling so
+        // a window held to a frame rate has a callback waiting: its monitor keeps cycling so
         // the cycle that lets it through comes (nothing else would ask for one)
-        if self
-            .desk
-            .top_down()
-            .any(|entry| entry.fps_limit.is_some() && entry.fps_gate.wants_cycles(clock))
-        {
+        let rect = output_rect(output);
+        if self.desk.top_down().any(|entry| {
+            let size = entry.window.geometry().size;
+            entry.fps_limit.is_some()
+                && entry.fps_gate.wants_cycles(clock)
+                && layout::intersects((entry.pos.0, entry.pos.1, size.w, size.h), rect)
+        }) {
             crate::zone!("moving: fps limit");
             return true;
         }

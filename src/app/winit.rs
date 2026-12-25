@@ -9,7 +9,7 @@ use smithay::desktop::utils::send_frames_surface_tree;
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Physical, Point, Scale, Transform};
-use smithay::wayland::compositor::SurfaceData;
+use smithay::wayland::compositor::{SurfaceAttributes, SurfaceData};
 
 use crate::feature::outputs::output_rect;
 use crate::feature::overview_mode::{overview_elements, overview_ripple_elements};
@@ -799,9 +799,11 @@ impl JffState {
             }
             behind = true;
             // `fps-limit` / `window-fps`: the callback waits for its turn on the window's
-            // own grid. Not consumed here, so a later cycle of the monitor sends it.
+            // own grid. Not consumed here, so a later cycle of the monitor sends it. A window
+            // that waits for no callback has no turn: held back, it would keep the monitor
+            // cycling for nothing.
             if let Some(hz) = entry.fps_limit {
-                if !entry.fps_gate.admit(time, hz) {
+                if !waits_for_callback(&entry.window) || !entry.fps_gate.admit(time, hz) {
                     continue;
                 }
             }
@@ -817,4 +819,19 @@ impl JffState {
             send_frames_surface_tree(&surface, output, time, Some(Duration::ZERO), should_send);
         }
     }
+}
+
+/// Whether the client asked to be told when to draw `window` or one of its menus again.
+fn waits_for_callback(window: &smithay::desktop::Window) -> bool {
+    let mut waits = false;
+    window.with_surfaces(|_, states| {
+        waits = waits
+            || !states
+                .cached_state
+                .get::<SurfaceAttributes>()
+                .current()
+                .frame_callbacks
+                .is_empty();
+    });
+    waits
 }
