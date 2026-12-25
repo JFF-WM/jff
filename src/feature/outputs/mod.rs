@@ -13,7 +13,6 @@ use smithay::desktop::space::SpaceElement;
 use smithay::input::pointer::MotionEvent;
 use smithay::output::{Output, Scale as OutputScale};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
-use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_output::Transform as WireTransform;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Resource};
@@ -53,49 +52,27 @@ pub fn advertise_output(
 
 const EDGE_MARGIN: f64 = 2.0;
 
-/// The longest an unplugged monitor's global stays around for clients to react first. Clients
-/// that acknowledge its removal (wl_fixes v2) can end the wait sooner, see [`Retirement`].
+/// The longest an unplugged monitor's global stays around for clients to react first.
 pub const GLOBAL_GRACE: Duration = Duration::from_secs(10);
 
 /// What a removed global waits for before it is destroyed. A client that bound a global at the
-/// moment it was removed gets an error, so it is kept until nobody can try that any more.
-///
-/// Clients that bound wl_fixes v2 say so with `ack_global_remove`, once all of them have, and
-/// no client is left that can't (an older libwayland, or one that never bound wl_fixes), the
-/// global is destroyed. Otherwise the wait runs [`GLOBAL_GRACE`]. Clients that connect after the
-/// removal never saw the global, they are not in either set. `C` is a client's id.
+/// moment it was removed gets an error, so it is kept for [`GLOBAL_GRACE`], or until every
+/// client that saw it has left. `C` is a client's id.
 #[derive(Clone, Debug)]
 pub struct Retirement<C> {
     since: Instant,
-    /// Clients that will acknowledge, and have not yet.
-    waiting: HashSet<C>,
-    /// Clients that will not acknowledge: only time helps.
-    unaware: HashSet<C>,
+    /// Clients that were connected at the removal. Later ones never saw the global.
+    clients: HashSet<C>,
 }
 
 impl<C: Eq + Hash> Retirement<C> {
-    pub fn new(since: Instant, waiting: HashSet<C>, unaware: HashSet<C>) -> Self {
-        Self {
-            since,
-            waiting,
-            unaware,
-        }
+    pub fn new(since: Instant, clients: HashSet<C>) -> Self {
+        Self { since, clients }
     }
 
-    /// `client` acknowledged the removal.
-    pub fn ack(&mut self, client: &C) {
-        self.waiting.remove(client);
-    }
-
-    /// Whether the global can be destroyed now, given the clients still `connected`. A client
-    /// that left needs nothing more.
-    pub fn ready(&mut self, now: Instant, connected: &HashSet<C>) -> bool {
-        if now.duration_since(self.since) >= GLOBAL_GRACE {
-            return true;
-        }
-        self.waiting.retain(|client| connected.contains(client));
-        self.unaware.retain(|client| connected.contains(client));
-        self.waiting.is_empty() && self.unaware.is_empty()
+    /// Whether the global can be destroyed now, given the clients still `connected`.
+    pub fn ready(&self, now: Instant, connected: &HashSet<C>) -> bool {
+        now.duration_since(self.since) >= GLOBAL_GRACE || self.clients.is_disjoint(connected)
     }
 }
 
@@ -437,7 +414,7 @@ impl JffState {
         }
         if let Some(global) = self.output_globals.remove(&output.name()) {
             self.display_handle.disable_global::<Self>(global.clone());
-            let retirement = self.retirement();
+            let retirement = Retirement::new(Instant::now(), crate::state::connected_clients());
             self.retiring_globals.push((global, retirement));
         }
         // Every window, including ones on workspaces that aren't shown.
@@ -447,40 +424,14 @@ impl JffState {
         self.relayout_outputs();
     }
 
-    /// Who a global removed now has to wait for: clients that bound wl_fixes v2 acknowledge it,
-    /// all the others can only be waited out.
-    fn retirement(&mut self) -> Retirement<ClientId> {
-        let connected = crate::state::connected_clients();
-        // Clients that left are forgotten here, the set would only grow otherwise.
-        self.fixes.acking.retain(|id| connected.contains(id));
-        let (waiting, unaware): (HashSet<_>, HashSet<_>) = connected
-            .into_iter()
-            .partition(|id| self.fixes.acking.contains(id));
-        Retirement::new(Instant::now(), waiting, unaware)
-    }
-
-    /// `client` sent `wl_fixes.ack_global_remove` for the global it knows as `name`. A name
-    /// matching no global that is going away (it was destroyed already) is ignored.
-    pub fn ack_global_remove(&mut self, client: &Client, name: u32) {
-        let handle = self.display_handle.backend_handle();
-        let id = client.id();
-        for (global, retirement) in &mut self.retiring_globals {
-            // A global's name is the client's own: registries number them per connection.
-            if handle.global_name(global.clone(), id.clone()) == Some(name) {
-                retirement.ack(&id);
-            }
-        }
-    }
-
-    /// Destroy globals of unplugged monitors that every client has acknowledged, or that were
-    /// disabled long enough ago.
+    /// Destroy globals of unplugged monitors that are done waiting, see [`Retirement`].
     pub fn reap_globals(&mut self) {
         if self.retiring_globals.is_empty() {
             return;
         }
         let now = Instant::now();
         let connected = crate::state::connected_clients();
-        for (global, mut retirement) in std::mem::take(&mut self.retiring_globals) {
+        for (global, retirement) in std::mem::take(&mut self.retiring_globals) {
             if retirement.ready(now, &connected) {
                 self.display_handle.remove_global::<Self>(global);
             } else {

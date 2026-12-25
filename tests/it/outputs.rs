@@ -100,47 +100,26 @@ fn clients(ids: &[u32]) -> HashSet<u32> {
 }
 
 #[test]
-fn a_global_goes_once_every_client_acknowledged() {
+fn a_removed_global_waits_for_the_grace() {
     let start = Instant::now();
-    let mut retirement = Retirement::new(start, clients(&[1, 2]), clients(&[]));
-    assert!(!retirement.ready(start, &clients(&[1, 2])));
-    retirement.ack(&1);
-    assert!(!retirement.ready(start, &clients(&[1, 2])));
-    retirement.ack(&2);
-    assert!(retirement.ready(start, &clients(&[1, 2])));
-}
-
-#[test]
-fn a_client_that_cannot_acknowledge_makes_it_wait_for_the_grace() {
-    let start = Instant::now();
-    let mut retirement = Retirement::new(start, clients(&[1]), clients(&[2]));
-    retirement.ack(&1);
-    assert!(!retirement.ready(start, &clients(&[1, 2])));
-    assert!(retirement.ready(start + GLOBAL_GRACE, &clients(&[1, 2])));
+    let retirement = Retirement::new(start, clients(&[1, 2]));
+    assert!(!retirement.ready(start, &clients(&[1, 2, 3])));
+    assert!(retirement.ready(start + GLOBAL_GRACE, &clients(&[1, 2, 3])));
 }
 
 #[test]
 fn a_client_that_left_is_not_waited_for() {
     let start = Instant::now();
-    let mut retirement = Retirement::new(start, clients(&[1]), clients(&[2]));
-    assert!(!retirement.ready(start, &clients(&[1, 2])));
-    // Both are gone: nobody can bind it any more.
-    assert!(retirement.ready(start, &clients(&[])));
-}
-
-#[test]
-fn a_missing_ack_ends_with_the_grace() {
-    let start = Instant::now();
-    let mut retirement = Retirement::new(start, clients(&[1]), clients(&[]));
-    assert!(!retirement.ready(start, &clients(&[1])));
-    assert!(retirement.ready(start + GLOBAL_GRACE, &clients(&[1])));
+    let retirement = Retirement::new(start, clients(&[1, 2]));
+    assert!(!retirement.ready(start, &clients(&[2])));
+    // Client 3 came later and never saw the global.
+    assert!(retirement.ready(start, &clients(&[3])));
 }
 
 #[test]
 fn nobody_connected_means_nothing_to_wait_for() {
     let start = Instant::now();
-    let mut retirement = Retirement::new(start, clients(&[]), clients(&[]));
-    assert!(retirement.ready(start, &clients(&[])));
+    assert!(Retirement::new(start, clients(&[])).ready(start, &clients(&[])));
 }
 
 #[test]
