@@ -462,6 +462,7 @@ pub struct JffState {
     pub resize: Option<crate::input::grabs::resize::ActiveResize>,
     /// The window overview, while open (or animating closed).
     pub overview: Option<crate::feature::overview_mode::Overview>,
+    pub overview_pictures: crate::feature::overview_mode::pictures::Pictures,
     /// Scroll over the overview not yet turned into a workspace step. Outlives the overview, which reopens after each step.
     pub overview_scroll: crate::primitives::scroll_steps::ScrollSteps,
     /// The touchpad swipe going on, and whether jff keeps it (see `primitives/swipe.rs`).
@@ -909,6 +910,7 @@ impl JffState {
             popups: PopupManager::default(),
             resize: None,
             overview: None,
+            overview_pictures: Default::default(),
             overview_scroll: Default::default(),
             swipe: Default::default(),
             swipe_axis: Default::default(),

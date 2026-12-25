@@ -47,3 +47,41 @@ fn shortcuts_and_non_text_keys_type_nothing() {
     assert_eq!(typed_char(Keysym::F5, false, false, false), None);
     assert_eq!(typed_char(Keysym::Shift_L, false, false, false), None);
 }
+
+#[test]
+fn the_pictures_of_the_overview_are_kept_while_their_font_and_icons_are() {
+    use jff_wm::feature::osd::FontsSlot;
+    use jff_wm::feature::overview_mode::pictures::Pictures;
+
+    let (fonts, other_fonts) = (FontsSlot::default(), FontsSlot::default());
+    let key = ("app".to_string(), 0);
+    let mut pictures = Pictures::default();
+    pictures.refresh(&fonts, 1);
+    pictures.close_button(24, false);
+    pictures.close_button(24, true);
+    pictures.urgent_badge(24);
+    pictures.paint_badge(key.clone(), None, None, "App");
+    let mut painted = 0;
+    for _ in 0..3 {
+        // opened again, nothing changed
+        pictures.refresh(&fonts, 1);
+        pictures.bar(7, || {
+            painted += 1;
+            jff_wm::feature::overview_search::paint_close_button(24, false)
+        });
+    }
+    assert_eq!((painted, pictures.len()), (1, 4));
+    assert_eq!(pictures.badge(&key).unwrap().name, "App");
+
+    // the apps were installed again: other icons
+    pictures.refresh(&fonts, 2);
+    assert!(pictures.is_empty());
+    pictures.close_button(24, false);
+    pictures.refresh(&other_fonts, 2);
+    assert!(pictures.is_empty());
+    // the font got there
+    pictures.close_button(24, false);
+    let _ = other_fonts.set(None);
+    pictures.refresh(&other_fonts, 2);
+    assert_eq!(pictures.len(), 1);
+}

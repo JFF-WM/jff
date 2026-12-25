@@ -92,6 +92,7 @@ use crate::state::JffState;
 mod elements;
 mod input;
 mod lifecycle;
+pub mod pictures;
 mod plan;
 
 pub use self::elements::{overview_drag_elements, overview_elements, overview_ripple_elements};
@@ -133,8 +134,6 @@ const CARD_ICON: i32 = 26;
 const CARD_ICON_INSET: i32 = 5;
 /// Width of the outline of a tab card.
 const CARD_RING: i32 = 2;
-/// Most painted title bars remembered.
-const MAX_BARS: usize = 64;
 const GLASS_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
 const GLASS_SHADOW_REACH: i32 = 44;
 /// How far down the shadow falls, as a fraction of its reach.
@@ -446,11 +445,6 @@ pub struct Overview {
     pressed: Option<u32>,
     /// The left button went down on the close button, so its release closes the window.
     press_on_close: bool,
-    /// The close button painted at rest and under the pointer, for every side it can have, made
-    /// when first needed.
-    close_buttons: HashMap<i32, (MemoryRenderBuffer, MemoryRenderBuffer)>,
-    /// The badge of an urgent window for every side it can have, made when first needed.
-    urgent_badges: HashMap<i32, MemoryRenderBuffer>,
     /// (window, pointer pos) captured when the left button went down on a thumbnail. Moving far
     /// enough starts a drag.
     press_origin: Option<(Window, Point<f64, Logical>)>,
@@ -491,19 +485,6 @@ pub struct Overview {
     slide: Slide,
     /// Typed text and its results. Stays empty in the switcher.
     search: Search,
-    /// The painted app icon badge of each app id among `windows`, drawn at the bottom centre of
-    /// its thumbnails. Painted when a window first shows up.
-    badges: HashMap<(String, u64), MemoryRenderBuffer>,
-    /// What `badges` was painted for: the version of the app list (icons come from it) and
-    /// whether the font was there (the lettered fallback needs it). Another one empties it.
-    badges_for: (u64, bool),
-    /// A second copy of each of `badges`, with its own render id, for the icon being carried:
-    /// it moves alone, while the shared copy sits still on the other thumbnails of its app.
-    carry_badges: HashMap<(String, u64), MemoryRenderBuffer>,
-    /// The icon and the name of the app of each of `badges`, for the title bars.
-    app_faces: HashMap<(String, u64), (Option<Arc<Icon>>, String)>,
-    /// The painted title bars, by what is on them.
-    bars: HashMap<u64, MemoryRenderBuffer>,
     /// The icon of the dragged thumbnail moving to its centre.
     carry: Carry,
     /// When the slide from the previous workspace started and how far sideways it began.
@@ -726,7 +707,7 @@ pub struct OverviewPlan {
     /// Index into `thumbs` of the thumbnail whose icon is at (or moving to or from) its centre,
     /// and how far along it is, 0 (bottom) to 1 (centre).
     badge_carry: Option<(usize, f64)>,
-    /// The carried icon's own picture, see `Overview::carry_badges`.
+    /// The carried icon's own picture, see `pictures::Badge::carried`.
     carry_badge: Option<MemoryRenderBuffer>,
     /// The title of the selected thumbnail, shown below its icon: its index in `thumbs`, its
     /// picture and the picture's size. `None` when the selected thumbnail shows none.

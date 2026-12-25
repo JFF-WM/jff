@@ -118,11 +118,14 @@ impl Toast {
     }
 }
 
+/// Where the loader thread puts the fonts. Another family gets another slot.
+pub type FontsSlot = Arc<OnceLock<Option<Fonts>>>;
+
 pub struct Osd {
     toasts: Vec<Toast>,
     family: String,
     /// `Some(None)` means loading failed.
-    fonts: Arc<OnceLock<Option<Fonts>>>,
+    fonts: FontsSlot,
     started: bool,
 }
 
@@ -182,6 +185,10 @@ impl Osd {
     /// Start loading the font now, so it is there by the time something wants to draw text.
     pub(crate) fn preload_fonts(&mut self) {
         self.start_loading();
+    }
+
+    pub(crate) fn fonts_slot(&self) -> &FontsSlot {
+        &self.fonts
     }
 
     /// The fonts, once loaded. `None` while loading, and when none could be found.

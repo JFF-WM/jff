@@ -337,7 +337,8 @@ impl JffState {
         });
         let carry_badge = badge_carry
             .and_then(|(index, _)| thumbs.get(index))
-            .and_then(|(window, _)| ov.carry_badges.get(&badge_key(window)).cloned());
+            .and_then(|(window, _)| self.overview_pictures.badge(&badge_key(window)))
+            .map(|badge| badge.carried.clone());
         let dragged = ov
             .drag
             .as_ref()
@@ -366,15 +367,8 @@ impl JffState {
             .filter(|_| !glass && ov.shows_close_button())
             .and_then(|index| {
                 let rect = overview::close_rect(thumbs.get(index)?.1.rect())?;
-                let (rest, hot) = ov.close_buttons.get(&rect.2)?.clone();
-                Some((
-                    index,
-                    if layout::contains(rect, (at.x, at.y)) {
-                        hot
-                    } else {
-                        rest
-                    },
-                ))
+                let hot = layout::contains(rect, (at.x, at.y));
+                Some((index, self.overview_pictures.close_button(rect.2, hot)))
             });
         let urgent = thumbs
             .iter()
@@ -382,12 +376,13 @@ impl JffState {
             .filter(|(_, (window, _))| !glass && window_is_urgent(window))
             .filter_map(|(index, (_, thumb))| {
                 let rect = overview::urgent_rect(thumb.rect())?;
-                Some((index, ov.urgent_badges.get(&rect.2)?.clone()))
+                Some((index, self.overview_pictures.urgent_badge(rect.2)))
             })
             .collect();
         let badges = thumbs
             .iter()
-            .map(|(window, _)| ov.badges.get(&badge_key(window)).cloned())
+            .map(|(window, _)| self.overview_pictures.badge(&badge_key(window)))
+            .map(|badge| badge.map(|badge| badge.picture.clone()))
             .collect();
         let output = ov.output.clone();
         let highlight = ov.highlight.clone();
@@ -683,7 +678,10 @@ impl JffState {
                 bar_size,
                 bar: None,
                 mark: (hot || shown).then_some([r, g, b, if hot { a } else { a * 0.6 }]),
-                badge: ov.badges.get(&badge_key(&member.window)).cloned(),
+                badge: self
+                    .overview_pictures
+                    .badge(&badge_key(&member.window))
+                    .map(|badge| badge.picture.clone()),
             });
         }
         (thumbs, cards)
@@ -741,12 +739,8 @@ impl JffState {
         let pointer = self.seat.get_pointer().map(|p| p.current_location());
         let hot = pointer.and_then(|at| self.overview_close_hit(at));
         let fonts = self.osd.fonts();
-        let Some(ov) = self.overview.as_mut() else {
-            return Vec::new();
-        };
-        if ov.bars.len() > MAX_BARS {
-            ov.bars.clear();
-        }
+        let pictures = &mut self.overview_pictures;
+        pictures.trim_bars();
         let mut bars = Vec::with_capacity(plan.thumbs.len());
         for (i, (window, thumb)) in plan.thumbs.iter().enumerate() {
             let width = slots
@@ -758,9 +752,9 @@ impl JffState {
                 .toplevel()
                 .map(|toplevel| toplevel_names(toplevel.wl_surface()).1)
                 .unwrap_or_default();
-            let (icon, name) = match ov.app_faces.get(&badge_key(window)) {
-                Some((icon, name)) => (icon.as_deref(), name.as_str()),
-                None => (None, ""),
+            let (icon, name) = match pictures.badge(&badge_key(window)) {
+                Some(badge) => (badge.icon.clone(), badge.name.clone()),
+                None => (None, String::new()),
             };
             let look = search_ui::BarLook {
                 width,
@@ -777,17 +771,16 @@ impl JffState {
                     .toplevel()
                     .map(|toplevel| Resource::id(toplevel.wl_surface())),
                 &title,
-                name,
-                icon.map(|icon| &icon.source),
+                &name,
+                icon.as_ref().map(|icon| &icon.source),
                 look.key(),
                 fonts.is_some(),
             ));
-            if !ov.bars.contains_key(&key) {
-                let picture = search_ui::paint_bar(fonts, icon, name, &title, look);
-                ov.bars.insert(key, buffer_of(&picture));
-            }
+            let picture = pictures.bar(key, || {
+                search_ui::paint_bar(fonts, icon.as_deref(), &name, &title, look)
+            });
             bars.push(BarPlan {
-                picture: ov.bars.get(&key).cloned(),
+                picture: Some(picture),
                 height: (f64::from(GLASS_BAR) * zoom).round() as i32,
                 zoom,
             });
@@ -799,9 +792,7 @@ impl JffState {
     fn card_bars(&mut self, plan: &mut OverviewPlan) {
         let urgent_color = self.config.tabs().urgent;
         let fonts = self.osd.fonts();
-        let Some(ov) = self.overview.as_mut() else {
-            return;
-        };
+        let pictures = &mut self.overview_pictures;
         for card in plan
             .tab_strips
             .iter_mut()
@@ -812,9 +803,9 @@ impl JffState {
                 continue;
             }
             let zoom = f64::from(card.rect.2) / f64::from(width.max(1));
-            let (icon, name) = match ov.app_faces.get(&badge_key(&card.window)) {
-                Some((icon, name)) => (icon.as_deref(), name.as_str()),
-                None => (None, ""),
+            let (icon, name) = match pictures.badge(&badge_key(&card.window)) {
+                Some(badge) => (badge.icon.clone(), badge.name.clone()),
+                None => (None, String::new()),
             };
             let look = search_ui::BarLook {
                 width,
@@ -830,16 +821,16 @@ impl JffState {
                     .toplevel()
                     .map(|toplevel| Resource::id(toplevel.wl_surface())),
                 &card.title,
-                name,
-                icon.map(|icon| &icon.source),
+                &name,
+                icon.as_ref().map(|icon| &icon.source),
                 look.key(),
                 fonts.is_some(),
             ));
-            let picture = ov.bars.entry(key).or_insert_with(|| {
-                buffer_of(&search_ui::paint_bar(fonts, icon, name, &card.title, look))
+            let picture = pictures.bar(key, || {
+                search_ui::paint_bar(fonts, icon.as_deref(), &name, &card.title, look)
             });
             card.bar = Some(BarPlan {
-                picture: Some(picture.clone()),
+                picture: Some(picture),
                 height: (f64::from(height) * zoom).round() as i32,
                 zoom,
             });
@@ -850,39 +841,17 @@ impl JffState {
     /// The icon is the one of the installed app the window's app id belongs to, or one named
     /// like the app id, or else a lettered badge.
     pub(super) fn refresh_badges(&mut self) {
-        let fonts = self.osd.fonts();
-        let Some(ov) = self.overview.as_mut() else {
+        let Some(ov) = self.overview.as_ref() else {
             return;
         };
-        if ov.close_buttons.is_empty() {
-            for side in overview::CLOSE_MIN..=overview::CLOSE_MAX {
-                ov.close_buttons.insert(
-                    side,
-                    (
-                        buffer_of(&search_ui::paint_close_button(side, false)),
-                        buffer_of(&search_ui::paint_close_button(side, true)),
-                    ),
-                );
-            }
-        }
-        if ov.urgent_badges.is_empty() {
-            for side in overview::CLOSE_MIN..=overview::CLOSE_MAX {
-                ov.urgent_badges
-                    .insert(side, buffer_of(&search_ui::paint_urgent_badge(side)));
-            }
-        }
-        let stamp = (ov.search.version, fonts.is_some());
-        if ov.badges_for != stamp {
-            ov.badges.clear();
-            ov.carry_badges.clear();
-            ov.app_faces.clear();
-            ov.bars.clear();
-            ov.badges_for = stamp;
-        }
+        let pictures = &mut self.overview_pictures;
+        pictures.refresh(self.osd.fonts_slot(), ov.search.version);
+        pictures.trim_badges(|key| ov.windows.iter().any(|window| badge_key(window) == *key));
+        let fonts = self.osd.fonts();
         for window in &ov.windows {
             let key = badge_key(window);
             let (app_id, own_icon) = (key.0.as_str(), key.1 != 0);
-            if (app_id.is_empty() && !own_icon) || ov.badges.contains_key(&key) {
+            if (app_id.is_empty() && !own_icon) || pictures.badge(&key).is_some() {
                 continue;
             }
             let entry = apps::entry_for_app_id(&ov.search.entries, app_id)
@@ -906,11 +875,7 @@ impl JffState {
                 .or_else(|| crate::feature::app_icons::icon_for(app_id))
                 .or(own_blurry);
             let name = entry.map_or(app_id, |entry| entry.name.as_str());
-            let picture = search_ui::paint_badge(fonts, icon.as_deref(), name);
-            let face = (icon, name.to_owned());
-            ov.carry_badges.insert(key.clone(), buffer_of(&picture));
-            ov.app_faces.insert(key.clone(), face);
-            ov.badges.insert(key, buffer_of(&picture));
+            pictures.paint_badge(key.clone(), fonts, icon, name);
         }
     }
 
@@ -938,12 +903,18 @@ impl JffState {
             translucent,
             colors.key(),
         ));
-        if ov.search.box_paint.as_ref().map(|(k, _)| *k) != Some(key) {
-            let picture =
-                search_ui::paint_box(fonts, ov.search.query.as_str(), width, translucent, colors);
-            ov.search.box_paint = Some((key, buffer_of(&picture)));
+        let query = ov.search.query.as_str();
+        // Every opening starts with the empty box.
+        let kept = if query.is_empty() {
+            &mut self.overview_pictures.empty_box
+        } else {
+            &mut ov.search.box_paint
+        };
+        if kept.as_ref().map(|(k, _)| *k) != Some(key) {
+            let picture = search_ui::paint_box(fonts, query, width, translucent, colors);
+            *kept = Some((key, buffer_of(&picture)));
         }
-        let box_buffer = ov.search.box_paint.as_ref().map(|(_, b)| b.clone())?;
+        let box_buffer = kept.as_ref().map(|(_, b)| b.clone())?;
 
         let list = match layout.list_rect {
             Some((lx, ly, lw, _)) => {
