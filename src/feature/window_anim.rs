@@ -233,6 +233,11 @@ impl Ghost {
     }
 }
 
+/// Drop the ghosts that have finished fading (`close` long).
+pub fn drop_finished(ghosts: &mut Vec<Ghost>, close: Duration, now: Instant) {
+    ghosts.retain(|ghost| now.saturating_duration_since(ghost.started) < close);
+}
+
 /// Drop ghosts that have finished fading (`close` long) and draw the rest (those on
 /// `workspace`) with the frame's top-left at `origin`, as they look at `now`. Push the result
 /// before the windows' elements: ghosts go on top.
@@ -245,7 +250,7 @@ pub fn ghost_elements(
     now: Instant,
     out: &mut Vec<JffElement>,
 ) {
-    ghosts.retain(|ghost| now.saturating_duration_since(ghost.started) < close);
+    drop_finished(ghosts, close, now);
     for ghost in ghosts.iter().filter(|g| g.workspace == workspace) {
         let t = progress(now.saturating_duration_since(ghost.started), close);
         let window = (ghost.pos.x, ghost.pos.y, ghost.size.w, ghost.size.h);

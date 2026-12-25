@@ -105,46 +105,62 @@ impl JffState {
     pub fn animations_ongoing(&mut self) -> bool {
         // slides, the carried thumbnail and the selection ring run on the wall clock
         if self.overview.is_some() {
+            crate::zone!("moving: overview");
             return true;
         }
         // workspaces sliding along with the fingers or settling after them
         if self.ws_slide.is_some() {
+            crate::zone!("moving: workspace slide");
             return true;
         }
         // tiled windows gliding to their new place
         if self.tile_anim.active(Instant::now()) {
+            crate::zone!("moving: tiles");
             return true;
         }
         // the highlight of a tab strip sliding to another tab
         if self.tab_strips.animating(Instant::now()) {
+            crate::zone!("moving: tab highlight");
             return true;
         }
         // fading windows that were closed, toasts (they fade and expire while drawn)
         if !self.closing.is_empty() || !self.osd.is_empty() {
+            crate::zone!("moving: closing or toast");
+            // Behind a fullscreen game they are not drawn, but their time is up all the same.
+            // The frame asked for here is the first one without them.
+            let (_, close) = self.config.window_animation_times();
+            crate::feature::window_anim::drop_finished(&mut self.closing, close, Instant::now());
+            self.osd.expire(Instant::now());
             return true;
         }
         if self.cursor.is_animated() {
+            crate::zone!("moving: cursor");
             return true;
         }
         // the screen zooming in or out
         if self.zoom_animating() {
+            crate::zone!("moving: zoom");
             return true;
         }
         // the borders of a window being carried run on their own clock
         if self.tile_carry.as_ref().is_some_and(|carry| carry.shown) {
+            crate::zone!("moving: carried tile");
             return true;
         }
         let now = Instant::now();
         if crate::render::effects::border::animating(now) {
+            crate::zone!("moving: border");
             return true;
         }
+        let clock = self.start_time.elapsed();
         // a window held to a frame rate has a callback waiting: the monitor keeps cycling so
         // the cycle that lets it through comes (nothing else would ask for one)
         if self
             .desk
             .top_down()
-            .any(|entry| entry.fps_limit.is_some() && entry.fps_gate.waiting())
+            .any(|entry| entry.fps_limit.is_some() && entry.fps_gate.wants_cycles(clock))
         {
+            crate::zone!("moving: fps limit");
             return true;
         }
         if self.config.window_animations() {
@@ -154,9 +170,14 @@ impl JffState {
                     .shown
                     .is_some_and(|at| now.saturating_duration_since(at) < open)
             }) {
+                crate::zone!("moving: opening");
                 return true;
             }
         }
-        self.commit_timers_in_use()
+        let timed = self.commit_timers_in_use();
+        if timed {
+            crate::zone!("moving: timed commit");
+        }
+        timed
     }
 }

@@ -145,11 +145,22 @@ impl JffState {
         let Some(lit) = tty.outputs.get_mut(&(dev, crtc)) else {
             return;
         };
-        if redraw_needed || ongoing {
-            crate::zone!("why: animation or waiting");
+        if redraw_needed {
+            crate::zone!("why: asked before the vblank");
+            lit.queue_redraw();
+        } else if ongoing && lit.async_flip {
+            // Tearing, a game flips far more often than the monitor refreshes. Its own frames
+            // carry the animation, and if they stop the timer goes on with it.
+            tty.queue_estimated_vblank(dev, crtc);
+        } else if ongoing {
+            crate::zone!("why: animation");
             lit.queue_redraw();
         }
-        if matches!(lit.redraw, RedrawState::Idle) {
+        let queued = tty
+            .outputs
+            .get(&(dev, crtc))
+            .is_some_and(|lit| lit.redraw_is_queued());
+        if !queued {
             // Same cycle as the last frame, so only surfaces that have not had a callback yet get one.
             self.send_frame_callbacks(&output);
         }

@@ -15,7 +15,7 @@ mod parked;
 pub mod session_store;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -140,11 +140,15 @@ pub struct FpsGate {
     /// The last ask was turned away: the monitor has to keep cycling, or no cycle would ever
     /// come that lets the callback through.
     waiting: AtomicBool,
+    /// When the last ask came, in milliseconds.
+    asked: AtomicU64,
 }
 
 impl FpsGate {
     /// Jitter of the vblank times that still counts as being on time.
     const SLACK: Duration = Duration::from_millis(2);
+    /// Longer than a cycle of the slowest monitor.
+    const ASKED_WITHIN: Duration = Duration::from_millis(250);
 
     /// Whether the window may get a callback at `now` with the rate at `hz`. Callbacks are
     /// laid out on a grid of `1/hz`, so a rate that is not a divisor of the refresh rate
@@ -166,12 +170,20 @@ impl FpsGate {
             }
         };
         self.waiting.store(!admit, Ordering::Relaxed);
+        self.asked.store(now.as_millis() as u64, Ordering::Relaxed);
         admit
     }
 
     /// Whether a callback is being held back right now.
     pub fn waiting(&self) -> bool {
         self.waiting.load(Ordering::Relaxed)
+    }
+
+    /// Whether a callback is held back and still asked for. Nothing asks for a window behind a
+    /// fullscreen one: it may not keep the monitor cycling until the game ends.
+    pub fn wants_cycles(&self, now: Duration) -> bool {
+        let asked = Duration::from_millis(self.asked.load(Ordering::Relaxed));
+        self.waiting() && now.saturating_sub(asked) < Self::ASKED_WITHIN
     }
 
     /// Forget the grid: the next callback goes out at once.

@@ -719,3 +719,20 @@ fn place_below_keeps_always_on_top_windows_above() {
     d.place_below_where(|w| *w == "new", |w| *w == "top");
     assert_eq!(order(&d), ["top", "new", "a"]);
 }
+
+#[test]
+fn a_held_back_window_that_nothing_asks_for_does_not_keep_the_monitor_drawing() {
+    use std::time::Duration;
+    let gate = jff_wm::desk::FpsGate::default();
+    let ms = Duration::from_millis;
+    assert!(gate.admit(ms(1000), 10));
+    assert!(!gate.wants_cycles(ms(1001)));
+    // too early: the monitor cycles until its turn
+    assert!(!gate.admit(ms(1010), 10));
+    assert!(gate.wants_cycles(ms(1020)));
+    // a game covered it
+    assert!(!gate.wants_cycles(ms(1500)));
+    // and is gone again
+    assert!(gate.admit(ms(9000), 10));
+    assert!(!gate.wants_cycles(ms(9000)));
+}
