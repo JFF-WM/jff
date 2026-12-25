@@ -75,6 +75,9 @@ pub struct TabStrips {
     painted: HashMap<ContainerId, Painted>,
     /// The window being carried by its tab: its tab and picture are not drawn.
     carried: Option<Window>,
+    /// What is painted on, kept: getting that much memory from the system takes longer than the
+    /// painting.
+    canvas: Vec<Pixel>,
 }
 
 struct Painted {
@@ -313,7 +316,8 @@ impl TabStrips {
             };
             let before = self.painted.remove(&container.id());
             let same = before.as_ref().is_some_and(|p| p.key == key);
-            let (canvas, width, height) = paint(fonts, &labels, &icons, &look, &changed);
+            let canvas = &mut self.canvas;
+            let (width, height) = paint(canvas, fonts, &labels, &icons, &look, &changed);
             let (front, glass) = match before {
                 Some(before) => (Some(before.front).filter(|_| same), before.glass),
                 None => (None, None),
@@ -326,10 +330,10 @@ impl TabStrips {
                         .zip(&changed)
                         .filter(|(_, changed)| **changed)
                         .filter_map(|(rect, _)| look.pixels_of(*rect, (width, height)));
-                    copy_areas(&mut front, &canvas, width, areas.collect());
+                    copy_areas(&mut front, canvas, width, areas.collect());
                     front
                 }
-                None => buffer_of(&canvas, width, height),
+                None => buffer_of(canvas, width, height),
             };
             let glass = (tabs.style == TabStyle::Glass).then(|| {
                 let slides = config.window_animations();
@@ -340,7 +344,7 @@ impl TabStrips {
                     .map(|(_, rect)| *rect);
                 let mut glass = match glass {
                     Some(glass) if glass.key == cards_key => glass,
-                    before => paint_glass(&look, &labels, cards_key, before),
+                    before => paint_glass(canvas, &look, &labels, cards_key, before),
                 };
                 glass.highlight_to(active, &look, slides);
                 glass
@@ -657,9 +661,15 @@ fn to_bytes(pixel: &Pixel) -> [u8; 4] {
 }
 
 fn buffer_of(canvas: &[Pixel], width: i32, height: i32) -> MemoryRenderBuffer {
-    let mut rgba = Vec::with_capacity(canvas.len() * 4);
-    for pixel in canvas {
-        rgba.extend_from_slice(&to_bytes(pixel));
+    let mut rgba = vec![0u8; canvas.len() * 4];
+    // Neighbours are mostly the same.
+    let (mut last, mut bytes) = ([0.0; 4], [0u8; 4]);
+    for (pixel, out) in canvas.iter().zip(rgba.chunks_exact_mut(4)) {
+        if *pixel != last {
+            last = *pixel;
+            bytes = to_bytes(pixel);
+        }
+        out.copy_from_slice(&bytes);
     }
     buffer_from(&rgba, width, height)
 }
@@ -776,14 +786,28 @@ impl Card {
             // lighter towards the top, as glass is under a light
             let light = 1.0 - ((py as f32 + 0.5 - y) / h).clamp(0.0, 1.0);
             let inside = self.inside(py, line);
-            for px in cols.clone() {
-                if inside.contains(&px) {
-                    let pixel = &mut canvas[(py * width + px) as usize];
-                    let [r, g, b, a] = self.fill;
-                    over(pixel, [r, g, b], a);
-                    over(pixel, [1.0; 3], 0.07 * light * light);
-                    continue;
+            let inside = inside.start.max(cols.start)..inside.end.min(cols.end);
+            let (left, right) = if inside.is_empty() {
+                (cols.clone(), 0..0)
+            } else {
+                let row = (py * width) as usize;
+                let span = &mut canvas[row + inside.start as usize..row + inside.end as usize];
+                let [r, g, b, a] = self.fill;
+                // Most of a card is one colour per row.
+                let (mut before, mut after) = ([f32::NAN; 4], [0.0; 4]);
+                for pixel in span {
+                    if *pixel != before {
+                        before = *pixel;
+                        over(pixel, [r, g, b], a);
+                        over(pixel, [1.0; 3], 0.07 * light * light);
+                        after = *pixel;
+                    } else {
+                        *pixel = after;
+                    }
                 }
+                (cols.start..inside.start, inside.end..cols.end)
+            };
+            for px in left.chain(right) {
                 let d = sd_round_box(
                     px as f32 + 0.5,
                     py as f32 + 0.5,
@@ -843,7 +867,13 @@ fn paint_highlight(look: &Look<'_>, active: Option<Rect>) -> (MemoryRenderBuffer
 
 /// The cards of a glass strip. `before` is the strip as it was: its blurs keep their ids and
 /// its highlight stays where it is, see [`Glass::highlight_to`].
-fn paint_glass(look: &Look<'_>, labels: &[Label], key: u64, before: Option<Glass>) -> Glass {
+fn paint_glass(
+    cards: &mut Vec<Pixel>,
+    look: &Look<'_>,
+    labels: &[Label],
+    key: u64,
+    before: Option<Glass>,
+) -> Glass {
     crate::zone!("tabs: paint cards");
     let (strip, scale, style) = (look.strip, look.scale, look.style);
     let width = ((strip.2 as f32 * scale).round() as i32).max(1);
@@ -858,7 +888,8 @@ fn paint_glass(look: &Look<'_>, labels: &[Label], key: u64, before: Option<Glass
             rect.3 as f32 * scale,
         ]
     };
-    let mut cards: Vec<Pixel> = vec![[0.0; 4]; (width * height) as usize];
+    cards.clear();
+    cards.resize((width * height) as usize, [0.0; 4]);
     let mut shown = Vec::new();
     for (rect, label) in look.rects.iter().zip(labels) {
         if label.hidden {
@@ -872,7 +903,7 @@ fn paint_glass(look: &Look<'_>, labels: &[Label], key: u64, before: Option<Glass
             rim: glass.rim,
             shadow: true,
         }
-        .paint(&mut cards, width);
+        .paint(cards, width);
         if label.urgent {
             let [r, g, b, a] = style.urgent;
             Card {
@@ -883,7 +914,7 @@ fn paint_glass(look: &Look<'_>, labels: &[Label], key: u64, before: Option<Glass
                 rim: [r, g, b, a * 0.7],
                 shadow: false,
             }
-            .paint(&mut cards, width);
+            .paint(cards, width);
         }
         shown.push(*rect);
     }
@@ -903,7 +934,7 @@ fn paint_glass(look: &Look<'_>, labels: &[Label], key: u64, before: Option<Glass
         highlight,
         highlight_size: active.map_or((1, 1), |rect| (rect.2, rect.3)),
         highlight_pixels,
-        cards: buffer_of(&cards, width, height),
+        cards: buffer_of(cards, width, height),
         blurs,
         active,
         slide,
@@ -914,22 +945,36 @@ fn paint_glass(look: &Look<'_>, labels: &[Label], key: u64, before: Option<Glass
 /// front of the cards: the icons, the titles and the room of the pictures. The tabs that are not
 /// `wanted` are left out.
 fn paint(
+    canvas: &mut Vec<Pixel>,
     fonts: Option<&Fonts>,
     labels: &[Label],
     icons: &[Option<Arc<Icon>>],
     look: &Look<'_>,
     wanted: &[bool],
-) -> (Vec<Pixel>, i32, i32) {
+) -> (i32, i32) {
     let (strip, tabs, style, scale) = (look.strip, look.tabs, look.style, look.scale);
     let is_glass = tabs.style == TabStyle::Glass;
     let cw = ((strip.2 as f32 * scale).round() as i32).max(1);
     let ch = ((strip.3 as f32 * scale).round() as i32).max(1);
-    let mut canvas: Vec<Pixel> = vec![[0.0; 4]; (cw * ch) as usize];
+    let mut empty = [0.0; 4];
     if !is_glass {
-        let bg = style.background;
-        for pixel in &mut canvas {
-            over(pixel, [bg[0], bg[1], bg[2]], bg[3]);
+        let [r, g, b, a] = style.background;
+        over(&mut empty, [r, g, b], a);
+    }
+    canvas.resize((cw * ch) as usize, empty);
+    if wanted.contains(&false) {
+        // Only what is painted is read again.
+        for (rect, _) in look.rects.iter().zip(wanted).filter(|(_, wanted)| **wanted) {
+            let Some((x, y, w, h)) = look.pixels_of(*rect, (cw, ch)) else {
+                continue;
+            };
+            for row in y..y + h {
+                let from = (row * cw + x) as usize;
+                canvas[from..from + w as usize].fill(empty);
+            }
         }
+    } else {
+        canvas.fill(empty);
     }
     for (((rect, label), icon), wanted) in look.rects.iter().zip(labels).zip(icons).zip(wanted) {
         if label.hidden || !wanted {
@@ -951,7 +996,7 @@ fn paint(
                     rim: [0.0; 4],
                     shadow: false,
                 }
-                .paint(&mut canvas, cw);
+                .paint(canvas, cw);
             }
         }
         let fill = if is_glass {
@@ -1100,7 +1145,7 @@ fn paint(
                     (false, false) => style.inactive_text,
                 };
                 draw_text(
-                    &mut canvas,
+                    canvas,
                     cw,
                     ch,
                     font,
@@ -1143,7 +1188,7 @@ fn paint(
         }
     }
 
-    (canvas, cw, ch)
+    (cw, ch)
 }
 
 /// How long after a tab change the wheel is ignored, so a spin changes one tab.
