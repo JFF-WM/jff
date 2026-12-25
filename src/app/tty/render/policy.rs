@@ -19,6 +19,10 @@ pub struct PolicyInput {
     pub hdr_cursor_plane: bool,
     /// A fullscreen window covering the monitor asked for tearing, and the config allows it.
     pub tearing: bool,
+    /// VRR is on.
+    pub vrr: bool,
+    /// The cursor is on this monitor.
+    pub cursor: bool,
     /// A scaled window wants `nearest` sampling, which no plane does: only the cursor may go
     /// to a plane.
     pub software_scale: bool,
@@ -37,6 +41,8 @@ pub fn frame_policy(input: &PolicyInput) -> FramePolicy {
         hdr,
         hdr_cursor_plane,
         tearing,
+        vrr,
+        cursor,
         software_scale,
     } = *input;
     let flags = if software_scale && !hdr {
@@ -77,8 +83,12 @@ pub fn frame_policy(input: &PolicyInput) -> FramePolicy {
         }
     };
 
+    // No plane but the primary one can flip async, so a cursor would be drawn into a copy of the
+    // game's picture, and that copy waits for the GPU the game keeps busy. With VRR a normal
+    // flip does not wait for a vblank either, and it leaves the cursor on its plane.
+    let cursor_on_plane = direct_scanout && vrr && cursor;
     // The compositor falls back to a vsync flip when the frame can't be flipped async.
-    let presentation = if tearing {
+    let presentation = if tearing && !cursor_on_plane {
         PresentationMode::Async
     } else {
         PresentationMode::VSync

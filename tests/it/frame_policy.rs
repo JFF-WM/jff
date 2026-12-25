@@ -12,6 +12,8 @@ const NONE: PolicyInput = PolicyInput {
     hdr: false,
     hdr_cursor_plane: false,
     tearing: false,
+    vrr: false,
+    cursor: false,
     software_scale: false,
 };
 
@@ -120,4 +122,32 @@ fn a_scaled_window_with_nearest_sampling_leaves_only_the_cursor_to_the_planes() 
         ..NONE
     };
     assert_eq!(flags(input), FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT.bits());
+}
+
+#[test]
+fn a_cursor_with_vrr_goes_to_its_plane_instead_of_tearing() {
+    let vsync =
+        |input: PolicyInput| matches!(frame_policy(&input).presentation, PresentationMode::VSync);
+    let game = PolicyInput {
+        direct_scanout: true,
+        tearing: true,
+        vrr: true,
+        ..NONE
+    };
+    assert!(!vsync(game));
+    let with_cursor = PolicyInput {
+        cursor: true,
+        ..game
+    };
+    assert!(vsync(with_cursor));
+    // without VRR a normal flip would wait for the vblank
+    assert!(!vsync(PolicyInput {
+        vrr: false,
+        ..with_cursor
+    }));
+    // composited anyway
+    assert!(!vsync(PolicyInput {
+        direct_scanout: false,
+        ..with_cursor
+    }));
 }

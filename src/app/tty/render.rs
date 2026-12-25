@@ -2,6 +2,7 @@
 //! renders for.
 
 use super::*;
+use smithay::backend::renderer::element::Element as _;
 
 mod hdr;
 pub mod policy;
@@ -197,6 +198,12 @@ impl JffState {
         drop(step);
         // Those are the cursor's elements, kept out of the zoomed scene when it is drawn on top.
         let cursor_len = elements.len();
+        let screen = Size::<i32, Logical>::from((rect.2, rect.3)).to_physical_precise_round(scale);
+        let cursor_here = elements.iter().any(|element| {
+            element
+                .geometry(scale)
+                .overlaps(Rectangle::from_size(screen))
+        });
         // On an HDR monitor the scene is coded for the signal by a final pass, which a plane
         // can't be put through. A themed cursor is coded on its own instead (`encode_cursor`)
         // and goes in front of the coded frame, so it can take the cursor plane: moving the
@@ -384,6 +391,8 @@ impl JffState {
             hdr: hdr_space.is_some(),
             hdr_cursor_plane,
             tearing,
+            vrr: lit.vrr_on,
+            cursor: cursor_here,
             software_scale,
         });
         let cursor_plane_allowed = frame_flags.contains(FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT);
