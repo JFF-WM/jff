@@ -1678,3 +1678,36 @@ fn sdr_white_changes_are_absolute_or_relative_and_stay_in_range() {
         *SDR_WHITE_RANGE.end()
     );
 }
+
+#[test]
+fn only_picture_settings_change_the_picture() {
+    let pass = FinalPass::new(400.0, PEAK, Some(&panel()));
+    assert!(!pass.changes_picture());
+    assert!(!pass
+        .with_tone_map(ToneMap::Bt2390)
+        .with_min_luminance(0.05)
+        .with_night([1.0, 0.8, 0.6])
+        .changes_picture());
+    assert!(pass.with_contrast(1.5).changes_picture());
+    assert!(pass.with_saturation(1.1).changes_picture());
+    assert!(pass.with_white_balance([1.0, 0.9, 1.0]).changes_picture());
+    assert!(pass.with_black_level(0.2).changes_picture());
+}
+
+#[test]
+fn a_window_rule_changes_a_window_with_another_white() {
+    let mut tag = ImageDescription::srgb();
+    tag.luminance = Luminance::PQ;
+    let white = |nits| WindowSdr {
+        white: Some(nits),
+        srgb: false,
+    };
+    assert!(!WindowSdr::default().changes(&tag));
+    assert!(!white(tag.luminance.reference).changes(&tag));
+    assert!(white(120).changes(&tag));
+    assert!(WindowSdr {
+        white: None,
+        srgb: true
+    }
+    .changes(&tag));
+}

@@ -240,6 +240,14 @@ pub(super) fn collect_scene_elements(
                         || !crate::render::effects::pixel_alpha::modes(&surface).is_empty()
                         || lit.night_gain != [1.0; 3]
                         || zoomed,
+                    // Skipping these would make the picture jump when a popup comes and goes.
+                    adjusted: lit
+                        .hdr
+                        .as_ref()
+                        .is_some_and(|hdr| hdr.pass.changes_picture())
+                        || tag.is_some_and(|tag| {
+                            crate::protocol::window_sdr::of(&surface).changes(&tag)
+                        }),
                     tag,
                     buffer_format,
                     swapchain_format: lit.compositor.format() as u32,

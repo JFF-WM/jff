@@ -270,6 +270,11 @@ impl WindowSdr {
     pub fn is_default(self) -> bool {
         self == Self::default()
     }
+
+    /// Whether a window described as `tag` looks different with this rule on an HDR output.
+    pub fn changes(self, tag: &ImageDescription) -> bool {
+        self.srgb || self.white.is_some_and(|w| w != tag.luminance.reference)
+    }
 }
 
 /// How SDR content is decoded into the working space of an HDR output.
@@ -564,6 +569,14 @@ impl FinalPass {
     /// The same pass with the night light's `gain` on the red, green and blue of the light, `[1.0, 3]` for none.
     pub fn with_night(self, night: [f32; 3]) -> Self {
         Self { night, ..self }
+    }
+
+    /// Whether the user's picture settings change the frame. The night light is not one of them.
+    pub fn changes_picture(&self) -> bool {
+        self.contrast != DEFAULT_CONTRAST
+            || self.saturation != DEFAULT_SATURATION
+            || self.white_balance != DEFAULT_WHITE_BALANCE
+            || self.black_level != DEFAULT_BLACK_LEVEL
     }
 
     /// The gain of the light the shader applies: the white balance and the night light together.

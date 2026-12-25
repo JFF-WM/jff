@@ -67,6 +67,8 @@ pub struct Facts {
     pub over: Option<Over>,
     /// The window is drawn through a shader of its own (rounded, blurred, or a YUV correction).
     pub effects: bool,
+    /// The final pass or a window rule changes the picture, see `FinalPass::changes_picture` and `WindowSdr::changes`.
+    pub adjusted: bool,
     /// What the window's surface said its colors are, `None` when it said nothing.
     pub tag: Option<ImageDescription>,
     /// The DRM fourcc of the surface's buffer, `None` when it is not a dmabuf. `XR30` for an
@@ -102,6 +104,7 @@ pub enum Decline {
     Effects,
     Untagged,
     NotPqBt2020,
+    Adjusted,
     NotDmabuf,
     SwapchainNotTenBit(u32),
     FormatMismatch { buffer: u32, swapchain: u32 },
@@ -113,7 +116,10 @@ impl Decline {
     pub fn is_notable(self) -> bool {
         matches!(
             self,
-            Self::NotDmabuf | Self::SwapchainNotTenBit(_) | Self::FormatMismatch { .. }
+            Self::Adjusted
+                | Self::NotDmabuf
+                | Self::SwapchainNotTenBit(_)
+                | Self::FormatMismatch { .. }
         )
     }
 }
@@ -126,6 +132,9 @@ impl fmt::Display for Decline {
             Self::Effects => f.write_str("the window needs a shader of its own"),
             Self::Untagged => f.write_str("the surface has no color description"),
             Self::NotPqBt2020 => f.write_str("the surface is not PQ in BT.2020"),
+            Self::Adjusted => f.write_str(
+                "the contrast, saturation, white balance, black level or SDR white set for it is drawn by jff",
+            ),
             Self::NotDmabuf => f.write_str("the buffer is not a dmabuf"),
             Self::SwapchainNotTenBit(code) => {
                 write!(f, "the swapchain format {} is not 10 bit", fourcc(*code))
@@ -149,7 +158,7 @@ fn fourcc(code: u32) -> String {
         .collect()
 }
 
-/// Whether the window can be shown by putting its buffer on the primary plane of an HDR output, or the first reason it cannot. The buffer then reaches the panel as the client made it: no tone map, no gamut map, SDR white not applied.
+/// Whether the window can be shown by putting its buffer on the primary plane of an HDR output, or the first reason it cannot. The buffer then reaches the panel as the client made it: no tone map, no gamut map.
 pub fn decide(facts: &Facts) -> Result<(), Decline> {
     if !facts.covering {
         return Err(Decline::NotCovering);
@@ -165,6 +174,9 @@ pub fn decide(facts: &Facts) -> Result<(), Decline> {
         || tag.primaries != NamedPrimaries::Bt2020.chromaticities()
     {
         return Err(Decline::NotPqBt2020);
+    }
+    if facts.adjusted {
+        return Err(Decline::Adjusted);
     }
     let buffer = facts.buffer_format.ok_or(Decline::NotDmabuf)?;
     if !matches!(facts.swapchain_format, ARGB2101010 | ABGR2101010) {

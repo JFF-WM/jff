@@ -21,6 +21,7 @@ fn good() -> Facts {
         covering: true,
         over: None,
         effects: false,
+        adjusted: false,
         tag: Some(pq_bt2020()),
         buffer_format: Some(ARGB2101010),
         swapchain_format: ARGB2101010,
@@ -106,6 +107,13 @@ fn each_condition_alone_declines() {
                 ..good()
             },
             Decline::Effects,
+        ),
+        (
+            Facts {
+                adjusted: true,
+                ..good()
+            },
+            Decline::Adjusted,
         ),
         (
             Facts {
@@ -201,6 +209,7 @@ fn the_first_reason_is_the_one_given() {
         covering: false,
         over: Some(Over::Cursor),
         effects: true,
+        adjusted: true,
         tag: None,
         buffer_format: None,
         swapchain_format: 0,
@@ -283,6 +292,7 @@ fn a_subsurface_coming_or_going_is_tried_again() {
 
 #[test]
 fn only_declines_of_a_pq_client_are_notable() {
+    assert!(Decline::Adjusted.is_notable());
     assert!(Decline::NotDmabuf.is_notable());
     assert!(Decline::SwapchainNotTenBit(0).is_notable());
     assert!(Decline::FormatMismatch {
