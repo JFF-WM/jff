@@ -1,7 +1,7 @@
 //! Tracy profiler hooks, compiled in only with `--features profile`.
 //!
-//! Without the feature every item here is empty: [`init`] and [`frame_mark`] do nothing and
-//! [`zone!`] expands to nothing, so a normal build has no extra code, memory or CPU cost.
+//! Without the feature [`init`] and [`frame_mark`] do nothing, and [`zone!`] is only a probe of
+//! `primitives/hwga.rs`, which is one atomic load while hwga is off.
 //!
 //! With the feature, [`init`] starts the Tracy client once, in on-demand mode: nothing is
 //! recorded until the Tracy GUI connects, and the listener only accepts local connections.
@@ -33,11 +33,16 @@ pub fn frame_mark() {
     }
 }
 
-/// `zone!("name")`: a Tracy zone that lasts to the end of the enclosing block. Expands to
-/// nothing without `--features profile`.
+/// `zone!("name")`: measures to the end of the enclosing block, for `jff msg hwga` and, with
+/// `--features profile`, for Tracy. The name is used once.
 #[macro_export]
 macro_rules! zone {
     ($name:literal) => {
+        let _hwga = {
+            static PROBE: $crate::primitives::hwga::Probe =
+                $crate::primitives::hwga::Probe::new($name);
+            PROBE.enter()
+        };
         #[cfg(feature = "profile")]
         let _zone = ::tracy_client::span!($name);
     };

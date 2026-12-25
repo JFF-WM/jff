@@ -216,6 +216,7 @@ impl JffState {
 
     /// Rescan for plugged, unplugged or reconfigured monitors and update the outputs.
     pub fn scan_tty_outputs(&mut self) {
+        crate::zone!("scan_tty_outputs");
         let Backend::Tty(tty) = &mut self.backend else {
             return;
         };

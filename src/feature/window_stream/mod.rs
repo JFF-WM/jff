@@ -1281,6 +1281,7 @@ impl JffState {
     /// Capture and encode new frames for all active window streams. Called once per event-loop
     /// tick and on wakeup.
     pub fn service_window_streams(&mut self) {
+        crate::zone!("service_window_streams");
         if self.window_streams.streams.is_empty() {
             return;
         }

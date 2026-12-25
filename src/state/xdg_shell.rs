@@ -64,6 +64,7 @@ impl XdgShellHandler for JffState {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        crate::zone!("new_toplevel");
         // Let the client pick its own size, but hint how much room there is (toolkits that
         // understand bounds, like GTK4 and Qt, pick a size that fits).
         // Which monitor it opens on: the pointer's, unless a window fills that one already.
@@ -138,6 +139,7 @@ impl XdgShellHandler for JffState {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        crate::zone!("toplevel_destroyed");
         // Save it as it was, while it is still on the desk.
         self.session_toplevel_gone(surface.wl_surface());
         // Take the last picture of the window while it can still be drawn.

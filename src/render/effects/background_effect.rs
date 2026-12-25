@@ -422,6 +422,7 @@ pub fn window_elements(
     open: OpenFrame,
     out: &mut Vec<JffElement>,
 ) {
+    crate::zone!("window_elements");
     // Popups and the scaled picture of a window that is opening convert their surfaces to this.
     let _color = gamut::enter(color);
     // The blur keeps the strength of the opening, only the window itself gets the rule's opacity.

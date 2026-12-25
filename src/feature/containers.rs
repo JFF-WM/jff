@@ -1905,6 +1905,7 @@ impl JffState {
     /// Tell every member of container `id` the rectangle it gets where the container is, and
     /// return them. The windows stay where they are until [`Desk::place_members`].
     pub(crate) fn configure_tiles(&mut self, id: ContainerId) -> Vec<(WindowId, Rect)> {
+        crate::zone!("configure_tiles");
         self.refresh_tabs(id);
         let area = self
             .desk

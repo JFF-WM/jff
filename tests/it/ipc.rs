@@ -704,6 +704,20 @@ fn toggle_overview_takes_no_arguments() {
 }
 
 #[test]
+fn hwga_takes_a_switch_or_nothing() {
+    use jff_wm::ipc::HwgaOp;
+    assert_eq!(parse_request("hwga"), Ok(Request::Hwga(HwgaOp::Get)));
+    assert_eq!(parse_request("hwga on"), Ok(Request::Hwga(HwgaOp::On)));
+    assert_eq!(parse_request("hwga off"), Ok(Request::Hwga(HwgaOp::Off)));
+    assert_eq!(
+        parse_request("hwga reset"),
+        Ok(Request::Hwga(HwgaOp::Reset))
+    );
+    assert!(parse_request("hwga maybe").is_err());
+    assert!(COMMANDS.contains("hwga"));
+}
+
+#[test]
 fn stats_requests_take_no_arguments() {
     assert_eq!(parse_request("stats"), Ok(Request::Stats));
     assert_eq!(parse_request("toggle-stats"), Ok(Request::ToggleStats));

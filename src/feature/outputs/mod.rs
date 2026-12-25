@@ -385,6 +385,7 @@ impl JffState {
 
     /// Start using a monitor: advertise it, lay it out with the others.
     pub fn add_output(&mut self, output: Output) {
+        crate::zone!("add_output");
         let global = advertise_output(&self.display_handle, &output);
         self.output_globals.insert(output.name(), global);
         self.outputs.push(output);
@@ -393,6 +394,7 @@ impl JffState {
 
     /// Stop using a monitor: windows move to the remaining ones, clients are told it's gone.
     pub fn remove_output(&mut self, output: &Output) {
+        crate::zone!("remove_output");
         self.outputs.retain(|o| o != output);
         // Panels on a monitor that's gone have nowhere to be: tell them to quit (or move).
         for layer in smithay::desktop::layer_map_for_output(output).layers() {
@@ -531,6 +533,11 @@ impl JffState {
     /// Place every monitor in the shared space, then bring windows and the pointer along:
     /// maximized windows follow their monitor, anything left out of reach is moved back.
     pub fn relayout_outputs(&mut self) {
+        crate::zone!("relayout_outputs");
+        let fastest = self.outputs.iter().filter_map(|o| o.current_mode());
+        if let Some(mhz) = fastest.map(|mode| mode.refresh).max().filter(|r| *r > 0) {
+            crate::primitives::hwga::set_budget(Duration::from_secs_f64(1000.0 / f64::from(mhz)));
+        }
         let sizes: Vec<(i32, i32)> = self.output_rects().iter().map(|r| (r.2, r.3)).collect();
         let fixed: Vec<Option<(i32, i32)>> = self
             .outputs
@@ -749,6 +756,7 @@ impl JffState {
     /// changed: a commit that may have changed the surfaces (see `note_commit_for_outputs`), or
     /// the signature of the monitors and the windows' places differs from the last pass.
     pub fn refresh_window_outputs(&self) {
+        crate::zone!("refresh_window_outputs");
         let outputs: Vec<(&Output, Rect)> =
             self.outputs.iter().map(|o| (o, output_rect(o))).collect();
         let dirty = self.window_outputs_dirty.swap(false, Ordering::Relaxed);

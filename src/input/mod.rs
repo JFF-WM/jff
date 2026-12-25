@@ -164,6 +164,7 @@ impl JffState {
     }
 
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        crate::zone!("process_input_event");
         // zwp_input_timestamps_v1: keep the hardware time of a key, button or scroll for the
         // spot where it is handed to a client (`stamp_keyboard`, `stamp_pointer`), after the
         // bindings, grabs and overview have had their pick. It must not outlive the event, or
@@ -1578,6 +1579,7 @@ impl JffState {
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(Window, WlSurface, Point<f64, Logical>)> {
+        crate::zone!("surface_under");
         // The window a toplevel drag carries is never under the pointer: it is not a drop target.
         let carried = self.toplevel_drags.dragged_window();
         for entry in self.desk.top_down().filter(|e| Some(&e.window) != carried) {

@@ -702,6 +702,7 @@ impl JffState {
     /// Once per loop turn: a focus change, a game taking the keys or a chat closing finishes
     /// whatever was half done, even with no key to notice it, and decides who repeats keys.
     pub(crate) fn key_engine_tick(&mut self) {
+        crate::zone!("key_engine_tick");
         self.sync_compositor_input_method();
         self.pick_list_tick();
         if !self.key_glue.engine.is_enabled() {

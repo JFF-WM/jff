@@ -681,6 +681,7 @@ impl JffState {
         output: &Output,
         with_cursor: bool,
     ) -> Result<Captured, String> {
+        crate::zone!("capture_output");
         let frame = self.output_frame(output, with_cursor, None, false, false)?;
         render_to_rgba(
             self.backend.renderer(),
@@ -1605,6 +1606,7 @@ impl JffState {
     /// A picture of `window` alone (its geometry, with its menus) on a transparent background.
     /// Pixels are premultiplied.
     pub(crate) fn capture_window(&mut self, window: &Window) -> Result<Captured, String> {
+        crate::zone!("capture_window");
         // A picture in a file (or a stream) is sRGB.
         let color = crate::protocol::color_management::capture_color(&self.config);
         self.capture_window_in(window, color)

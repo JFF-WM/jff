@@ -500,6 +500,7 @@ impl Tty {
         scale: f64,
         hdr_wanted: bool,
     ) -> anyhow::Result<TtyOutput> {
+        crate::zone!("light_up");
         let primary_node = self.primary.render_node;
         let Tty {
             renderer,

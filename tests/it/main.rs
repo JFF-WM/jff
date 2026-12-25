@@ -43,6 +43,7 @@ mod hdr_capture;
 mod hdr_output;
 mod hdr_png;
 mod hdr_scanout;
+mod hwga;
 mod icc;
 mod icc_lut;
 mod input_settings;

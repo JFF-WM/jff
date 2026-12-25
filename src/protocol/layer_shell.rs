@@ -358,6 +358,7 @@ pub fn layer_elements(
     popup_radius: i32,
     snapshot: Option<&WallpaperSnapshot>,
 ) -> Vec<JffElement> {
+    crate::zone!("layer_elements");
     let scale = Scale::from(crate::render::effects::frame_scale::get());
     let map = layer_map_for_output(output);
     let mut out: Vec<JffElement> = Vec::new();

@@ -77,6 +77,7 @@
 //!                            direct scanout and why not). Starts counting for 10 seconds after
 //!                            each request without drawing anything, so the first reply can have
 //!                            `"stats":null`
+//! hwga [on|off|reset]        how often the main steps of jff run and how long they take on the CPU. `on` starts counting from zero, `off` stops and keeps the numbers, `reset` counts from zero again, reply `{"ok":true,"on":true}`. Alone it reads them, a table in a terminal: `{"ok":true,"on":true,"seconds":60,"frame_us":6060.6,"zones":[{"name":"render_crtc","calls":9000,"total_us":1.0,"self_us":1.0,"p50_us":1.0,"p95_us":1.0,"max_us":1.0,"slow":0},...]}`. `self` is without the zones inside, `slow` counts the calls longer than a frame of the fastest monitor. `JFF_HWGA=1` has it on from the start
 //! toggle-stats               show or hide the stats overlay (the `toggle-stats` action)
 //! zoom [PERCENT|reset]       the screen magnifier (`zoom { … }` in the config): `zoom 10` zooms in by 10 percent (the zoom is 10 percent bigger than it is now), `zoom -10` zooms out by 10 percent (exactly undoing a `zoom 10`), `zoom reset` back to the screen as it is, `zoom` alone only reads it. PERCENT is a whole number from 1 to 10000 with an optional sign and `%`. Stops at `zoom { max }` and at no zoom. Reply `{"ok":true,"zoom":120,"max":2000}`: the zoom it is going to, in percent (100 is no zoom, the animation may still be running)
 //! quit                       quit jff (the `quit` action), reply `{"ok":true}` before it goes
@@ -538,6 +539,7 @@ use crate::ipc::events::{
     ClickInfo, ClickTarget, ContainerInfo, ContainerRef, DbusAnnotationInfo, Event, Group,
     GroupSet, KeyboardInfo, LayerInfo, OutputColor, OutputInfo, PopupInfo, Snapshot, WindowInfo,
 };
+use crate::primitives::hwga;
 use crate::primitives::json::{json_opt, json_str, pretty};
 use crate::primitives::layout::MonitorTarget;
 use crate::protocol::layer_shell::{is_mapped, Under};
@@ -898,6 +900,8 @@ pub enum Request {
     /// `stats`: the numbers of the stats overlay for the focused window, as JSON. Starts
     /// counting if nothing is (for a few seconds after the last request, nothing is drawn).
     Stats,
+    /// `hwga [on|off|reset]`: the timings of `primitives/hwga.rs`.
+    Hwga(HwgaOp),
     /// `zoom [PERCENT|reset]`: change or read the screen magnifier.
     Zoom(ZoomCmd),
     /// `toggle-stats`: show or hide the stats overlay.
@@ -950,10 +954,21 @@ impl Request {
                 | Request::LayoutList
                 | Request::ClipboardHistory
                 | Request::HdrGet(_)
+                | Request::Hwga(_)
                 | Request::WindowStreams
                 | Request::PhoneCasts
         )
     }
+}
+
+/// What `hwga` asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HwgaOp {
+    /// Only read.
+    Get,
+    On,
+    Off,
+    Reset,
 }
 
 /// What `output on|off|toggle` asks for.
@@ -1174,7 +1189,7 @@ pub(crate) fn parse_window_fps(words: &[&str]) -> Result<Request, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, show-desktop, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, move-to-container, container-with, leave-container, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, type-key-only, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, pick-list, pick-list-step, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, type-key-only, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, pick-list, pick-list-step, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, hwga, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1428,6 +1443,11 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("toggle-overview", _) => return Err("toggle-overview takes no arguments".to_string()),
         ("stats", []) => return Ok(Request::Stats),
         ("stats", _) => return Err("stats takes no arguments".to_string()),
+        ("hwga", []) => return Ok(Request::Hwga(HwgaOp::Get)),
+        ("hwga", ["on"]) => return Ok(Request::Hwga(HwgaOp::On)),
+        ("hwga", ["off"]) => return Ok(Request::Hwga(HwgaOp::Off)),
+        ("hwga", ["reset"]) => return Ok(Request::Hwga(HwgaOp::Reset)),
+        ("hwga", _) => return Err("hwga takes on, off, reset or nothing".to_string()),
         ("zoom", []) => return Ok(Request::Zoom(ZoomCmd::Status)),
         ("zoom", ["reset"]) => return Ok(Request::Zoom(ZoomCmd::Reset)),
         ("zoom", [percent]) => {
@@ -1902,6 +1922,7 @@ impl JffState {
     }
 
     fn run_request(&mut self, request: Request) -> Result<String, String> {
+        crate::zone!("run_request");
         match request {
             Request::Windows => {
                 let windows = self.windows_json();
@@ -2486,6 +2507,15 @@ impl JffState {
                 self.queue_redraw_all();
                 Ok(self.stats.json())
             }
+            Request::Hwga(op) => {
+                match op {
+                    HwgaOp::Get => return Ok(hwga::to_json(&hwga::snapshot())),
+                    HwgaOp::On => hwga::set_on(true),
+                    HwgaOp::Off => hwga::set_on(false),
+                    HwgaOp::Reset => hwga::reset(),
+                }
+                Ok(format!("{{\"ok\":true,\"on\":{}}}\n", hwga::is_on()))
+            }
             Request::Zoom(cmd) => {
                 let (level, max) = self.zoom_command(cmd);
                 Ok(format!(
@@ -2768,6 +2798,7 @@ impl JffState {
     /// handed out again: the publishers of one event-loop iteration all want the same list, and
     /// nothing they do changes a window.
     pub fn share_window_list(&self) {
+        crate::zone!("share_window_list");
         *self
             .window_list_memo
             .lock()
@@ -4333,6 +4364,10 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ),
             ("stats", "frame statistics"),
             (
+                "hwga [on|off|reset]",
+                "how long the steps of jff take",
+            ),
+            (
                 "zoom [PERCENT|reset]",
                 "zoom the screen in (10) or out (-10) by a percentage, or reset it",
             ),
@@ -4409,7 +4444,11 @@ pub fn client(args: &[String]) -> anyhow::Result<i32> {
 
     let mut reply = String::new();
     stream.read_to_string(&mut reply)?;
-    print!("{}", render(&reply, pretty_print));
+    // `--pretty` asks for JSON.
+    let table = (style.is_none() && pretty_print && args == ["hwga"])
+        .then(|| hwga::table(&reply))
+        .flatten();
+    print!("{}", table.unwrap_or_else(|| render(&reply, pretty_print)));
     Ok(if reply.starts_with("{\"ok\":true") {
         0
     } else {

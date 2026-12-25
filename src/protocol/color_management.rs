@@ -941,6 +941,7 @@ fn feedback_output_name(outputs: &[Output], surface: &WlSurface) -> String {
 /// monitor as its own description, and the HDR descriptions. Runs at startup, on reload and when
 /// monitors come and go. Only the clients of a monitor whose description changed are told.
 pub fn sync_output_color(state: &mut JffState) {
+    crate::zone!("sync_output_color");
     let names: Vec<String> = state.outputs.iter().map(|output| output.name()).collect();
     let before = told_identities(&state.color_management, &names);
 

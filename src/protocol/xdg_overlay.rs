@@ -418,6 +418,7 @@ impl JffState {
 
     /// Close overlays whose handle was revoked. Runs every loop pass.
     pub fn refresh_overlays(&mut self) {
+        crate::zone!("refresh_overlays");
         if self.xdg_overlays.overlays.is_empty() {
             return;
         }

@@ -109,6 +109,7 @@ Environment:
   JFF_BACKEND    `winit` or `tty` (default: winit when a Wayland or X11 session is around, else tty)
   JFF_SUPERVISE  `0`: a crash ends the session, `1`: start again after one when nested too
                  (default: start again, up to twice a minute, on a monitor)
+  JFF_HWGA       `1`: measure from the start, see `jff msg hwga`
   JFF_TERMINAL   terminal for `Terminal=true` entries and the terminal action (then TERMINAL, then alacritty)
   JFF_SOCKET     IPC socket `jff msg` talks to (set by the compositor for what it starts)
   RUST_LOG       log filter on stderr (default: info)
@@ -165,6 +166,9 @@ pub fn run() -> anyhow::Result<()> {
     let priority = crate::app::priority::raise();
     crate::logging::init();
     crate::profiling::init();
+    if std::env::var_os("JFF_HWGA").is_some_and(|v| v == "1") {
+        crate::primitives::hwga::set_on(true);
+    }
     tracing::info!("{}", version_line());
     crate::app::priority::log(priority);
     // Apps an earlier jff froze and did not get to thaw (it crashed): before anything starts.
@@ -273,6 +277,7 @@ pub fn run() -> anyhow::Result<()> {
     event_loop.handle().insert_source(
         Generic::new(display, Interest::READ, Mode::Level),
         |_, display, state| {
+            crate::zone!("dispatch_clients");
             state.begin_client_batch();
             // SAFETY: the display is never dropped while the loop is running.
             let dispatched = unsafe { display.get_mut().dispatch_clients(state) };

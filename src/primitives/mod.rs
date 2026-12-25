@@ -33,6 +33,7 @@ pub mod hdr_capture;
 pub mod hdr_output;
 pub mod hdr_png;
 pub mod hdr_scanout;
+pub mod hwga;
 pub mod input_settings;
 pub mod json;
 pub mod json_read;
