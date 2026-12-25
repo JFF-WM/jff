@@ -467,6 +467,7 @@ pub fn overview_elements(
     blur: Option<config::Blur>,
     snapshot: Option<&WallpaperSnapshot>,
 ) -> Vec<JffElement> {
+    crate::zone!("overview_elements");
     let mut out: Vec<JffElement> = Vec::new();
 
     // The search box and the app list are in front of everything.

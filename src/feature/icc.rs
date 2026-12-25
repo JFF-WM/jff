@@ -90,6 +90,7 @@ fn resample(curve: &[u16], size: usize) -> Vec<u16> {
 
 /// Read the calibration curves of the ICC profile at `path`.
 pub fn load(path: &Path) -> anyhow::Result<GammaTable> {
+    crate::zone!("read colour profile");
     let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     parse(&data)
 }
@@ -387,6 +388,7 @@ const D65: [f64; 3] = [0.95047, 1.0, 1.08883];
 
 /// Read the profile at `path` as the image description of the monitor it calibrates.
 pub fn load_description(path: &Path) -> anyhow::Result<ImageDescription> {
+    crate::zone!("read colour profile");
     let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     description(&data)
 }

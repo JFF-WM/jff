@@ -202,6 +202,7 @@ pub fn write_png(dir: &Path, rgba: &[u8], width: u32, height: u32) -> Option<Pat
         .ok()?;
     // Never a half written file under the name.
     let partial = dir.join(format!("{hash:016x}.png.part"));
+    crate::zone!("write icon file");
     std::fs::write(&partial, bytes).ok()?;
     std::fs::rename(&partial, &path).ok()?;
     Some(path)

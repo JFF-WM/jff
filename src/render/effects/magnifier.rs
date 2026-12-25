@@ -41,6 +41,7 @@ fn glass_program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
     if let Some(cached) = renderer.egl_context().user_data().get::<CachedGlass>() {
         return cached.0.clone();
     }
+    crate::zone!("build shader");
     let compiled = renderer
         .compile_custom_texture_shader(
             GLASS_SHADER,

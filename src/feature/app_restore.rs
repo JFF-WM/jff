@@ -220,6 +220,7 @@ fn save(placements: &[Placement]) {
         }
     }
     let temporary = path.with_extension("tmp");
+    crate::zone!("write session file");
     if std::fs::write(&temporary, format_apps(placements)).is_ok() {
         let _ = std::fs::rename(&temporary, &path);
     }
@@ -351,6 +352,7 @@ impl JffState {
     /// The windows that just came back are out of sight, always on top or on every workspace
     /// again, or not, whatever a `window-rule` said when they opened.
     fn app_restore_states(&mut self) {
+        crate::zone!("app_restore_states");
         let mut back: Vec<(WlSurface, Placement)> = self
             .app_restore
             .placed
@@ -383,6 +385,7 @@ impl JffState {
     /// go back to the window the user worked in. Again for each window that comes later, until
     /// the user does something.
     fn app_restore_order(&mut self) {
+        crate::zone!("app_restore_order");
         if self.app_restore.touched {
             return;
         }
@@ -852,6 +855,7 @@ impl JffState {
     /// Fullscreen the windows that were, now that the others of their container are back (or
     /// `anyway`): alone they would leave an empty container, which goes away.
     fn app_restore_fullscreen(&mut self, anyway: bool) {
+        crate::zone!("app_restore_fullscreen");
         for (toplevel, key) in std::mem::take(&mut self.app_restore.fullscreen) {
             let missing = self.app_restore.places.values().flatten().any(|place| {
                 container_key(&place.container, place.workspace, &place.output) == key
@@ -942,6 +946,7 @@ impl JffState {
     /// were on are connected. Returns `true` when it is done (or gave up) and doesn't need to be
     /// called again.
     pub fn app_restore_poll(&mut self) -> bool {
+        crate::zone!("app_restore_poll");
         let Some(wanted) = self.app_restore.pending.take() else {
             return true;
         };
@@ -1246,6 +1251,7 @@ impl JffState {
     /// looks at every window: callers that run per frame go through `app_restore_flush_soon`. Does nothing without `restore-apps`, while the apps of the last session
     /// have not been started yet, and once the session is ending.
     pub fn app_restore_flush(&mut self) {
+        crate::zone!("app_restore_flush");
         if !self.config.restore_apps() || !self.app_restore.begun || self.app_restore.frozen {
             return;
         }

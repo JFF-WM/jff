@@ -65,6 +65,7 @@ pub fn icon_for(name: &str) -> Option<Arc<Icon>> {
     if let Some(found) = cache.get(name) {
         return found.clone();
     }
+    crate::zone!("read icon file");
     let loaded = find_file(name).and_then(|path| load(&path)).map(Arc::new);
     cache.insert(name.to_owned(), loaded.clone());
     loaded

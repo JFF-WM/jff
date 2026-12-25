@@ -911,6 +911,7 @@ impl JffState {
             &mut ov.search.box_paint
         };
         if kept.as_ref().map(|(k, _)| *k) != Some(key) {
+            crate::zone!("overview: paint search box");
             let picture = search_ui::paint_box(fonts, query, width, translucent, colors);
             *kept = Some((key, buffer_of(&picture)));
         }

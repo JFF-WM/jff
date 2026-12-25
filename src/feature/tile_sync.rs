@@ -215,6 +215,7 @@ impl JffState {
     /// Step `number` is complete or has waited for too long: every window goes to its place, and
     /// what was held is shown.
     fn finish_tile_step(&mut self, number: u64) {
+        crate::zone!("finish_tile_step");
         let Some(step) = self.tile_sync.step.take_if(|step| step.number == number) else {
             return;
         };
@@ -235,6 +236,7 @@ impl JffState {
     }
 
     fn release_tiles(&mut self, step: Step) {
+        crate::zone!("release_tiles");
         step.barrier.signal();
         let display = self.display_handle.clone();
         for client in step.members.iter().filter_map(|m| m.client.as_ref()) {

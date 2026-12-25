@@ -102,6 +102,7 @@ impl JffState {
     }
 
     fn close_watch_expired(&mut self, surface: &WlSurface, timeout: Duration) {
+        crate::zone!("close_watch_expired");
         if !self.close_watch.pending.remove(surface) {
             return; // it closed while we waited
         }

@@ -79,6 +79,7 @@ pub(super) fn record_frame_stats(
     nerd: &mut NerdFrame,
     frame: FrameStats<'_>,
 ) {
+    crate::zone!("frame: stats");
     let Some((surface, win)) = &nerd.window else {
         return;
     };

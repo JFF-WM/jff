@@ -92,6 +92,7 @@ pub(super) fn collect_scene_elements(
     elements: &mut Vec<JffElement>,
     scene: Scene<'_>,
 ) -> SceneFlags {
+    crate::zone!("frame: collect scene");
     let Scene {
         desk,
         config,

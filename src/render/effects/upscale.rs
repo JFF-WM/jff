@@ -78,6 +78,7 @@ struct Programs {
 struct UpscalePrograms(Rc<Programs>);
 
 unsafe fn compile(gl: &ffi::Gles2, fragment: &str) -> Result<Program, GlesError> {
+    crate::zone!("build shader");
     let id = unsafe { link_program(gl, include_str!("shaders/blur.vert"), fragment)? };
     let uniform = |name: &std::ffi::CStr| unsafe { gl.GetUniformLocation(id, name.as_ptr()) };
     Ok(Program {

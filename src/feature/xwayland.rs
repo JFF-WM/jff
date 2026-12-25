@@ -82,6 +82,7 @@ impl JffState {
 
     /// `x_display`: the one to use, else a free one.
     fn spawn_satellite(&mut self, x_display: Option<String>) -> bool {
+        crate::zone!("spawn_satellite");
         let Some(x_display) = x_display.or_else(|| free_display().map(|n| format!(":{n}"))) else {
             tracing::warn!("no free X display number; X11 apps disabled");
             return false;
@@ -127,6 +128,7 @@ impl JffState {
 
     /// It died, and every X11 app with it: say why, and make room for new ones.
     fn satellite_ended(&mut self) {
+        crate::zone!("satellite_ended");
         let Some(satellite) = self.xwayland.satellite.take() else {
             return;
         };

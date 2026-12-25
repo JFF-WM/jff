@@ -17,6 +17,7 @@ pub(super) fn sync_signalling(
     desk: &Desk<Window>,
     fullscreen: &[Rect],
 ) {
+    crate::zone!("frame: monitor signals");
     // VRR follows the config, for `fullscreen`, whether a fullscreen window is on top. A
     // switch that needs a modeset blanks the screen, so only `always` does one.
     // wp_content_type_v1: what does the fullscreen window on top say it shows? Only checked

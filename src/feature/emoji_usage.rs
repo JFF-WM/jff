@@ -49,6 +49,7 @@ pub fn write(usage: &[(String, u32)]) {
         }
     }
     let temporary = path.with_extension("tmp");
+    crate::zone!("write emoji file");
     if std::fs::write(&temporary, format(usage)).is_ok() {
         let _ = std::fs::rename(&temporary, &path);
     }

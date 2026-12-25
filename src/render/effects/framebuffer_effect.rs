@@ -265,6 +265,7 @@ impl FramebufferEffectElement {
             }
             if state.texture.is_none() {
                 let mut guard = frame.renderer();
+                crate::zone!("new texture");
                 let texture: GlesTexture = guard.as_mut().create_buffer(format, size)?;
                 state.texture = Some(texture);
             }
@@ -415,6 +416,7 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
             inner.framebuffer = None;
         }
         if inner.framebuffer.is_none() {
+            crate::zone!("new texture");
             let texture: GlesTexture = renderer.create_buffer(format, size)?;
             inner.framebuffer = Some(texture);
         }

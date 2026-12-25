@@ -68,6 +68,7 @@ impl JffState {
     }
 
     fn take_accent(&mut self) {
+        crate::zone!("take_accent");
         if !self.config.border().accent {
             return;
         }

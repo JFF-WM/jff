@@ -397,6 +397,7 @@ impl JffState {
     /// The idle timer went off: switch off the monitors that were idle long enough. The tick
     /// starts the timer again for the others.
     fn idle_dpms_fired(&mut self) -> TimeoutAction {
+        crate::zone!("idle_dpms_fired");
         self.output_power.idle_armed = false;
         let Some(timeout) = self.config.dpms_timeout() else {
             return TimeoutAction::Drop;

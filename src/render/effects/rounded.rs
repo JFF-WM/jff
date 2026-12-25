@@ -59,6 +59,7 @@ fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
     if let Some(cached) = renderer.egl_context().user_data().get::<CachedProgram>() {
         return cached.0.clone();
     }
+    crate::zone!("build shader");
     let compiled = renderer
         .compile_custom_texture_shader(
             SHADER,
@@ -480,6 +481,7 @@ fn ring_program(renderer: &mut GlesRenderer) -> Option<GlesPixelProgram> {
     {
         return cached.0.clone();
     }
+    crate::zone!("build shader");
     let compiled = renderer
         .compile_custom_pixel_shader(
             RING_SHADER,

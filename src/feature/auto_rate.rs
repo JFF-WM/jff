@@ -94,6 +94,7 @@ impl JffState {
 
     /// Advance every detector. Returns whether the timer should keep running.
     fn auto_rate_poll(&mut self) -> bool {
+        crate::zone!("auto_rate_poll");
         let now = crate::protocol::presentation::monotonic_now();
         let rects = self.output_rects();
         let ids: Vec<u32> = self.auto_rate.tracks.keys().copied().collect();
