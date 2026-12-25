@@ -943,6 +943,29 @@ pub struct SafetyRedraw {
     armed: bool,
     /// No frame was asked for on every monitor since.
     pub wanted: bool,
+    /// When it was last asked for.
+    asked: Option<Instant>,
+}
+
+/// What a monitor needs when the timer of [`SafetyRedraw`] ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SafetyNeed {
+    /// It drew a frame since, and a frame is always the whole scene.
+    Nothing,
+    /// It keeps drawing. A frame of ours would take the place of a game's next one.
+    Wait,
+    Frame,
+}
+
+/// See [`SafetyNeed`]. `drawn` is when the monitor drew its last frame.
+pub fn safety_need(asked: Instant, drawn: Option<Instant>, now: Instant) -> SafetyNeed {
+    match drawn {
+        Some(drawn) if drawn >= asked => SafetyNeed::Nothing,
+        Some(drawn) if now.saturating_duration_since(drawn) < SAFETY_REDRAW_AFTER => {
+            SafetyNeed::Wait
+        }
+        _ => SafetyNeed::Frame,
+    }
 }
 
 impl JffState {
@@ -1032,20 +1055,21 @@ impl JffState {
 
     /// Nothing that is known to be drawn changed (an answer to a ping, a destroyed buffer).
     /// A frame comes a little later all the same, for what `scene_signature` may not see, unless
-    /// every monitor is asked for one before.
+    /// every monitor is asked for one before. A monitor that draws anyway is left alone.
     fn redraw_to_be_safe(&mut self) {
         self.safety_redraw.wanted = true;
+        self.safety_redraw.asked = Some(Instant::now());
         if self.safety_redraw.armed {
             return;
         }
         let armed = self.loop_handle.insert_source(
             Timer::from_duration(SAFETY_REDRAW_AFTER),
             |_, _, state: &mut JffState| {
-                state.safety_redraw.armed = false;
-                if state.safety_redraw.wanted {
-                    crate::zone!("why: to be safe");
-                    state.queue_redraw_all();
+                if state.safety_redraw.wanted && state.safety_redraw_waits() {
+                    return TimeoutAction::ToDuration(SAFETY_REDRAW_AFTER);
                 }
+                state.safety_redraw.armed = false;
+                state.safety_redraw.wanted = false;
                 TimeoutAction::Drop
             },
         );
@@ -1053,6 +1077,29 @@ impl JffState {
         if armed.is_err() {
             self.queue_redraw_all();
         }
+    }
+
+    /// Ask for the frames of [`Self::redraw_to_be_safe`]. Returns whether a monitor has to be
+    /// looked at again later.
+    fn safety_redraw_waits(&mut self) -> bool {
+        let Some(asked) = self.safety_redraw.asked else {
+            return false;
+        };
+        let now = Instant::now();
+        let mut waits = false;
+        let mut stale = Vec::new();
+        for output in &self.outputs {
+            match safety_need(asked, self.drawn_at(output), now) {
+                SafetyNeed::Nothing => {}
+                SafetyNeed::Wait => waits = true,
+                SafetyNeed::Frame => stale.push(output.clone()),
+            }
+        }
+        if !stale.is_empty() {
+            crate::zone!("why: to be safe");
+            self.queue_redraw_on(&stale);
+        }
+        waits
     }
 
     /// `root`, the toplevel at the root of a surface tree that just committed, has new content.

@@ -533,6 +533,8 @@ struct TtyOutput {
     redraw: RedrawState,
     /// CLOCK_MONOTONIC time of the last vblank. The frame clock counts on from it.
     last_vblank: Option<Duration>,
+    /// When a frame was last drawn, also one that changed nothing.
+    drawn_at: Option<std::time::Instant>,
     /// The frame in flight was queued as an async (tearing) flip, so its presentation is not
     /// vsync'd. Set when the frame is queued, read at its vblank.
     async_flip: bool,
@@ -1159,6 +1161,17 @@ impl JffState {
                 lit.queue_redraw();
             }
         }
+    }
+
+    /// When `output` last drew a frame, `None` when that is not known.
+    pub fn drawn_at(&self, output: &Output) -> Option<std::time::Instant> {
+        let Backend::Tty(tty) = &self.backend else {
+            return None;
+        };
+        tty.outputs
+            .values()
+            .find(|lit| lit.output == *output)
+            .and_then(|lit| lit.drawn_at)
     }
 
     /// Ask for a frame on `outputs` only, see [`Self::queue_redraw_for_commit`].

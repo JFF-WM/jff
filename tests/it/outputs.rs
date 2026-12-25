@@ -168,3 +168,24 @@ fn a_cursor_that_stays_on_its_pixel_needs_no_frame() {
     assert!(!same_pixel((10.1, 5.0), (10.2, 5.0), 1.25));
     assert!(same_pixel((10.1, 5.0), (10.1, 5.0), 1.25));
 }
+
+#[test]
+fn the_safety_redraw_leaves_a_monitor_alone_that_keeps_drawing() {
+    use jff_wm::feature::outputs::{safety_need, SafetyNeed};
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    // it drew after the request
+    assert_eq!(
+        safety_need(at(10), Some(at(12)), at(60)),
+        SafetyNeed::Nothing
+    );
+    // a request comes after each frame of a game
+    assert_eq!(safety_need(at(58), Some(at(55)), at(60)), SafetyNeed::Wait);
+    // the game stopped
+    assert_eq!(
+        safety_need(at(58), Some(at(55)), at(110)),
+        SafetyNeed::Frame
+    );
+    assert_eq!(safety_need(at(10), None, at(60)), SafetyNeed::Frame);
+}

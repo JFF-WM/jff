@@ -37,6 +37,7 @@ impl JffState {
             lit.reset_redraw(&tty.loop_handle);
             return;
         }
+        lit.drawn_at = Some(std::time::Instant::now());
         if lit.via_primary {
             self.render_secondary_crtc(dev, crtc);
             return;

@@ -643,6 +643,7 @@ impl Tty {
             late_start: None,
             late_frame: None,
             last_vblank: None,
+            drawn_at: None,
             async_flip: false,
             gamma: None,
             client_gamma: None,
