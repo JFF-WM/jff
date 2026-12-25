@@ -40,6 +40,10 @@ struct Monitor {
     missed: u64,
     worst: Duration,
     waiting: Option<Waiting>,
+    /// Frames without anything new of the window in use, right after ones that had it.
+    repeated: u64,
+    /// Frames of that window that a newer one replaced before they were shown.
+    replaced: u64,
 }
 
 /// A frame on its way to the screen. Times are on the monotonic clock.
@@ -64,6 +68,7 @@ struct Moment {
 
 enum What {
     Pass(Duration, Shares),
+    Repeat(String),
     Late {
         monitor: String,
         by: Duration,
@@ -78,6 +83,11 @@ struct Watch {
     late: VecDeque<(String, String)>,
     /// The first input no frame has followed yet.
     input: Option<Duration>,
+    /// New pictures of the window in use since the last frame, and when the newest one came.
+    pictures: u64,
+    picture_at: Option<Instant>,
+    /// The reasons a frame was asked for since the last one.
+    reasons: Vec<&'static str>,
 }
 
 impl Watch {
@@ -88,6 +98,9 @@ impl Watch {
             last: VecDeque::new(),
             late: VecDeque::new(),
             input: None,
+            pictures: 0,
+            picture_at: None,
+            reasons: Vec::new(),
         }
     }
 
@@ -117,6 +130,35 @@ impl Watch {
         &mut self.monitors[at]
     }
 
+    /// A frame of the monitor with the window in use goes out: say so when it holds nothing new
+    /// of a window that keeps drawing, because it takes the place of the window's next frame.
+    fn count_pictures(&mut self, monitor: &str) {
+        let pictures = std::mem::take(&mut self.pictures);
+        let reasons = std::mem::take(&mut self.reasons);
+        self.monitor(monitor).replaced += pictures.saturating_sub(1);
+        let draws = self
+            .picture_at
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(50));
+        if pictures > 0 || !draws {
+            return;
+        }
+        self.monitor(monitor).repeated += 1;
+        let what = format!(
+            "{monitor} frame without a new one of the window: {}",
+            reasons.join(", ")
+        );
+        self.tell(what.clone());
+        self.note(Instant::now(), What::Repeat(what));
+    }
+
+    fn tell(&mut self, what: String) {
+        if self.late.len() >= TOLD {
+            self.late.pop_front();
+        }
+        let at = chrono::Local::now().format("%H:%M:%S").to_string();
+        self.late.push_back((at, what));
+    }
+
     /// The longest pass since `since`, when it can be what held a frame up.
     fn blame(&self, since: Instant, refresh: Duration) -> String {
         let longest = self
@@ -125,7 +167,7 @@ impl Watch {
             .filter(|moment| moment.at >= since)
             .filter_map(|moment| match &moment.what {
                 What::Pass(total, zones) => Some((total, zones)),
-                What::Late { .. } => None,
+                What::Late { .. } | What::Repeat(_) => None,
             })
             .max_by_key(|(total, _)| **total);
         match longest {
@@ -140,6 +182,23 @@ impl Watch {
 /// Forget everything.
 pub fn reset() {
     WATCH.with_borrow_mut(|watch| *watch = Watch::new());
+}
+
+/// The window in use has a new picture.
+pub fn picture() {
+    WATCH.with_borrow_mut(|watch| {
+        watch.pictures += 1;
+        watch.picture_at = Some(Instant::now());
+    });
+}
+
+/// A zone that says why a frame was asked for ran.
+pub fn reason(name: &'static str) {
+    WATCH.with_borrow_mut(|watch| {
+        if !watch.reasons.contains(&name) {
+            watch.reasons.push(name);
+        }
+    });
 }
 
 /// A pass of the main loop ended.
@@ -179,6 +238,9 @@ pub fn frame_queued(
         } else {
             None
         };
+        if shows_input {
+            watch.count_pictures(monitor);
+        }
         let monitor = watch.monitor(monitor);
         monitor.refresh = refresh;
         monitor.waiting = Some(Waiting {
@@ -210,13 +272,7 @@ pub fn frame_shown(monitor: &str, shown: Duration) {
         on.worst = on.worst.max(by);
         let since = frame.queued.checked_sub(refresh).unwrap_or(frame.queued);
         let why = watch.blame(since, refresh);
-        if watch.late.len() >= TOLD {
-            watch.late.pop_front();
-        }
-        watch.late.push_back((
-            chrono::Local::now().format("%H:%M:%S").to_string(),
-            format!("{monitor} {} late, {why}", ms(by)),
-        ));
+        watch.tell(format!("{monitor} {} late, {why}", ms(by)));
         let late = What::Late {
             monitor: monitor.to_owned(),
             by,
@@ -276,8 +332,8 @@ pub fn json_fields() -> String {
             .iter()
             .map(|m| {
                 format!(
-                    "{{\"name\":{},\"refresh_us\":{},\"frames\":{},\"late\":{},\"missed\":{},\"worst_us\":{}}}",
-                    json_str(&m.name), us(m.refresh), m.frames, m.late, m.missed, us(m.worst),
+                    "{{\"name\":{},\"refresh_us\":{},\"frames\":{},\"late\":{},\"missed\":{},\"worst_us\":{},\"repeated\":{},\"replaced\":{}}}",
+                    json_str(&m.name), us(m.refresh), m.frames, m.late, m.missed, us(m.worst), m.repeated, m.replaced,
                 )
             })
             .collect();
@@ -316,6 +372,7 @@ pub fn last_json() -> String {
             .map(|moment| {
                 let what = match &moment.what {
                     What::Pass(total, zones) => format!("pass {}: {}", ms(*total), shares(zones)),
+                    What::Repeat(what) => what.clone(),
                     What::Late { monitor, by, why } => {
                         format!("LATE FRAME on {monitor}, {}: {why}", ms(*by))
                     }
@@ -349,22 +406,24 @@ pub fn table(reply: &Json) -> String {
     let mut out = String::new();
     if !list("monitors").is_empty() {
         out.push_str(&format!(
-            "\n{:>9} {:>9} {:>9} {:>9}  monitor\n",
-            "frames", "late", "missed", "worst"
+            "\n{:>9} {:>9} {:>9} {:>9} {:>9} {:>9}  monitor\n",
+            "frames", "late", "missed", "worst", "repeated", "replaced"
         ));
     }
     for m in list("monitors") {
         out.push_str(&format!(
-            "{:>9} {:>9} {:>9} {:>6.1} ms  {}\n",
+            "{:>9} {:>9} {:>9} {:>6.1} ms {:>9} {:>9}  {}\n",
             number(m, "frames"),
             number(m, "late"),
             number(m, "missed"),
             number(m, "worst_us") / 1000.0,
+            number(m, "repeated"),
+            number(m, "replaced"),
             text(m, "name"),
         ));
     }
     if !list("late").is_empty() {
-        out.push_str("\nLast late frames:\n");
+        out.push_str("\nLast late and repeated frames:\n");
     }
     for late in list("late") {
         out.push_str(&format!("{}  {}\n", text(late, "at"), text(late, "what")));

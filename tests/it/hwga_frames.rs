@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use jff_wm::primitives::hwga_frames::{
-    app, frame_queued, frame_shown, input, json_fields, last_json, last_table, pass, table,
+    app, frame_queued, frame_shown, input, json_fields, last_json, last_table, pass, picture,
+    reason, table,
 };
 use jff_wm::primitives::json_read::{parse, Json};
 
@@ -88,4 +89,30 @@ fn the_last_seconds_are_told_in_order() {
     let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("{what}: {text}"));
     assert!(at("first 2.0") < at("LATE FRAME on DP-1") && at("LATE FRAME") < at("second 3.0"));
     assert_eq!(text.lines().count(), 3, "{text}");
+}
+
+#[test]
+fn a_frame_without_a_new_picture_says_who_asked_for_it() {
+    let frame = |at| frame_queued("DP-1", ms(at), ms(at + 6), REFRESH, true);
+    // nothing draws yet
+    reason("why: to be safe");
+    frame(0);
+    picture();
+    reason("why: commit");
+    frame(10);
+    reason("why: animation");
+    frame(20);
+    picture();
+    picture();
+    picture();
+    frame(30);
+
+    let reply = fields();
+    assert_eq!(first(&reply, "monitors", "repeated"), 1.0);
+    assert_eq!(first(&reply, "monitors", "replaced"), 2.0);
+    let table = table(&reply);
+    assert!(
+        table.contains("DP-1 frame without a new one of the window: why: animation\n"),
+        "{table}"
+    );
 }

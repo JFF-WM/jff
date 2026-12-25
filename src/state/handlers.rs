@@ -179,6 +179,13 @@ impl CompositorHandler for JffState {
             self.layer_commit(&root);
         }
         if let Some(measured) = measured {
+            if self
+                .focused_window
+                .as_ref()
+                .is_some_and(|window| is_window_for(window, &root))
+            {
+                crate::primitives::hwga_frames::picture();
+            }
             measured.done(surface);
         }
     }

@@ -254,6 +254,9 @@ impl Drop for Guard {
         let inner = INNER_NS.replace(self.outer_inner_ns.saturating_add(total));
         let own = total.saturating_sub(inner);
         self.probe.record(total, own);
+        if self.probe.name.starts_with("why: ") {
+            hwga_frames::reason(self.probe.name);
+        }
         DEPTH.set(DEPTH.get().saturating_sub(1));
         PASS.with_borrow_mut(|pass| {
             pass.add(self.probe.name, own);
