@@ -106,6 +106,7 @@ impl CompositorHandler for JffState {
 
     fn commit(&mut self, surface: &WlSurface) {
         crate::zone!("surface_commit");
+        let measured = crate::feature::hwga_watch::Commit::begin(surface);
         // Imports the attached buffer so the renderer can draw it. Also reached when a barrier
         // or a blocker clears and a held commit applies, outside any client request.
         on_commit_buffer_handler::<Self>(surface);
@@ -176,6 +177,9 @@ impl CompositorHandler for JffState {
         } else {
             // Panels, launchers, wallpapers.
             self.layer_commit(&root);
+        }
+        if let Some(measured) = measured {
+            measured.done(surface);
         }
     }
 }

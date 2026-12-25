@@ -144,6 +144,8 @@ pub struct JffState {
     pub loop_signal: LoopSignal,
     /// Needed to register the sources that wake a commit up when its acquire fence signals.
     pub loop_handle: LoopHandle<'static, JffState>,
+    /// The source of `watch_hwga_passes`, while hwga is on.
+    pub hwga_passes: Option<smithay::reexports::calloop::RegistrationToken>,
     /// wp_linux_drm_syncobj_v1 (explicit sync). `None` on winit and on GPUs/kernels without
     /// syncobj eventfd support: the global then just isn't advertised.
     pub drm_syncobj_state: Option<DrmSyncobjState>,
@@ -911,6 +913,7 @@ impl JffState {
             resize: None,
             overview: None,
             overview_pictures: Default::default(),
+            hwga_passes: None,
             overview_scroll: Default::default(),
             swipe: Default::default(),
             swipe_axis: Default::default(),
@@ -966,6 +969,7 @@ impl JffState {
         app: std::os::unix::net::UnixStream,
         returning: bool,
     ) {
+        crate::zone!("insert_kept_client");
         let mut data = self.client_state(&app);
         data.kept_pid = peer_pid(&app);
         if returning {

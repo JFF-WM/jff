@@ -18,6 +18,7 @@ pub mod emoji_usage;
 pub mod freeze;
 pub mod gpu_load;
 pub mod hdr_control;
+pub mod hwga_watch;
 pub mod icc;
 pub mod keep;
 pub mod key_popup;

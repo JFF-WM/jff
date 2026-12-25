@@ -713,6 +713,7 @@ fn hwga_takes_a_switch_or_nothing() {
         parse_request("hwga reset"),
         Ok(Request::Hwga(HwgaOp::Reset))
     );
+    assert_eq!(parse_request("hwga last"), Ok(Request::Hwga(HwgaOp::Last)));
     assert!(parse_request("hwga maybe").is_err());
     assert!(COMMANDS.contains("hwga"));
 }

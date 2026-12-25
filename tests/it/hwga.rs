@@ -116,3 +116,23 @@ fn slow_passes_are_in_the_table() {
         "{table}"
     );
 }
+
+#[test]
+fn zones_of_one_name_are_one_row() {
+    static HERE: Probe = Probe::new("test: twice");
+    static THERE: Probe = Probe::new("test: twice");
+    HERE.record(MS, MS);
+    THERE.record(3 * MS, 2 * MS);
+    let all = hwga::snapshot();
+    let rows: Vec<_> = all.iter().filter(|s| s.name == "test: twice").collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].calls, rows[0].total, rows[0].own, rows[0].max),
+        (
+            2,
+            Duration::from_millis(4),
+            Duration::from_millis(3),
+            Duration::from_millis(3),
+        )
+    );
+}

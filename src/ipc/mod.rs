@@ -77,7 +77,7 @@
 //!                            direct scanout and why not). Starts counting for 10 seconds after
 //!                            each request without drawing anything, so the first reply can have
 //!                            `"stats":null`
-//! hwga [on|off|reset]        how often the main steps of jff run and how long they take on the CPU. `on` starts counting from zero, `off` stops and keeps the numbers, `reset` counts from zero again, reply `{"ok":true,"on":true}`. Alone it reads them, a table in a terminal: `{"ok":true,"on":true,"seconds":60,"frame_us":6060.6,"zones":[{"name":"render_crtc","calls":9000,"total_us":1.0,"self_us":1.0,"p50_us":1.0,"p95_us":1.0,"max_us":1.0,"slow":0},...],"slowest":[{"at":"12:00:00","total_us":1.0,"zones":[{"name":"blur","self_us":1.0},...]},...]}`. `slowest` are the passes of the main loop that took the longest, half a frame or more, and what took the time in them; each such pass is logged as well. `self` is without the zones inside, `slow` counts the calls longer than a frame of the fastest monitor. `JFF_HWGA=1` has it on from the start
+//! hwga [on|off|reset|last]   how often the main steps of jff run and how long they take on the CPU. `on` starts counting from zero, `off` stops and keeps the numbers, `reset` counts from zero again, reply `{"ok":true,"on":true}`. Alone it reads them, a table in a terminal: `{"ok":true,"on":true,"seconds":60,"frame_us":6060.6,"zones":[{"name":"render_crtc","calls":9000,"total_us":1.0,"self_us":1.0,"p50_us":1.0,"p95_us":1.0,"max_us":1.0,"slow":0},...],"slowest":[{"at":"12:00:00","total_us":1.0,"zones":[{"name":"blur","self_us":1.0},...]},...]}`. `slowest` are the passes of the main loop that took the longest, half a frame or more, and what took the time in them, each such pass is logged as well. `self` is without the zones inside, `slow` counts the calls longer than a frame of the fastest monitor. Zones named `gpu: …` are times of the GPU, `delay: …` go from an input event to jff or to the screen. More fields: `"monitors":[{"name":"DP-1","refresh_us":6060.6,"frames":100,"late":1,"missed":1,"worst_us":6060.6}]` (a frame is late when it came on screen half a refresh or more after it was due, `missed` counts the refreshes without it), `"late":[{"at":"12:00:00","what":"..."}]` (the last ones and the pass that held them up), `"apps":[{"name":"kitty","commits":10,"total_us":1.0,"copied_bytes":0}]` (`copied_bytes`: pictures in shared memory, which go to the GPU by a copy). `last` gives the last 10 seconds instead, the passes from 1 ms and the late frames: `{"ok":true,"on":true,"last":[{"ago_ms":12.5,"what":"..."}]}`. `JFF_HWGA=1` has it on from the start
 //! toggle-stats               show or hide the stats overlay (the `toggle-stats` action)
 //! zoom [PERCENT|reset]       the screen magnifier (`zoom { … }` in the config): `zoom 10` zooms in by 10 percent (the zoom is 10 percent bigger than it is now), `zoom -10` zooms out by 10 percent (exactly undoing a `zoom 10`), `zoom reset` back to the screen as it is, `zoom` alone only reads it. PERCENT is a whole number from 1 to 10000 with an optional sign and `%`. Stops at `zoom { max }` and at no zoom. Reply `{"ok":true,"zoom":120,"max":2000}`: the zoom it is going to, in percent (100 is no zoom, the animation may still be running)
 //! quit                       quit jff (the `quit` action), reply `{"ok":true}` before it goes
@@ -900,7 +900,7 @@ pub enum Request {
     /// `stats`: the numbers of the stats overlay for the focused window, as JSON. Starts
     /// counting if nothing is (for a few seconds after the last request, nothing is drawn).
     Stats,
-    /// `hwga [on|off|reset]`: the timings of `primitives/hwga.rs`.
+    /// `hwga [on|off|reset|last]`: the timings of `primitives/hwga.rs`.
     Hwga(HwgaOp),
     /// `zoom [PERCENT|reset]`: change or read the screen magnifier.
     Zoom(ZoomCmd),
@@ -969,6 +969,8 @@ pub enum HwgaOp {
     On,
     Off,
     Reset,
+    /// The last seconds.
+    Last,
 }
 
 /// What `output on|off|toggle` asks for.
@@ -1447,7 +1449,8 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("hwga", ["on"]) => return Ok(Request::Hwga(HwgaOp::On)),
         ("hwga", ["off"]) => return Ok(Request::Hwga(HwgaOp::Off)),
         ("hwga", ["reset"]) => return Ok(Request::Hwga(HwgaOp::Reset)),
-        ("hwga", _) => return Err("hwga takes on, off, reset or nothing".to_string()),
+        ("hwga", ["last"]) => return Ok(Request::Hwga(HwgaOp::Last)),
+        ("hwga", _) => return Err("hwga takes on, off, reset, last or nothing".to_string()),
         ("zoom", []) => return Ok(Request::Zoom(ZoomCmd::Status)),
         ("zoom", ["reset"]) => return Ok(Request::Zoom(ZoomCmd::Reset)),
         ("zoom", [percent]) => {
@@ -2510,10 +2513,12 @@ impl JffState {
             Request::Hwga(op) => {
                 match op {
                     HwgaOp::Get => return Ok(hwga::to_json(&hwga::snapshot(), &hwga::slowest())),
+                    HwgaOp::Last => return Ok(crate::primitives::hwga_frames::last_json()),
                     HwgaOp::On => hwga::set_on(true),
                     HwgaOp::Off => hwga::set_on(false),
                     HwgaOp::Reset => hwga::reset(),
                 }
+                self.watch_hwga_passes();
                 Ok(format!("{{\"ok\":true,\"on\":{}}}\n", hwga::is_on()))
             }
             Request::Zoom(cmd) => {
@@ -3563,6 +3568,20 @@ impl JffState {
         self.events_published_at = None;
     }
 
+    /// Have the main loop say when it wakes up while hwga is on, and only then.
+    pub fn watch_hwga_passes(&mut self) {
+        match (hwga::is_on(), self.hwga_passes.take()) {
+            (true, None) => {
+                self.hwga_passes = self
+                    .loop_handle
+                    .insert_source(hwga::PassStart, |_, _, _| {})
+                    .ok();
+            }
+            (false, Some(token)) => self.loop_handle.remove(token),
+            (_, token) => self.hwga_passes = token,
+        }
+    }
+
     /// Whether the publishers may run now. If not, a timer wakes the loop when they may.
     fn publish_due(&mut self) -> bool {
         // Watchers (the shell's bar, taskbar, overview) don't need more than ~10 updates a
@@ -3711,6 +3730,7 @@ impl JffState {
     /// The socket of watcher `id` is readable or writable. Returns false when the watcher is
     /// gone (or was already), so the caller stops watching its socket.
     fn subscriber_ready(&mut self, id: u64) -> bool {
+        crate::zone!("subscriber_ready");
         let Some(index) = self.subscribers.iter().position(|w| w.id == id) else {
             return false;
         };
@@ -3836,6 +3856,7 @@ fn serve(handle: &LoopHandle<'static, JffState>, stream: UnixStream) {
     let result = handle.insert_source(
         Generic::new(stream, Interest::READ, Mode::Level),
         move |_, stream, state| {
+            crate::zone!("ipc: request");
             let mut conn: &UnixStream = &**stream;
             let mut chunk = [0u8; 512];
             loop {
@@ -4364,7 +4385,7 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ),
             ("stats", "frame statistics"),
             (
-                "hwga [on|off|reset]",
+                "hwga [on|off|reset|last]",
                 "how long the steps of jff take",
             ),
             (
@@ -4445,9 +4466,14 @@ pub fn client(args: &[String]) -> anyhow::Result<i32> {
     let mut reply = String::new();
     stream.read_to_string(&mut reply)?;
     // `--pretty` asks for JSON.
-    let table = (style.is_none() && pretty_print && args == ["hwga"])
-        .then(|| hwga::table(&reply))
-        .flatten();
+    let table = match args {
+        _ if style.is_some() || !pretty_print => None,
+        [hwga] if hwga == "hwga" => hwga::table(&reply),
+        [hwga, last] if hwga == "hwga" && last == "last" => {
+            crate::primitives::hwga_frames::last_table(&reply)
+        }
+        _ => None,
+    };
     print!("{}", table.unwrap_or_else(|| render(&reply, pretty_print)));
     Ok(if reply.starts_with("{\"ok\":true") {
         0

@@ -38,12 +38,18 @@ pub fn frame_mark() {
 #[macro_export]
 macro_rules! zone {
     ($name:literal) => {
-        let _hwga = {
-            static PROBE: $crate::primitives::hwga::Probe =
-                $crate::primitives::hwga::Probe::new($name);
-            PROBE.enter()
-        };
+        let _hwga = $crate::hwga_zone!($name);
         #[cfg(feature = "profile")]
         let _zone = ::tracy_client::span!($name);
     };
+}
+
+/// A zone for `jff msg hwga` that lasts until the guard it gives is dropped, for a step in the
+/// middle of a function.
+#[macro_export]
+macro_rules! hwga_zone {
+    ($name:literal) => {{
+        static PROBE: $crate::primitives::hwga::Probe = $crate::primitives::hwga::Probe::new($name);
+        PROBE.enter()
+    }};
 }

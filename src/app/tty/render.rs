@@ -60,6 +60,7 @@ impl JffState {
         // Needs &mut self, so it has to happen before the backend is borrowed. May end the overview.
         let measure_late = self.config.late_render() && !self.costly_scene();
         let overview = self.overview_plan();
+        let step = crate::hwga_zone!("frame: timers and animations");
         self.release_commit_timers(&output, presented_at);
         // Needs &mut self too: the part of the monitor the zoom shows follows the pointer.
         let zoom = self.zoom_plan(&output, anim_now);
@@ -67,6 +68,7 @@ impl JffState {
         self.slide_step(anim_now);
         self.tile_anim_step(anim_now);
         let slide = self.slide_view(&output, anim_now);
+        drop(step);
 
         let Backend::Tty(tty) = &mut self.backend else {
             return;
@@ -125,6 +127,7 @@ impl JffState {
             .unwrap_or_default();
 
         // front to back: cursor, then windows topmost first
+        let step = crate::hwga_zone!("frame: cursor");
         let mut elements: Vec<JffElement> = Vec::new();
         let cursor_near =
             layout::contains(layout::grow(rect, CURSOR_MARGIN), (pointer.x, pointer.y));
@@ -190,6 +193,7 @@ impl JffState {
                 }
             }
         }
+        drop(step);
         // Those are the cursor's elements, kept out of the zoomed scene when it is drawn on top.
         let cursor_len = elements.len();
         // On an HDR monitor the scene is coded for the signal by a final pass, which a plane
@@ -313,6 +317,7 @@ impl JffState {
             },
         );
 
+        let step = crate::hwga_zone!("frame: toasts and popups");
         // no toasts over direct scanout, the lock screen or the frozen screenshot
         let scanout = direct_scanout || hdr_scanout_try.is_some();
         if !scanout && !locked && frozen.is_none() && !self.osd.is_empty() {
@@ -340,6 +345,7 @@ impl JffState {
             }
         }
 
+        drop(step);
         // Plane scanout is off by default. When a fullscreen window covers the monitor, allow
         // its buffer on the primary plane whatever the element kind, and move the cursor to its
         // own plane, or it would sit on top of the window and block that.
@@ -487,6 +493,32 @@ impl JffState {
             lit.redraw = RedrawState::WaitingForVBlank {
                 redraw_needed: false,
             };
+            if crate::primitives::hwga::is_on() {
+                let now = crate::protocol::presentation::monotonic_now();
+                // With VRR and tearing there is no vblank to be late for: a refresh after it
+                // was queued is when it should be there.
+                let due = if lit.vrr_on || lit.async_flip {
+                    now + lit.refresh()
+                } else {
+                    presented_at.max(now)
+                };
+                let name = output.name();
+                // Where the pointer is, or the window the keyboard is on.
+                let shows_input = cursor_near
+                    || crate::feature::stats::followed_window(
+                        self.focused_window.as_ref(),
+                        &self.desk,
+                        rect,
+                    )
+                    .is_some();
+                crate::primitives::hwga_frames::frame_queued(
+                    &name,
+                    now,
+                    due,
+                    lit.refresh(),
+                    shows_input,
+                );
+            }
             lit.late_frame = measure_late.then(|| {
                 let queued = crate::protocol::presentation::monotonic_now();
                 late::LateFrame {
@@ -513,6 +545,7 @@ impl JffState {
             // The clients' buffers were latched by this frame, so the callbacks can go out now.
             // A new cycle starts: each surface gets one callback per cycle, which keeps a client
             // that commits without damage from spinning.
+            crate::zone!("frame: callbacks");
             advance_frame_sequence(&output);
             self.startup_drawn(&output);
             self.image_copy.output_drawn(&output);

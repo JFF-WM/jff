@@ -153,6 +153,7 @@ pub fn init(
                 _ => {}
             }
             state.note_physical_input(&event);
+            crate::feature::hwga_watch::note_event(&event);
             if matches!(event, InputEvent::PointerMotion { .. }) {
                 let from = state.pointer().current_location();
                 let focused = state.focused_window.clone();

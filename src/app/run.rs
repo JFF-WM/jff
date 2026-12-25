@@ -272,7 +272,10 @@ pub fn run() -> anyhow::Result<()> {
     let socket_name = socket.socket_name().to_os_string();
     event_loop
         .handle()
-        .insert_source(socket, |stream, _, state| state.accept_client(stream))?;
+        .insert_source(socket, |stream, _, state| {
+            crate::zone!("accept_client");
+            state.accept_client(stream)
+        })?;
 
     event_loop.handle().insert_source(
         Generic::new(display, Interest::READ, Mode::Level),
@@ -385,6 +388,7 @@ pub fn run() -> anyhow::Result<()> {
     state.start_rendering();
 
     let watchdog = crate::app::watchdog::start(&event_loop.handle());
+    state.watch_hwga_passes();
     let mut slow_logged: Option<Instant> = None;
     event_loop.run(None, &mut state, |state| {
         end_of_pass(state);
@@ -696,5 +700,6 @@ fn end_of_pass(state: &mut JffState) {
     // Last, so the frame is made from the state the steps above settled. A monitor draws
     // here only if something asked for it (commit, input, animation, vblank).
     state.redraw_queued_outputs();
+    crate::zone!("flush_clients");
     let _ = state.display_handle.flush_clients();
 }

@@ -96,6 +96,10 @@ impl JffState {
         lit.last_vblank =
             Some(hw_time.unwrap_or_else(crate::protocol::presentation::monotonic_now));
         lit.note_late_flip(lit.last_vblank.unwrap_or_default());
+        if crate::primitives::hwga::is_on() {
+            let shown = lit.last_vblank.unwrap_or_default();
+            crate::primitives::hwga_frames::frame_shown(&lit.output.name(), shown);
+        }
         if self.stats.active() {
             self.stats.note_flip(
                 &lit.output.name(),
@@ -168,6 +172,7 @@ impl JffState {
 
     /// A DRM node appeared: open the GPU if it is one, and light its monitors.
     pub(super) fn on_gpu_added(&mut self) {
+        crate::zone!("on_gpu_added");
         let Backend::Tty(tty) = &mut self.backend else {
             return;
         };
@@ -179,6 +184,7 @@ impl JffState {
     /// A DRM node went away. If it was a secondary GPU, its monitors go first (clients are told
     /// they are gone), then the GPU is closed. The primary cannot be replaced.
     pub(super) fn on_gpu_removed(&mut self, device_id: libc::dev_t) {
+        crate::zone!("on_gpu_removed");
         let Backend::Tty(tty) = &mut self.backend else {
             return;
         };
@@ -271,6 +277,7 @@ impl JffState {
 
     /// VT switches: let go of the GPU and input when the session is lost, take them back on return.
     pub(super) fn on_session_event(&mut self, event: SessionEvent) {
+        crate::zone!("on_session_event");
         // The overview holds the pointer and the keyboard, drop it before the session goes.
         if matches!(event, SessionEvent::PauseSession) {
             self.abort_overview();
