@@ -282,3 +282,52 @@ fn bytes_that_are_no_edid_have_no_identity() {
     assert_eq!(edid::identity(&[0; 64]), edid::Identity::default());
     assert_eq!(edid::identity(&[0; 128]), edid::Identity::default());
 }
+
+/// A DisplayID extension with the given data blocks.
+fn displayid(blocks: &[Vec<u8>]) -> Vec<u8> {
+    let mut block = vec![0u8; 128];
+    block[..2].copy_from_slice(&[0x70, 0x20]);
+    let mut at = 5;
+    for data in blocks {
+        block[at..at + data.len()].copy_from_slice(data);
+        at += data.len();
+    }
+    block[2] = (at - 5) as u8;
+    block
+}
+
+/// A DisplayID data block: tag, revision, length, payload.
+fn displayid_data(tag: u8, payload: &[u8]) -> Vec<u8> {
+    let mut data = vec![tag, 0, payload.len() as u8];
+    data.extend_from_slice(payload);
+    data
+}
+
+#[test]
+fn hdr_stated_in_a_displayid_extension_is_read() {
+    let mut inner = colorimetry();
+    inner.extend(hdr(0x07, 96, 83, 0));
+    let mut bytes = base(1);
+    bytes.extend(displayid(&[
+        displayid_data(0x22, &[0xff; 20]),
+        displayid_data(0x81, &inner),
+    ]));
+    let parsed = edid::parse(&bytes).unwrap();
+    assert!(parsed.colorimetry.bt2020_rgb);
+    let hdr = parsed.hdr.unwrap();
+    assert!(hdr.eotfs.pq && hdr.type1);
+    assert!((hdr.max_luminance.unwrap() - 400.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_broken_displayid_extension_is_left_alone() {
+    let mut bytes = base(1);
+    // a data block longer than its section
+    bytes.extend(displayid(&[vec![0x81, 0, 200, 0xe3, 6, 4, 1]]));
+    assert!(edid::parse(&bytes).unwrap().hdr.is_none());
+    let mut bytes = base(1);
+    let mut block = displayid(&[]);
+    block[1..].fill(0xff);
+    bytes.extend(block);
+    assert!(edid::parse(&bytes).unwrap().hdr.is_none());
+}

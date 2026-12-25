@@ -10,6 +10,12 @@ const HEADER: [u8; 8] = [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00];
 /// Block tag of a CTA-861 extension.
 const CTA_EXTENSION: u8 = 0x02;
 
+/// Block tag of a DisplayID extension.
+const DISPLAYID_EXTENSION: u8 = 0x70;
+
+/// DisplayID data block that holds CTA-861 data blocks.
+const DISPLAYID_CTA: u8 = 0x81;
+
 /// CTA data block tag that says the next byte is an extended tag.
 const CTA_USE_EXTENDED_TAG: u8 = 7;
 
@@ -141,7 +147,11 @@ pub fn parse(bytes: &[u8]) -> Result<Edid, EdidError> {
             break;
         };
         if block[0] == CTA_EXTENSION {
-            parse_cta_block(block, &mut edid);
+            // Byte 2 is where the detailed timings start, so the data blocks fill 4 up to there.
+            let end = usize::from(block[2]).min(BLOCK - 1);
+            parse_cta_data(block.get(4..end).unwrap_or(&[]), &mut edid);
+        } else if block[0] == DISPLAYID_EXTENSION {
+            parse_displayid_block(block, &mut edid);
         }
     }
     Ok(edid)
@@ -189,22 +199,36 @@ fn primaries(bytes: &[u8]) -> Option<Primaries> {
         .then_some(primaries)
 }
 
-/// Walk the data blocks of one CTA-861 extension.
-fn parse_cta_block(block: &[u8], edid: &mut Edid) {
-    // Byte 2 is where the detailed timings start, so the data blocks fill 4 up to there.
-    let end = usize::from(block[2]).min(BLOCK - 1);
-    let mut at = 4;
-    while at < end {
-        let tag = block[at] >> 5;
-        let len = usize::from(block[at] & 0x1f);
-        let Some(body) = block
-            .get(at + 1..at + 1 + len)
-            .filter(|_| at + 1 + len <= end)
-        else {
+/// The CTA data blocks inside a DisplayID extension, where laptop panels state their HDR support.
+fn parse_displayid_block(block: &[u8], edid: &mut Edid) {
+    // Tag, version, length of the data, product type, extension count, then the data blocks.
+    let end = (5 + usize::from(block[2])).min(BLOCK - 1);
+    let mut data = &block[5..end];
+    while let [tag, _, len, rest @ ..] = data {
+        let len = usize::from(*len);
+        // A zero block is padding up to the end.
+        if (*tag == 0 && len == 0) || len > rest.len() {
             break;
-        };
-        at += 1 + len;
-        if tag != CTA_USE_EXTENDED_TAG || body.is_empty() {
+        }
+        let (body, next) = rest.split_at(len);
+        if *tag == DISPLAYID_CTA {
+            parse_cta_data(body, edid);
+        }
+        data = next;
+    }
+}
+
+/// Walk CTA-861 data blocks.
+fn parse_cta_data(data: &[u8], edid: &mut Edid) {
+    let mut data = data;
+    while let [head, rest @ ..] = data {
+        let len = usize::from(head & 0x1f);
+        if len > rest.len() {
+            break;
+        }
+        let (body, next) = rest.split_at(len);
+        data = next;
+        if head >> 5 != CTA_USE_EXTENDED_TAG || body.is_empty() {
             continue;
         }
         match body[0] {
