@@ -4,7 +4,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smithay::backend::renderer::ImportMemWl;
 use smithay::reexports::calloop::generic::Generic;
@@ -385,30 +385,16 @@ pub fn run() -> anyhow::Result<()> {
     state.start_rendering();
 
     let watchdog = crate::app::watchdog::start(&event_loop.handle());
+    let mut slow_logged: Option<Instant> = None;
     event_loop.run(None, &mut state, |state| {
-        crate::zone!("event loop tick");
-        // Settle the state first (popups, focus, resize...), then publish it to clients.
-        state.popups.cleanup();
-        state.refresh_overlays();
-        state.update_keyboard_focus();
-        // After the focus settled: a half-done accent, emoji or tap-hold ends cleanly.
-        state.key_engine_tick();
-        state.reap_globals();
-        state.update_resize();
-        state.update_idle_inhibited();
-        state.idle_dpms_tick();
-        state.service_session_lock();
-        state.auto_open_overview();
-        state.share_window_list();
-        state.publish_paced();
-        state.stop_sharing_window_list();
-        state.service_image_copy();
-        state.service_wlr_screencopy();
-        state.service_window_streams();
-        // Last, so the frame is made from the state the steps above settled. A monitor draws
-        // here only if something asked for it (commit, input, animation, vblank).
-        state.redraw_queued_outputs();
-        let _ = state.display_handle.flush_clients();
+        end_of_pass(state);
+        if let Some(slow) = crate::primitives::hwga::end_pass() {
+            // `jff msg hwga` keeps the slowest ones, however many there are.
+            if slow_logged.is_none_or(|at| at.elapsed() >= Duration::from_millis(100)) {
+                tracing::warn!("hwga: slow pass, {slow}");
+                slow_logged = Some(Instant::now());
+            }
+        }
     })?;
 
     drop(watchdog);
@@ -684,4 +670,31 @@ fn poll_config(
         )
         .map_err(|e| anyhow::anyhow!("failed to insert the config watcher: {}", e.error))?;
     Ok(())
+}
+
+/// What the main loop does after the events of each pass.
+fn end_of_pass(state: &mut JffState) {
+    crate::zone!("event loop tick");
+    // Settle the state first (popups, focus, resize...), then publish it to clients.
+    state.popups.cleanup();
+    state.refresh_overlays();
+    state.update_keyboard_focus();
+    // After the focus settled: a half-done accent, emoji or tap-hold ends cleanly.
+    state.key_engine_tick();
+    state.reap_globals();
+    state.update_resize();
+    state.update_idle_inhibited();
+    state.idle_dpms_tick();
+    state.service_session_lock();
+    state.auto_open_overview();
+    state.share_window_list();
+    state.publish_paced();
+    state.stop_sharing_window_list();
+    state.service_image_copy();
+    state.service_wlr_screencopy();
+    state.service_window_streams();
+    // Last, so the frame is made from the state the steps above settled. A monitor draws
+    // here only if something asked for it (commit, input, animation, vblank).
+    state.redraw_queued_outputs();
+    let _ = state.display_handle.flush_clients();
 }

@@ -77,7 +77,7 @@
 //!                            direct scanout and why not). Starts counting for 10 seconds after
 //!                            each request without drawing anything, so the first reply can have
 //!                            `"stats":null`
-//! hwga [on|off|reset]        how often the main steps of jff run and how long they take on the CPU. `on` starts counting from zero, `off` stops and keeps the numbers, `reset` counts from zero again, reply `{"ok":true,"on":true}`. Alone it reads them, a table in a terminal: `{"ok":true,"on":true,"seconds":60,"frame_us":6060.6,"zones":[{"name":"render_crtc","calls":9000,"total_us":1.0,"self_us":1.0,"p50_us":1.0,"p95_us":1.0,"max_us":1.0,"slow":0},...]}`. `self` is without the zones inside, `slow` counts the calls longer than a frame of the fastest monitor. `JFF_HWGA=1` has it on from the start
+//! hwga [on|off|reset]        how often the main steps of jff run and how long they take on the CPU. `on` starts counting from zero, `off` stops and keeps the numbers, `reset` counts from zero again, reply `{"ok":true,"on":true}`. Alone it reads them, a table in a terminal: `{"ok":true,"on":true,"seconds":60,"frame_us":6060.6,"zones":[{"name":"render_crtc","calls":9000,"total_us":1.0,"self_us":1.0,"p50_us":1.0,"p95_us":1.0,"max_us":1.0,"slow":0},...],"slowest":[{"at":"12:00:00","total_us":1.0,"zones":[{"name":"blur","self_us":1.0},...]},...]}`. `slowest` are the passes of the main loop that took the longest, half a frame or more, and what took the time in them; each such pass is logged as well. `self` is without the zones inside, `slow` counts the calls longer than a frame of the fastest monitor. `JFF_HWGA=1` has it on from the start
 //! toggle-stats               show or hide the stats overlay (the `toggle-stats` action)
 //! zoom [PERCENT|reset]       the screen magnifier (`zoom { … }` in the config): `zoom 10` zooms in by 10 percent (the zoom is 10 percent bigger than it is now), `zoom -10` zooms out by 10 percent (exactly undoing a `zoom 10`), `zoom reset` back to the screen as it is, `zoom` alone only reads it. PERCENT is a whole number from 1 to 10000 with an optional sign and `%`. Stops at `zoom { max }` and at no zoom. Reply `{"ok":true,"zoom":120,"max":2000}`: the zoom it is going to, in percent (100 is no zoom, the animation may still be running)
 //! quit                       quit jff (the `quit` action), reply `{"ok":true}` before it goes
@@ -2509,7 +2509,7 @@ impl JffState {
             }
             Request::Hwga(op) => {
                 match op {
-                    HwgaOp::Get => return Ok(hwga::to_json(&hwga::snapshot())),
+                    HwgaOp::Get => return Ok(hwga::to_json(&hwga::snapshot(), &hwga::slowest())),
                     HwgaOp::On => hwga::set_on(true),
                     HwgaOp::Off => hwga::set_on(false),
                     HwgaOp::Reset => hwga::reset(),

@@ -3,7 +3,7 @@
 //! start), a zone costs one atomic load then. The times are those of the CPU: work handed to
 //! the GPU is not in them, waiting for it is.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ptr;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64};
@@ -26,6 +26,62 @@ static SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 thread_local! {
     /// Time spent in the zones inside the one that is open on this thread.
     static INNER_NS: Cell<u64> = const { Cell::new(0) };
+    /// How many zones are open on this thread.
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// What ran on this thread since the last [`end_pass`].
+    static PASS: RefCell<Pass> = const { RefCell::new(Pass::new()) };
+}
+
+/// Slow passes that are remembered, the slowest ones.
+const KEPT: usize = 5;
+/// Shares of a slow pass that are told.
+const TOLD: usize = 4;
+
+static SLOWEST: Mutex<Vec<SlowPass>> = Mutex::new(Vec::new());
+
+/// The zones of one pass of the main loop.
+struct Pass {
+    total_ns: u64,
+    /// The time of each zone itself.
+    zones: Vec<(&'static str, u64)>,
+}
+
+impl Pass {
+    const fn new() -> Self {
+        Self {
+            total_ns: 0,
+            zones: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, name: &'static str, self_ns: u64) {
+        match self.zones.iter_mut().find(|zone| ptr::eq(zone.0, name)) {
+            Some(zone) => zone.1 += self_ns,
+            None => self.zones.push((name, self_ns)),
+        }
+    }
+}
+
+/// A pass of the main loop that took half a frame or more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlowPass {
+    /// Local time of its end.
+    pub at: String,
+    pub total: Duration,
+    /// Where the time went, the zones that took the most themselves.
+    pub zones: Vec<(&'static str, Duration)>,
+}
+
+impl std::fmt::Display for SlowPass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+        write!(f, "{:.1} ms:", ms(self.total))?;
+        for (index, (name, time)) in self.zones.iter().enumerate() {
+            let comma = if index == 0 { "" } else { "," };
+            write!(f, "{comma} {name} {:.1}", ms(*time))?;
+        }
+        Ok(())
+    }
 }
 
 /// The counters of one zone.
@@ -158,7 +214,10 @@ impl Guard {
     fn new(probe: &'static Probe) -> Self {
         Self {
             probe,
-            outer_inner_ns: INNER_NS.replace(0),
+            outer_inner_ns: {
+                DEPTH.set(DEPTH.get() + 1);
+                INNER_NS.replace(0)
+            },
             start: Instant::now(),
             _same_thread: std::marker::PhantomData,
         }
@@ -169,8 +228,55 @@ impl Drop for Guard {
     fn drop(&mut self) {
         let total = u64::try_from(self.start.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let inner = INNER_NS.replace(self.outer_inner_ns.saturating_add(total));
-        self.probe.record(total, total.saturating_sub(inner));
+        let own = total.saturating_sub(inner);
+        self.probe.record(total, own);
+        DEPTH.set(DEPTH.get().saturating_sub(1));
+        PASS.with_borrow_mut(|pass| {
+            pass.add(self.probe.name, own);
+            if DEPTH.get() == 0 {
+                pass.total_ns += total;
+            }
+        });
     }
+}
+
+/// The main loop went round once. Gives the pass back when it took half a frame or more.
+pub fn end_pass() -> Option<SlowPass> {
+    if !ON.load(Relaxed) {
+        return None;
+    }
+    let (total_ns, mut zones) = PASS.with_borrow_mut(|pass| {
+        let total_ns = std::mem::take(&mut pass.total_ns);
+        if total_ns < BUDGET_NS.load(Relaxed) / 2 {
+            // Kept empty instead of dropped: the next pass has about the same zones.
+            pass.zones.clear();
+            return (0, Vec::new());
+        }
+        (total_ns, std::mem::take(&mut pass.zones))
+    });
+    if total_ns == 0 {
+        return None;
+    }
+    zones.sort_by_key(|zone| std::cmp::Reverse(zone.1));
+    let slow = SlowPass {
+        at: chrono::Local::now().format("%H:%M:%S").to_string(),
+        total: Duration::from_nanos(total_ns),
+        zones: zones
+            .into_iter()
+            .take(TOLD)
+            .map(|(name, ns)| (name, Duration::from_nanos(ns)))
+            .collect(),
+    };
+    let mut slowest = SLOWEST.lock().unwrap_or_else(|e| e.into_inner());
+    slowest.push(slow.clone());
+    slowest.sort_by_key(|slow| std::cmp::Reverse(slow.total));
+    slowest.truncate(KEPT);
+    Some(slow)
+}
+
+/// The slowest passes of the main loop since the counting started.
+pub fn slowest() -> Vec<SlowPass> {
+    SLOWEST.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 fn bucket(ns: u64) -> usize {
@@ -228,6 +334,8 @@ pub fn set_on(on: bool) {
 /// Count from zero.
 pub fn reset() {
     probes().for_each(Probe::reset);
+    SLOWEST.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    PASS.with_borrow_mut(|pass| *pass = Pass::new());
     *SINCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
 }
 
@@ -255,7 +363,7 @@ pub fn snapshot() -> Vec<Stats> {
 }
 
 /// The reply of `jff msg hwga`.
-pub fn to_json(zones: &[Stats]) -> String {
+pub fn to_json(zones: &[Stats], slowest: &[SlowPass]) -> String {
     let us = |time: Duration| format!("{:.1}", time.as_nanos() as f64 / 1000.0);
     let since = *SINCE.lock().unwrap_or_else(|e| e.into_inner());
     let zones: Vec<String> = zones
@@ -274,12 +382,31 @@ pub fn to_json(zones: &[Stats]) -> String {
             )
         })
         .collect();
+    let slowest: Vec<String> = slowest
+        .iter()
+        .map(|slow| {
+            let zones: Vec<String> = slow
+                .zones
+                .iter()
+                .map(|(name, time)| {
+                    format!("{{\"name\":{},\"self_us\":{}}}", json_str(name), us(*time))
+                })
+                .collect();
+            format!(
+                "{{\"at\":{},\"total_us\":{},\"zones\":[{}]}}",
+                json_str(&slow.at),
+                us(slow.total),
+                zones.join(",")
+            )
+        })
+        .collect();
     format!(
-        "{{\"ok\":true,\"on\":{},\"seconds\":{},\"frame_us\":{},\"zones\":[{}]}}\n",
+        "{{\"ok\":true,\"on\":{},\"seconds\":{},\"frame_us\":{},\"zones\":[{}],\"slowest\":[{}]}}\n",
         is_on(),
         since.map_or(0, |since| since.elapsed().as_secs()),
         us(Duration::from_nanos(BUDGET_NS.load(Relaxed))),
-        zones.join(",")
+        zones.join(","),
+        slowest.join(",")
     )
 }
 
@@ -317,6 +444,27 @@ pub fn table(reply: &str) -> Option<String> {
             short(number(zone, "max_us")),
             number(zone, "slow"),
             zone.get("name")?.as_str()?,
+        ));
+    }
+    let slowest = reply.get("slowest").and_then(Json::as_array).unwrap_or(&[]);
+    if !slowest.is_empty() {
+        out.push_str("\nSlowest passes of the main loop:\n");
+    }
+    for slow in slowest {
+        let zones: Vec<String> = slow
+            .get("zones")?
+            .as_array()?
+            .iter()
+            .filter_map(|zone| {
+                let name = zone.get("name")?.as_str()?;
+                Some(format!("{name} {}", short(number(zone, "self_us"))))
+            })
+            .collect();
+        out.push_str(&format!(
+            "{}  {:>9}  {}\n",
+            slow.get("at")?.as_str()?,
+            short(number(slow, "total_us")),
+            zones.join(", ")
         ));
     }
     Some(out)

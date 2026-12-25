@@ -40,6 +40,9 @@ fn the_switch_and_the_time_of_inner_zones() {
         jff_wm::zone!("test: inner");
         std::thread::sleep(Duration::from_millis(20));
     }
+    fn inner_once() {
+        jff_wm::zone!("test: short");
+    }
     fn outer() {
         jff_wm::zone!("test: outer");
         std::thread::sleep(Duration::from_millis(5));
@@ -49,8 +52,20 @@ fn the_switch_and_the_time_of_inner_zones() {
     outer();
     assert_eq!(hwga::calls("test: outer"), 0);
 
+    hwga::set_budget(Duration::from_millis(80));
+    assert_eq!(hwga::end_pass(), None);
     hwga::set_on(true);
     outer();
+    let slow = hwga::end_pass().expect("45 ms are more than half of the budget");
+    assert!(slow.total >= Duration::from_millis(45), "{slow:?}");
+    let names: Vec<_> = slow.zones.iter().map(|zone| zone.0).collect();
+    assert_eq!(names, ["test: inner", "test: outer"]);
+    assert!(slow.zones[0].1 >= Duration::from_millis(40), "{slow:?}");
+    assert!(slow.to_string().contains(" ms: test: inner "), "{slow}");
+    assert_eq!(hwga::slowest()[0], slow);
+    // the next pass starts from nothing
+    inner_once();
+    assert_eq!(hwga::end_pass(), None);
     hwga::set_on(false);
     outer();
     assert_eq!(hwga::calls("test: outer"), 1);
@@ -71,11 +86,33 @@ fn the_switch_and_the_time_of_inner_zones() {
 fn the_reply_reads_back_as_a_table() {
     static PROBE: Probe = Probe::new("test: table");
     PROBE.record(1_500_000, 900);
-    let reply = hwga::to_json(&[PROBE.stats()]);
+    let reply = hwga::to_json(&[PROBE.stats()], &[]);
     let table = hwga::table(&reply).unwrap();
     let row = table.lines().last().unwrap();
     assert!(row.ends_with("test: table"), "{table}");
     assert!(row.contains("1.50 ms") && row.contains("0.9 µs"), "{table}");
-    assert!(hwga::table(&hwga::to_json(&[])).is_some());
+    assert!(hwga::table(&hwga::to_json(&[], &[])).is_some());
     assert!(hwga::table("{\"ok\":false,\"error\":\"no\"}").is_none());
+}
+
+#[test]
+fn slow_passes_are_in_the_table() {
+    static PROBE: Probe = Probe::new("test: slow table");
+    PROBE.record(MS, MS);
+    let slow = hwga::SlowPass {
+        at: "12:34:56".to_string(),
+        total: Duration::from_micros(19_300),
+        zones: vec![
+            ("blur", Duration::from_micros(15_000)),
+            ("submit", Duration::from_micros(4_000)),
+        ],
+    };
+    assert_eq!(slow.to_string(), "19.3 ms: blur 15.0, submit 4.0");
+    let table = hwga::table(&hwga::to_json(&[PROBE.stats()], &[slow])).unwrap();
+    let last = table.lines().last().unwrap();
+    assert!(last.starts_with("12:34:56"), "{table}");
+    assert!(
+        last.contains("19.30 ms") && last.ends_with("blur 15.00 ms, submit 4.00 ms"),
+        "{table}"
+    );
 }
