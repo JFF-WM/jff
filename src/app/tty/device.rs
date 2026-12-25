@@ -265,6 +265,7 @@ impl Tty {
                     .map(DeviceId),
             )
             .collect();
+        self.add_hdr_formats(config);
         let mut monitors = Vec::new();
         // Connector names are numbered per GPU, so two GPUs can both have an `HDMI-A-1`.
         let mut names = HashSet::new();
@@ -283,6 +284,45 @@ impl Tty {
         }
         self.monitors = monitors;
         Ok((removed, added))
+    }
+
+    /// Give monitors that `hdr` was turned on for a 10-bit swapchain while they stay lit. Lit
+    /// again they would be new outputs to clients: panels start over and windows move. One the
+    /// driver refuses this for is left as it is, and [`Tty::reconcile_device`] lights it again.
+    fn add_hdr_formats(&mut self, config: &Config) {
+        let render_formats = self.renderer.egl_context().dmabuf_render_formats().clone();
+        for (key, lit) in self.outputs.iter_mut() {
+            let name = lit.output.name();
+            // The frames of a monitor on another GPU cross in the format they were set up with.
+            if key.0 != DeviceId::PRIMARY
+                || lit.hdr_formats
+                || !config.output(&name).is_some_and(|c| c.hdr)
+            {
+                continue;
+            }
+            for code in COLOR_FORMATS_HDR {
+                if link_bits(code) < 10 {
+                    continue;
+                }
+                let modifiers = render_formats
+                    .iter()
+                    .filter(|format| format.code == code)
+                    .map(|format| format.modifier);
+                let allocator = GbmAllocator::new(
+                    self.primary.gbm.clone(),
+                    GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+                );
+                match lit.compositor.set_format(allocator, code, modifiers) {
+                    Ok(()) => {
+                        tracing::info!("monitor {name}: swapchain {code:?} for HDR");
+                        lit.hdr_formats = true;
+                        lit.queue_redraw();
+                        break;
+                    }
+                    Err(err) => tracing::debug!("monitor {name}: no {code:?} swapchain: {err}"),
+                }
+            }
+        }
     }
 
     /// [`Tty::reconcile`] for the monitors of GPU `dev`. `monitors` and `names` collect what all
@@ -362,7 +402,7 @@ impl Tty {
                 .iter()
                 .find(|(key, o)| key.0 == dev && o.connector == conn)
             {
-                // a swapchain made without the 10-bit formats would band under PQ, so `hdr` turned on by a reload lights the monitor again
+                // a swapchain made without the 10-bit formats would band under PQ, so `hdr` turned on by a reload lights the monitor again if `add_hdr_formats` could not
                 // a monitor whose name changed (another GPU took it, or let it go) is lit again
                 Some((&(_, crtc), lit))
                     if lit.mode == mode

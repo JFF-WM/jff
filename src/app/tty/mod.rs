@@ -580,7 +580,7 @@ struct TtyOutput {
     hdr_fault: Option<HdrFault>,
     /// Direct scanout of a fullscreen window on this monitor while it is HDR.
     hdr_scanout: HdrScanout,
-    /// The swapchain was made with the 10-bit formats first, which only a monitor that asked for `hdr` when it was lit gets.
+    /// The swapchain was made with the 10-bit formats first: `hdr` was on when it was lit, or [`Tty::add_hdr_formats`] did it later.
     hdr_formats: bool,
     /// Feedback carrying this monitor's scanout tranche (see [`build_dmabuf_feedback`]).
     dmabuf_feedback: Option<SurfaceDmabufFeedback>,
