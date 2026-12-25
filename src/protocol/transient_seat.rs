@@ -7,11 +7,13 @@
 //! away). Input made through it lands on jff's one seat, like all other synthetic input.
 //!
 //! The protocol's `ready` event carries the *registry name* of the new `wl_seat` global, and
-//! neither Smithay nor wayland-backend tells a compositor what name a global got. So jff asks
+//! neither Smithay nor wayland-backend tells a compositor what name a global got
+//! (`Handle::global_name` deadlocks inside a request). So jff asks
 //! itself: the first transient seat starts a small client of its own on a socket pair. It
 //! listens to the registry, binds every `wl_seat` it is told about and reads the seat's
 //! `name` event. A transient seat is called `transient-N`, so the name event says which
-//! request the registry name belongs to, however the events interleave.
+//! request the registry name belongs to, however the events interleave. Transient outputs get
+//! theirs from the same client (`TRANSIENT-N`).
 //!
 //! The global is hidden from sandboxed clients, see `JffState::new`.
 
@@ -32,6 +34,7 @@ use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
 use wayland_client::backend::WaylandError;
+use wayland_client::protocol::wl_output::{self, WlOutput as ClientOutput};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat as ClientSeat};
 use wayland_client::{Connection, Dispatch as ClientDispatch, EventQueue, Proxy, QueueHandle};
@@ -74,7 +77,7 @@ struct Probe {
 
 #[derive(Default)]
 struct ProbeState {
-    /// (seat name, registry name) of every `wl_seat` that told its name since the last look.
+    /// (own name, registry name) of every seat and output that told its name since the last look.
     found: Vec<(String, u32)>,
 }
 
@@ -96,6 +99,10 @@ impl ClientDispatch<WlRegistry, ()> for ProbeState {
         {
             if interface == "wl_seat" && version >= 2 {
                 registry.bind::<ClientSeat, _, _>(name, version.min(5), queue, name);
+            }
+            // wl_output has both since version 4.
+            if interface == "wl_output" && version >= 4 {
+                registry.bind::<ClientOutput, _, _>(name, 4, queue, name);
             }
         }
     }
@@ -119,10 +126,26 @@ impl ClientDispatch<ClientSeat, u32> for ProbeState {
     }
 }
 
+impl ClientDispatch<ClientOutput, u32> for ProbeState {
+    fn event(
+        state: &mut Self,
+        output: &ClientOutput,
+        event: wl_output::Event,
+        registry_name: &u32,
+        _connection: &Connection,
+        _queue: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Name { name } = event {
+            state.found.push((name, *registry_name));
+            output.release();
+        }
+    }
+}
+
 impl JffState {
     /// Start the client that finds registry names, unless it runs already. `false` when that
     /// didn't work.
-    fn ensure_seat_probe(&mut self) -> bool {
+    pub(super) fn ensure_seat_probe(&mut self) -> bool {
         if self.transient_seats.probe.is_some() {
             return true;
         }
@@ -190,6 +213,8 @@ impl JffState {
             // Not one of ours (the main seat, or a request that is gone already).
             if let Some(resource) = self.transient_seats.pending.remove(&seat_name) {
                 resource.ready(registry_name);
+            } else {
+                self.transient_output_named(&seat_name, registry_name);
             }
         }
 
@@ -201,6 +226,7 @@ impl JffState {
             for (_, resource) in waiting {
                 self.deny_transient_seat(&resource);
             }
+            self.deny_waiting_transient_outputs();
             return PostAction::Remove;
         }
         PostAction::Continue

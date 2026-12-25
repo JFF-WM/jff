@@ -10,6 +10,7 @@
 //! The global is hidden from sandboxed clients: a client that can make monitors can see
 //! everything on them.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -47,6 +48,8 @@ pub struct TransientOutputs {
     /// The ones `jff msg output create` made: no client owns them, only `output remove` (or
     /// jff quitting) ends them.
     manual: Vec<Output>,
+    /// Requests waiting for the registry name of their output, by output name.
+    pending: HashMap<String, ExtTransientOutputV1>,
     /// The stand-in for the vblank is running.
     timer_armed: bool,
 }
@@ -63,6 +66,7 @@ impl TransientOutputs {
             next: 0,
             outputs: Vec::new(),
             manual: Vec::new(),
+            pending: HashMap::new(),
             timer_armed: false,
         }
     }
@@ -160,7 +164,26 @@ impl JffState {
     fn destroy_transient_output(&mut self, output: &Output) {
         self.transient_outputs.outputs.retain(|o| o != output);
         self.transient_outputs.manual.retain(|o| o != output);
+        self.transient_outputs.pending.remove(&output.name());
         self.remove_output(output);
+    }
+
+    /// The registry name of the output `name` is known: tell the client that asked for it.
+    pub(super) fn transient_output_named(&mut self, name: &str, registry_name: u32) {
+        if let Some(resource) = self.transient_outputs.pending.remove(name) {
+            resource.created(registry_name);
+        }
+    }
+
+    /// No registry name is coming for the requests that wait for one.
+    pub(super) fn deny_waiting_transient_outputs(&mut self) {
+        let waiting: Vec<_> = self.transient_outputs.pending.drain().collect();
+        for (_, resource) in waiting {
+            if let Some(data) = resource.data::<TransientOutputData>() {
+                self.drop_transient_output(data);
+            }
+            resource.denied();
+        }
     }
 
     fn drop_transient_output(&mut self, data: &TransientOutputData) {
@@ -250,11 +273,11 @@ impl Dispatch<ExtTransientOutputManagerV1, ()> for JffState {
 impl Dispatch<ExtTransientOutputV1, TransientOutputData> for JffState {
     fn request(
         state: &mut JffState,
-        client: &Client,
+        _client: &Client,
         resource: &ExtTransientOutputV1,
         request: ext_transient_output_v1::Request,
         data: &TransientOutputData,
-        display: &DisplayHandle,
+        _display: &DisplayHandle,
         _data_init: &mut DataInit<'_, JffState>,
     ) {
         match request {
@@ -280,7 +303,7 @@ impl Dispatch<ExtTransientOutputV1, TransientOutputData> for JffState {
             ext_transient_output_v1::Request::Commit => {
                 let first = !data.inner.lock().unwrap().answered;
                 if first {
-                    commit_first(state, client, resource, data, display);
+                    commit_first(state, resource, data);
                 } else {
                     commit_again(state, data);
                 }
@@ -301,13 +324,7 @@ impl Dispatch<ExtTransientOutputV1, TransientOutputData> for JffState {
 }
 
 /// The first commit: make the output, or say no.
-fn commit_first(
-    state: &mut JffState,
-    client: &Client,
-    resource: &ExtTransientOutputV1,
-    data: &TransientOutputData,
-    display: &DisplayHandle,
-) {
+fn commit_first(state: &mut JffState, resource: &ExtTransientOutputV1, data: &TransientOutputData) {
     let (size, app_id, sink_tag, description) = {
         let mut inner = data.inner.lock().unwrap();
         inner.answered = true;
@@ -318,7 +335,8 @@ fn commit_first(
             inner.description.clone(),
         )
     };
-    if state.transient_outputs.outputs.len() >= MAX_TRANSIENT_OUTPUTS {
+    if state.transient_outputs.outputs.len() >= MAX_TRANSIENT_OUTPUTS || !state.ensure_seat_probe()
+    {
         resource.denied();
         return;
     }
@@ -349,22 +367,15 @@ fn commit_first(
 
     state.add_output(output.clone());
 
-    // The client needs the registry name of the new wl_output global.
-    let global_name = state
-        .output_globals
-        .get(&name)
-        .cloned()
-        .and_then(|global| display.backend_handle().global_name(global, client.id()));
-    let Some(global_name) = global_name else {
-        state.remove_output(&output);
-        resource.denied();
-        return;
-    };
-
     state.transient_outputs.outputs.push(output.clone());
     data.inner.lock().unwrap().output = Some(output);
     state.arm_transient_output_timer();
-    resource.created(global_name);
+    // `created` carries the registry name of the new wl_output, which jff's own client finds
+    // (`protocol/transient_seat.rs`).
+    state
+        .transient_outputs
+        .pending
+        .insert(name, resource.clone());
 }
 
 /// A later commit: the size may have changed (app id, sink tag and description are fixed at
