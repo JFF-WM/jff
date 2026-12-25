@@ -96,16 +96,17 @@ impl JffState {
         lit.last_vblank =
             Some(hw_time.unwrap_or_else(crate::protocol::presentation::monotonic_now));
         lit.note_late_flip(lit.last_vblank.unwrap_or_default());
+        // The driver stamps a tearing flip with the vblank before it, the same for all of them
+        // in one refresh.
+        let shown = match lit.last_vblank {
+            Some(at) if !lit.async_flip => at,
+            _ => crate::protocol::presentation::monotonic_now(),
+        };
         if crate::primitives::hwga::is_on() {
-            let shown = lit.last_vblank.unwrap_or_default();
             crate::primitives::hwga_frames::frame_shown(&lit.output.name(), shown);
         }
         if self.stats.active() {
-            self.stats.note_flip(
-                &lit.output.name(),
-                lit.last_vblank.unwrap_or_default(),
-                off_grid,
-            );
+            self.stats.note_flip(&lit.output.name(), shown, off_grid);
         }
         match lit.compositor.frame_submitted() {
             Ok(mut feedback) => {
