@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -411,14 +411,71 @@ fn hide_after_idle(config: &CursorConfig) -> Option<Duration> {
     (config.hide_after_idle > 0).then(|| Duration::from_secs(u64::from(config.hide_after_idle)))
 }
 
+/// The type of the images in a cursor file, others are comments.
+const IMAGE: u32 = 0xfffd_0002;
+/// The bytes of an image before its pixels.
+const IMAGE_HEADER: usize = 36;
+
+/// The cursor file `file` with only the images of the size closest to `size`. An animated cursor
+/// has dozens of images in each of many sizes, megabytes to decode for the few that are shown.
+pub fn one_size(file: &mut (impl Read + Seek), size: i32) -> std::io::Result<Vec<u8>> {
+    let invalid = |what: &'static str| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
+    let word = |bytes: &[u8], at: usize| {
+        u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+    };
+    let mut head = [0u8; 16];
+    file.read_exact(&mut head)?;
+    if &head[..4] != b"Xcur" {
+        return Err(invalid("not a cursor file"));
+    }
+    file.seek(SeekFrom::Start(u64::from(word(&head, 4))))?;
+    // nominal size and place of each image
+    let mut images = Vec::new();
+    for _ in 0..word(&head, 12) {
+        let mut entry = [0u8; 12];
+        file.read_exact(&mut entry)?;
+        if word(&entry, 0) == IMAGE {
+            images.push((word(&entry, 4), word(&entry, 8)));
+        }
+    }
+    let nearest = images
+        .iter()
+        .map(|image| image.0)
+        .min_by_key(|nominal| (i64::from(size) - i64::from(*nominal)).abs())
+        .ok_or_else(|| invalid("no images"))?;
+    images.retain(|image| image.0 == nearest);
+
+    let mut out = Vec::new();
+    out.extend_from_slice(b"Xcur");
+    for value in [16, word(&head, 8), images.len() as u32] {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    let table = out.len();
+    out.resize(table + images.len() * 12, 0);
+    for (i, (nominal, place)) in images.into_iter().enumerate() {
+        file.seek(SeekFrom::Start(u64::from(place)))?;
+        let mut header = [0u8; IMAGE_HEADER];
+        file.read_exact(&mut header)?;
+        let (width, height) = (word(&header, 16), word(&header, 20));
+        if width > 0x7fff || height > 0x7fff {
+            return Err(invalid("image too large"));
+        }
+        let entry = [IMAGE, nominal, out.len() as u32].map(u32::to_le_bytes);
+        out[table + i * 12..][..12].copy_from_slice(&entry.concat());
+        out.extend_from_slice(&header);
+        let from = out.len();
+        out.resize(from + width as usize * height as usize * 4, 0);
+        file.read_exact(&mut out[from..])?;
+    }
+    Ok(out)
+}
+
 /// Read `name` from the theme, using the image size closest to `size`.
 fn load_cursor(theme: &CursorTheme, name: &str, size: i32) -> anyhow::Result<Cursor> {
+    crate::zone!("read cursor file");
     let path = theme.load_icon(name).context("icon not in theme")?;
-    let mut bytes = Vec::new();
-    File::open(path)
-        .context("error opening the cursor file")?
-        .read_to_end(&mut bytes)
-        .context("error reading the cursor file")?;
+    let mut file = BufReader::new(File::open(path).context("error opening the cursor file")?);
+    let bytes = one_size(&mut file, size).context("error reading the cursor file")?;
     let mut images = parse_xcursor(&bytes).context("error parsing the cursor file")?;
 
     let (width, height) = images

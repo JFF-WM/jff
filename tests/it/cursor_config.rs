@@ -118,3 +118,49 @@ fn cursor_is_a_known_top_level_node() {
     let warnings = Config::check_text("cursor { size 32; }").unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
 }
+
+/// A cursor file with an image of `size` x `size` pixels, all `byte`, for each of `images`.
+fn cursor_file(images: &[(u32, u8)]) -> Vec<u8> {
+    let mut file = b"Xcur".to_vec();
+    for value in [16u32, 0x1_0000, images.len() as u32 + 1] {
+        file.extend_from_slice(&value.to_le_bytes());
+    }
+    // a comment, which is no image
+    let mut place = 16 + 12 * (images.len() as u32 + 1);
+    let mut table = vec![0xfffe_0001u32, 1, place];
+    for (size, _) in images {
+        table.extend([0xfffd_0002, *size, place]);
+        place += 36 + size * size * 4;
+    }
+    file.extend(table.iter().flat_map(|value| value.to_le_bytes()));
+    for (size, byte) in images {
+        for value in [36, 0xfffd_0002, *size, 1, *size, *size, 0, 0, 50] {
+            file.extend_from_slice(&value.to_le_bytes());
+        }
+        file.extend(vec![*byte; (size * size * 4) as usize]);
+    }
+    file
+}
+
+#[test]
+fn only_the_images_of_the_nearest_size_are_read_from_a_cursor_file() {
+    use jff_wm::render::cursor::one_size;
+    use std::io::Cursor;
+
+    let file = cursor_file(&[(2, 1), (4, 2), (8, 3), (4, 4), (8, 5)]);
+    let read = |size| {
+        let bytes = one_size(&mut Cursor::new(&file), size).unwrap();
+        let images = xcursor::parser::parse_xcursor(&bytes).unwrap();
+        images
+            .iter()
+            .map(|image| (image.width, image.pixels_rgba[0], image.delay))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(read(4), [(4, 2, 50), (4, 4, 50)]);
+    assert_eq!(read(24), [(8, 3, 50), (8, 5, 50)]);
+    assert_eq!(read(1), [(2, 1, 50)]);
+
+    assert!(one_size(&mut Cursor::new(&file[..60]), 4).is_err());
+    assert!(one_size(&mut Cursor::new(b"not a cursor at all"), 4).is_err());
+    assert!(one_size(&mut Cursor::new(cursor_file(&[])), 4).is_err());
+}
