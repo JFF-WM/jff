@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use smithay::backend::input::{AbsolutePositionEvent, InputBackend, InputTime};
 use smithay::desktop::space::SpaceElement;
 use smithay::desktop::{layer_map_for_output, Window, WindowSurfaceType};
+use smithay::input::pointer::ClickGrab;
 use smithay::input::pointer::MotionEvent;
 use smithay::output::{Output, Scale as OutputScale};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
@@ -23,6 +24,7 @@ use smithay::wayland::fractional_scale::with_fractional_scale;
 
 use crate::config::{Config, ModeRequest, OutputConfig, RuleOutput, WindowRule};
 use crate::desk::{Side, WindowId, WindowMode};
+use crate::input::grabs::scaled_click::ScaledClickGrab;
 use crate::ipc::OutputOp;
 use crate::primitives::edid::Identity;
 use crate::primitives::geom;
@@ -1059,18 +1061,21 @@ impl JffState {
     /// times a second, and all that changes most of the time is the cursor.
     pub fn redraw_after_motion(&mut self, from: Point<f64, Logical>, focused: Option<&Window>) {
         let pointer = self.pointer();
+        // A button held on a window only sends it the motion. Other grabs move things on screen.
+        let grabbed = pointer
+            .with_grab(|_, grab| !(grab.is::<ClickGrab<Self>>() || grab.is::<ScaledClickGrab>()))
+            .unwrap_or(false);
         if narrow_redraws()
-            && pointer.is_grabbed()
+            && grabbed
             && !self.overlay_holds_the_scene()
             && self.focused_window.as_ref() == focused
         {
-            // a button is held, which can change more than the cursor
             let all = self.outputs.clone();
             self.redraw_for_cursor(all);
             return;
         }
         if !narrow_redraws()
-            || pointer.is_grabbed()
+            || grabbed
             || self.overlay_holds_the_scene()
             || self.focused_window.as_ref() != focused
         {
