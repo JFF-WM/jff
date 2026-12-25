@@ -40,6 +40,8 @@ struct Monitor {
     missed: u64,
     worst: Duration,
     waiting: Option<Waiting>,
+    /// When its last frame went to the display.
+    queued: Option<Instant>,
     /// Frames without anything new of the window in use, right after ones that had it.
     repeated: u64,
     /// Frames of that window that a newer one replaced before they were shown.
@@ -243,11 +245,9 @@ pub fn frame_queued(
         }
         let monitor = watch.monitor(monitor);
         monitor.refresh = refresh;
-        monitor.waiting = Some(Waiting {
-            queued: Instant::now(),
-            due,
-            input,
-        });
+        let queued = Instant::now();
+        monitor.queued = Some(queued);
+        monitor.waiting = Some(Waiting { queued, due, input });
     });
 }
 
@@ -271,7 +271,13 @@ pub fn frame_shown(monitor: &str, shown: Duration) {
         on.missed += (by.as_secs_f64() / refresh.as_secs_f64()).round().max(1.0) as u64;
         on.worst = on.worst.max(by);
         let since = frame.queued.checked_sub(refresh).unwrap_or(frame.queued);
-        let why = watch.blame(since, refresh);
+        let mut why = watch.blame(since, refresh);
+        // The driver may do one monitor after the other.
+        for other in watch.monitors.iter().filter(|other| other.name != monitor) {
+            if other.queued.is_some_and(|at| at >= since) {
+                why.push_str(&format!(", {} got a frame at that time", other.name));
+            }
+        }
         watch.tell(format!("{monitor} {} late, {why}", ms(by)));
         let late = What::Late {
             monitor: monitor.to_owned(),

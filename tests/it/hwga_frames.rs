@@ -116,3 +116,20 @@ fn a_frame_without_a_new_picture_says_who_asked_for_it() {
         "{table}"
     );
 }
+
+#[test]
+fn a_late_frame_names_the_other_monitor_that_drew() {
+    let late = |due| {
+        frame_queued("DP-1", ms(due - 5), ms(due), REFRESH, false);
+        frame_shown("DP-1", ms(due + 20));
+    };
+    late(10);
+    assert!(!table(&fields()).contains("got a frame"));
+    frame_queued("HDMI-A-1", ms(40), ms(50), REFRESH, false);
+    late(60);
+    let table = table(&fields());
+    assert!(
+        table.contains("HDMI-A-1 got a frame at that time"),
+        "{table}"
+    );
+}
