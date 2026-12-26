@@ -253,6 +253,8 @@ pub struct JffState {
     pub layout_memory: crate::primitives::layout_memory::LayoutMemory<crate::desk::WindowId>,
     /// The stats overlay and its counters (`toggle-stats`, see `feature/stats.rs`).
     pub stats: crate::feature::stats::StatsOverlay,
+    /// `toggle-damage-view` (see `feature/damage_view.rs`).
+    pub damage_view: crate::feature::damage_view::DamageView,
     /// First windows of apps that are not on the screen yet, for their startup time.
     pub openings: Vec<crate::feature::startup::Opening>,
     /// Windows with `content-frame-rate "auto"` (see `feature/auto_rate.rs`).
@@ -826,6 +828,7 @@ impl JffState {
             freezer: crate::feature::freeze::Freezer::default(),
             layout_memory: crate::primitives::layout_memory::LayoutMemory::default(),
             stats: crate::feature::stats::StatsOverlay::new(),
+            damage_view: Default::default(),
             openings: Vec::new(),
             auto_rate: crate::feature::auto_rate::AutoRate::default(),
             zoom: crate::feature::zoom::ZoomState::new(),

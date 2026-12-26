@@ -27,6 +27,7 @@ mod container_view;
 mod cursor_capture;
 mod cursor_config;
 mod cursor_hide;
+mod damage_view;
 mod dbus_name;
 mod desk;
 mod desk_container;

@@ -1200,6 +1200,10 @@ window-rule { match app-id="kitty"; opacity 0.9; }
 //                                 While shown the window is composited (the overlay is drawn over it), so direct
 //                                 scanout and tearing are off, and the overlay says so. `jff msg stats` reads the
 //                                 same numbers without drawing anything.
+//   toggle-damage-view            point out the parts of the screen that are drawn again: a red outline that
+//                                 stays for a moment (a mouse on the hardware cursor draws nothing). Off when jff
+//                                 starts. While shown a fullscreen window is composited, so direct scanout and
+//                                 tearing are off.
 //   toggle-freeze                 freeze the process behind the focused window, or let it run again. X11 apps work
 //                                 too (the X server says which process owns the window, so it has to have the
 //                                 keyboard). When the app is alone in its own cgroup (a systemd `app-*.scope`),
@@ -1268,6 +1272,7 @@ binds {
     // Super+Ctrl+Up { zoom-pan-up; }
     // Super+Ctrl+Down { zoom-pan-down; }
     // Super+Shift+S { toggle-stats; }
+    // Super+Shift+D { toggle-damage-view; }
     // Super+Shift+F { toggle-freeze; }
     // Super+Shift+M { toggle-pointer-hold; }
 

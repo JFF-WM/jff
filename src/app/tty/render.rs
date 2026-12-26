@@ -318,6 +318,7 @@ impl JffState {
                 zoomed: zoom.is_some(),
                 popups: !input_popups.is_empty(),
                 toasts: !self.osd.is_empty(),
+                damage_view: self.damage_view.on(),
                 tabs: &self.tab_strips,
                 anim_now,
                 slide,
@@ -357,6 +358,10 @@ impl JffState {
         }
 
         drop(step);
+        if self.damage_view.on() && !locked && frozen.is_none() {
+            let marks = self.damage_view.look(&lit.output, &elements, cursor_len);
+            elements.splice(cursor_len..cursor_len, marks);
+        }
         // Plane scanout is off by default. When a fullscreen window covers the monitor, allow
         // its buffer on the primary plane whatever the element kind, and move the cursor to its
         // own plane, or it would sit on top of the window and block that.
@@ -471,6 +476,10 @@ impl JffState {
             )
         };
 
+        if let Some(on_plane) = cursor_on_plane {
+            self.damage_view.cursor_drawn(&lit.output, !on_plane);
+        }
+
         // Stats for nerds: what this frame did.
         stats::record_frame_stats(
             &mut self.stats,
@@ -567,6 +576,7 @@ impl JffState {
         } else {
             self.release_fifo_barriers(&output);
         }
+        self.arm_damage_view_timer();
     }
 
     /// Draw one frame to a monitor on a secondary GPU: the primary draws it, the secondary shows it.

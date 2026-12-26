@@ -1986,6 +1986,7 @@ pub(super) fn parse_action(node: &KdlNode) -> anyhow::Result<Action> {
         "screenshot-window" => no_args(Action::ScreenshotWindow),
         "toggle-shortcuts-inhibit" => no_args(Action::ToggleShortcutsInhibit),
         "toggle-stats" => no_args(Action::ToggleStats),
+        "toggle-damage-view" => no_args(Action::ToggleDamageView),
         "toggle-freeze" => no_args(Action::ToggleFreeze),
         "toggle-pointer-hold" => no_args(Action::TogglePointerHold),
         "zoom-in" => no_args(Action::ZoomIn),

@@ -12,6 +12,7 @@ pub mod close_watch;
 pub mod container_layouts;
 pub mod container_templates;
 pub mod containers;
+pub mod damage_view;
 pub mod dnd;
 pub mod emoji_art;
 pub mod emoji_usage;

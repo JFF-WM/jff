@@ -729,6 +729,16 @@ fn stats_requests_take_no_arguments() {
 }
 
 #[test]
+fn toggle_damage_view_takes_no_arguments() {
+    assert_eq!(
+        parse_request("toggle-damage-view"),
+        Ok(Request::ToggleDamageView)
+    );
+    assert!(parse_request("toggle-damage-view on").is_err());
+    assert!(COMMANDS.contains("toggle-damage-view"));
+}
+
+#[test]
 fn outputs_takes_no_arguments() {
     assert_eq!(parse_request(" outputs \n"), Ok(Request::Outputs));
     assert!(parse_request("outputs DP-1").is_err());

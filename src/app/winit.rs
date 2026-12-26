@@ -631,6 +631,13 @@ impl JffState {
             }
         }
 
+        if self.damage_view.on() && !locked {
+            if let Some(output) = &layer_output {
+                let marks = self.damage_view.look(output, &elements, 0);
+                elements.splice(0..0, marks);
+            }
+        }
+
         // HDR: composite in the working space, then draw the one element that codes the result.
         let mut hdr_states = None;
         if let (Some((space, pass, _)), Some(output)) = (hdr, layer_output.as_ref()) {

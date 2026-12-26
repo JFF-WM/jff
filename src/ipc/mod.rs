@@ -79,6 +79,7 @@
 //!                            `"stats":null`
 //! hwga [on|off|reset|last]   how often the main steps of jff run and how long they take on the CPU. `on` starts counting from zero, `off` stops and keeps the numbers, `reset` counts from zero again, reply `{"ok":true,"on":true}`. Alone it reads them, a table in a terminal: `{"ok":true,"on":true,"seconds":60,"frame_us":6060.6,"zones":[{"name":"render_crtc","calls":9000,"total_us":1.0,"self_us":1.0,"p50_us":1.0,"p95_us":1.0,"max_us":1.0,"slow":0},...],"slowest":[{"at":"12:00:00","total_us":1.0,"zones":[{"name":"blur","self_us":1.0},...]},...]}`. `slowest` are the passes of the main loop that took the longest, half a frame or more, and what took the time in them, each such pass is logged as well. `self` is without the zones inside, `slow` counts the calls longer than a frame of the fastest monitor. Zones named `gpu: …` are times of the GPU, `delay: …` go from an input event to jff or to the screen. More fields: `"monitors":[{"name":"DP-1","refresh_us":6060.6,"frames":100,"late":1,"missed":1,"worst_us":6060.6,"repeated":0,"replaced":0}]` (a frame is late when it came on screen half a refresh or more after it was due, `missed` counts the refreshes without it, `repeated` the frames with nothing new of the window in use while it keeps drawing, `replaced` its frames that a newer one took the place of before they were shown), `"late":[{"at":"12:00:00","what":"..."}]` (the last ones and the pass that held them up), `"apps":[{"name":"kitty","commits":10,"total_us":1.0,"copied_bytes":0}]` (`copied_bytes`: pictures in shared memory, which go to the GPU by a copy). `last` gives the last 10 seconds instead, the passes from 1 ms and the late frames: `{"ok":true,"on":true,"last":[{"ago_ms":12.5,"what":"..."}]}`. `JFF_HWGA=1` has it on from the start
 //! toggle-stats               show or hide the stats overlay (the `toggle-stats` action). While it is shown it is also in screenshots and recordings of its monitor or window
+//! toggle-damage-view         point out the parts of the screen that are drawn again, or stop it (the `toggle-damage-view` action), reply `{"ok":true,"shown":true}`. The marks are also in screenshots and recordings of a monitor
 //! zoom [PERCENT|reset]       the screen magnifier (`zoom { … }` in the config): `zoom 10` zooms in by 10 percent (the zoom is 10 percent bigger than it is now), `zoom -10` zooms out by 10 percent (exactly undoing a `zoom 10`), `zoom reset` back to the screen as it is, `zoom` alone only reads it. PERCENT is a whole number from 1 to 10000 with an optional sign and `%`. Stops at `zoom { max }` and at no zoom. Reply `{"ok":true,"zoom":120,"max":2000}`: the zoom it is going to, in percent (100 is no zoom, the animation may still be running)
 //! quit                       quit jff (the `quit` action), reply `{"ok":true}` before it goes
 //! restart                    start jff again, the installed one after an update: apps with `keep-alive` stay open and `restore-apps` brings the others back, reply `{"ok":true}` before it goes. An error while the session is locked, and in a jff that is not on a monitor
@@ -906,6 +907,8 @@ pub enum Request {
     Zoom(ZoomCmd),
     /// `toggle-stats`: show or hide the stats overlay.
     ToggleStats,
+    /// `toggle-damage-view`: point out what is drawn again, or stop it.
+    ToggleDamageView,
     /// `quit`: stop the compositor, as the `quit` action does.
     Quit,
     /// `restart`: start the compositor again, see `crate::app::supervise`.
@@ -1191,7 +1194,7 @@ pub(crate) fn parse_window_fps(words: &[&str]) -> Result<Request, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, minimize, unminimize, show-desktop, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, move-to-container, container-with, leave-container, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, type-key-only, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, pick-list, pick-list-step, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, hwga, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, type-key-only, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, pick-list, pick-list-step, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, toggle-damage-view, hwga, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1457,6 +1460,10 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             return Ok(Request::Zoom(ZoomCmd::ByPercent(parse_zoom_percent(percent)?)));
         }
         ("zoom", _) => return Err("zoom takes a percentage like 10 or -10, or reset".to_string()),
+        ("toggle-damage-view", []) => return Ok(Request::ToggleDamageView),
+        ("toggle-damage-view", _) => {
+            return Err("toggle-damage-view takes no arguments".to_string());
+        }
         ("toggle-stats", []) => return Ok(Request::ToggleStats),
         ("toggle-stats", _) => return Err("toggle-stats takes no arguments".to_string()),
         ("quit", []) => return Ok(Request::Quit),
@@ -2527,6 +2534,13 @@ impl JffState {
                     "{{\"ok\":true,\"zoom\":{},\"max\":{}}}\n",
                     (level * 100.0).round() as i64,
                     (max * 100.0).round() as i64
+                ))
+            }
+            Request::ToggleDamageView => {
+                self.toggle_damage_view();
+                Ok(format!(
+                    "{{\"ok\":true,\"shown\":{}}}\n",
+                    self.damage_view.on()
                 ))
             }
             Request::ToggleStats => {
@@ -4393,6 +4407,10 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
                 "zoom the screen in (10) or out (-10) by a percentage, or reset it",
             ),
             ("toggle-stats", "show or hide the statistics"),
+            (
+                "toggle-damage-view",
+                "point out what is drawn again",
+            ),
             ("quit", "quit jff"),
             (
                 "restart",

@@ -52,6 +52,8 @@ pub(super) struct Scene<'a> {
     pub popups: bool,
     /// Toasts are on screen.
     pub toasts: bool,
+    /// The damage view draws over everything.
+    pub damage_view: bool,
     /// The strips of the containers shown as tabs.
     pub tabs: &'a crate::feature::tabs::TabStrips,
     /// The moment the frame reaches the screen, for animations.
@@ -112,6 +114,7 @@ pub(super) fn collect_scene_elements(
         zoomed,
         popups,
         toasts,
+        damage_view,
         tabs,
         anim_now,
         slide,
@@ -191,6 +194,7 @@ pub(super) fn collect_scene_elements(
             && !overlaid
             && (!scaled_cover || plane_scaled)
             && !nerd.overlay
+            && !damage_view
             && !zoomed;
         plane_scaled_try = direct_scanout && scaled_cover;
         // `ALLOW_PRIMARY_PLANE_SCANOUT` takes only a buffer in the swapchain's format, and
@@ -207,6 +211,7 @@ pub(super) fn collect_scene_elements(
             && !overlaid
             && !scaled_cover
             && !nerd.overlay
+            && !damage_view
             && !zoomed;
         // The overlay's verdict counts a maximized window that fills the monitor too.
         nerd.covering = covering || flush_cover;

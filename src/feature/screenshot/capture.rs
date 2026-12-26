@@ -1066,6 +1066,11 @@ impl JffState {
         if let Some(element) = self.stats_overlay_for(output, locked) {
             frame.elements.insert(0, element);
         }
+        if self.damage_view.on() && !locked {
+            let marks = self.damage_view.look(output, &frame.elements, 0);
+            frame.elements.splice(0..0, marks);
+            self.arm_damage_view_timer();
+        }
 
         let size = dmabuf.size();
         if (size.w, size.h) != frame.size {
@@ -1599,6 +1604,9 @@ impl JffState {
             if let Some(element) = self.stats_overlay_for(output, false) {
                 frame.elements.insert(0, element);
             }
+            frame
+                .elements
+                .splice(0..0, self.damage_view.marks_of(output));
         }
         Ok(frame)
     }

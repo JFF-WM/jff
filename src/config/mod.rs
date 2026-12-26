@@ -381,6 +381,9 @@ pub enum Action {
     /// direct scanout and why not. While it is shown the window is composited, so direct
     /// scanout and tearing are off (it says so).
     ToggleStats,
+    /// Point out the parts of the screen that are drawn again, or stop it. Fullscreen windows
+    /// are composited while it is on.
+    ToggleDamageView,
     /// Freeze the process behind the focused window (the whole app, X11 apps too), or let it
     /// run again. A cgroup freeze when the app has a cgroup of its own, else `SIGSTOP` for its
     /// process tree. See `feature/freeze.rs`.

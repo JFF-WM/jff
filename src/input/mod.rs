@@ -1247,6 +1247,7 @@ impl JffState {
             }
             Action::ToggleShortcutsInhibit => self.toggle_shortcuts_inhibit(),
             Action::ToggleStats => self.toggle_stats(),
+            Action::ToggleDamageView => self.toggle_damage_view(),
             Action::ToggleFreeze => self.toggle_freeze_focused(),
             Action::TogglePointerHold => self.toggle_pointer_hold(),
             Action::ZoomIn => self.zoom_in(),
