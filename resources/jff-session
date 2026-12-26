@@ -9,7 +9,14 @@ export XDG_SESSION_DESKTOP=jff
 [ -f /etc/profile ] && . /etc/profile
 [ -f "$HOME/.profile" ] && . "$HOME/.profile"
 
-jff="$(dirname "$0")/jff"
+# An install in ~/.local/bin is often not in the PATH of a login manager.
+bindir="$(cd "$(dirname "$0")" && pwd)"
+case ":$PATH:" in
+*":$bindir:"*) ;;
+*) export PATH="$bindir:$PATH" ;;
+esac
+
+jff="$bindir/jff"
 [ -x "$jff" ] || jff=jff
 
 # Only start a new D-Bus session if NOT launched by a systemd-integrated DM like GDM

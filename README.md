@@ -24,12 +24,14 @@ Run it as your normal user, not with `sudo`. It installs to `~/.local` and only
 asks for your password to copy the session entry to `/usr/share/wayland-sessions`
 and to install the portal. If any build dependency is missing (including the Rust
 toolchain), it installs it with your distro's package manager: pacman, apt, dnf,
-zypper, xbps or apk. Run it again to update, builds are cached.
+zypper, xbps or apk. If your distro's Rust is too old, it gets a current one from
+<https://rustup.rs>. A part your distro has no packages for is left out, and it says
+which. Run it again to update, builds are cached.
 
 When it finishes, log out and pick **jff** in your login manager, or run `jff`
 from a TTY. If `~/.local/bin` is not in your `PATH`, it tells you.
 
-Leave a part out with `--no-jfshell`, `--no-settings`, `--no-portal` or
+Leave a part out with `--no-jfshell`, `--no-settings`, `--no-jfbg`, `--no-portal` or
 `--no-config`. `--ref NAME` builds a branch or tag. `sh install.sh --help` lists
 everything.
 
@@ -195,8 +197,10 @@ the prefix with `make install PREFIX=/opt/jff`. To remove it:
 
     sudo make uninstall
 
-Without root, `make install PREFIX=~/.local SESSIONDIR=~/.local/share/wayland-sessions`
-works too, but most login managers only read `/usr/share/wayland-sessions`.
+Without root this works too, but most login managers only read `/usr/share/wayland-sessions`:
+
+    make install PREFIX=~/.local SESSIONDIR=~/.local/share/wayland-sessions \
+        PROTOCOLSDIR=~/.local/share/wayland-protocols
 
 ## Configure
 

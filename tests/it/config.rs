@@ -655,6 +655,7 @@ fn the_starter_config_still_parses_when_the_directory_needs_escaping() {
 fn the_starter_config_has_the_placeholder_the_installer_relies_on() {
     assert!(jff_wm::config::STARTER_CONFIG.contains("@BINDIR@/jff-settings"));
     assert!(jff_wm::config::STARTER_CONFIG.contains("@BINDIR@/jfshell"));
+    assert!(jff_wm::config::STARTER_CONFIG.contains("@BINDIR@/jfbg"));
 }
 
 #[test]

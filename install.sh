@@ -16,8 +16,13 @@
 #   a starter config         ~/.config/jff/config.kdl, written by `jff --init-config`. A config
 #                            you already have is never touched.
 #
-# xwayland-satellite (runs X11 apps under jff) is installed with your package manager when it
-# is missing. Where the distro has no package for it, the script only warns.
+# What is missing to build and run them is installed with your package manager. When a part needs
+# something your distro has no package for, only that part is left out, and the script says so.
+# Programs jff can do without (xwayland-satellite for X11 apps, a terminal, the clipboard tool, the
+# GTK portal, FFmpeg) are installed too where the distro has them, or named in a warning.
+#
+# Rust: when the cargo you have is too old, a current one comes from https://rustup.rs into
+# ~/.cargo, next to the one of your distro. Your PATH is not changed.
 #
 # Run it as your normal user. It builds as you and asks for sudo only for the copy into a
 # directory you cannot write to. (Run as root it installs to /usr, but then cargo has to be on
@@ -110,7 +115,7 @@ pkg_for_distro() {
     make) echo "make" ;;
     cargo) echo "rust" ;;
     python3) echo "python" ;;
-    python-gi) echo "python-gobject" ;;
+    python-gi) echo "python-gobject python-cairo gtk4 libadwaita gtk4-layer-shell" ;;
     bash) echo "bash" ;;
     git) echo "git" ;;
     libseat) echo "seatd" ;;
@@ -124,7 +129,13 @@ pkg_for_distro() {
     dbus-1) echo "dbus" ;;
     gtk4) echo "gtk4" ;;
     libadwaita-1) echo "libadwaita" ;;
-    gtk4-layer-shell-0) echo "gtk4-layer-shell" ;;
+    python-venv) echo "python" ;;
+    libclang) echo "clang" ;;
+    libpipewire-0.3) echo "pipewire" ;;
+    ffmpeg) echo "ffmpeg" ;;
+    downloader) echo "curl" ;;
+    portal) echo "xdg-desktop-portal" ;;
+    portal-gtk) echo "xdg-desktop-portal-gtk" ;;
     *) echo "$dep" ;;
     esac
     ;;
@@ -133,9 +144,9 @@ pkg_for_distro() {
     cc) echo "build-essential" ;;
     pkg-config) echo "pkg-config" ;;
     make) echo "make" ;;
-    cargo) echo "cargo" ;;
+    cargo) echo "" ;;
     python3) echo "python3" ;;
-    python-gi) echo "python3-gi gir1.2-gtk-4.0" ;;
+    python-gi) echo "python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gtk4layershell-1.0" ;;
     bash) echo "bash" ;;
     git) echo "git" ;;
     libseat) echo "libseat-dev" ;;
@@ -150,8 +161,13 @@ pkg_for_distro() {
     dbus-1) echo "libdbus-1-dev" ;;
     gtk4) echo "libgtk-4-dev" ;;
     libadwaita-1) echo "libadwaita-1-dev" ;;
-    gtk4-layer-shell-0) echo "libgtk4-layer-shell-dev" ;;
-    xwayland-satellite) echo "" ;;
+    python-venv) echo "python3-venv" ;;
+    libclang) echo "clang libclang-dev" ;;
+    libpipewire-0.3) echo "libpipewire-0.3-dev" ;;
+    ffmpeg) echo "libavcodec-dev libavfilter-dev libavutil-dev libswscale-dev" ;;
+    downloader) echo "curl" ;;
+    portal) echo "xdg-desktop-portal" ;;
+    portal-gtk) echo "xdg-desktop-portal-gtk" ;;
     *) echo "$dep" ;;
     esac
     ;;
@@ -162,7 +178,7 @@ pkg_for_distro() {
     make) echo "make" ;;
     cargo) echo "cargo" ;;
     python3) echo "python3" ;;
-    python-gi) echo "python3-gobject gtk4" ;;
+    python-gi) echo "python3-gobject python3-cairo gtk4 libadwaita gtk4-layer-shell" ;;
     bash) echo "bash" ;;
     git) echo "git" ;;
     libseat) echo "libseat-devel" ;;
@@ -177,7 +193,13 @@ pkg_for_distro() {
     dbus-1) echo "dbus-devel" ;;
     gtk4) echo "gtk4-devel" ;;
     libadwaita-1) echo "libadwaita-devel" ;;
-    gtk4-layer-shell-0) echo "gtk4-layer-shell-devel" ;;
+    python-venv) echo "python3 python3-pip" ;;
+    libclang) echo "clang clang-devel" ;;
+    libpipewire-0.3) echo "pipewire-devel" ;;
+    ffmpeg) echo "pkgconfig(libavcodec) pkgconfig(libavfilter) pkgconfig(libavutil) pkgconfig(libswscale)" ;;
+    downloader) echo "curl" ;;
+    portal) echo "xdg-desktop-portal" ;;
+    portal-gtk) echo "xdg-desktop-portal-gtk" ;;
     *) echo "$dep" ;;
     esac
     ;;
@@ -188,7 +210,7 @@ pkg_for_distro() {
     make) echo "make" ;;
     cargo) echo "cargo" ;;
     python3) echo "python3" ;;
-    python-gi) echo "python3-gobject typelib-1_0-Gtk-4_0" ;;
+    python-gi) echo "python3-gobject python3-gobject-cairo python3-gobject-Gdk python3-pycairo typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 typelib-1_0-Gtk4LayerShell-1_0" ;;
     bash) echo "bash" ;;
     git) echo "git" ;;
     libseat) echo "libseat-devel" ;;
@@ -203,7 +225,13 @@ pkg_for_distro() {
     dbus-1) echo "dbus-1-devel" ;;
     gtk4) echo "gtk4-devel" ;;
     libadwaita-1) echo "libadwaita-devel" ;;
-    gtk4-layer-shell-0) echo "gtk4-layer-shell-devel" ;;
+    python-venv) echo "python3 python3-pip" ;;
+    libclang) echo "clang clang-devel" ;;
+    libpipewire-0.3) echo "pipewire-devel" ;;
+    ffmpeg) echo "pkgconfig(libavcodec) pkgconfig(libavfilter) pkgconfig(libavutil) pkgconfig(libswscale)" ;;
+    downloader) echo "curl" ;;
+    portal) echo "xdg-desktop-portal" ;;
+    portal-gtk) echo "xdg-desktop-portal-gtk" ;;
     *) echo "$dep" ;;
     esac
     ;;
@@ -214,7 +242,7 @@ pkg_for_distro() {
     make) echo "make" ;;
     cargo) echo "cargo" ;;
     python3) echo "python3" ;;
-    python-gi) echo "python3-gobject" ;;
+    python-gi) echo "python3-gobject python3-cairo gtk4 libadwaita gtk4-layer-shell" ;;
     bash) echo "bash" ;;
     git) echo "git" ;;
     libseat) echo "libseat-devel" ;;
@@ -228,7 +256,13 @@ pkg_for_distro() {
     dbus-1) echo "dbus-devel" ;;
     gtk4) echo "gtk4-devel" ;;
     libadwaita-1) echo "libadwaita-devel" ;;
-    gtk4-layer-shell-0) echo "gtk4-layer-shell-devel" ;;
+    python-venv) echo "python3 python3-pip" ;;
+    libclang) echo "clang libclang" ;;
+    libpipewire-0.3) echo "pipewire-devel" ;;
+    ffmpeg) echo "ffmpeg-devel" ;;
+    downloader) echo "curl" ;;
+    portal) echo "xdg-desktop-portal" ;;
+    portal-gtk) echo "xdg-desktop-portal-gtk" ;;
     *) echo "$dep" ;;
     esac
     ;;
@@ -239,7 +273,7 @@ pkg_for_distro() {
     make) echo "make" ;;
     cargo) echo "cargo" ;;
     python3) echo "python3" ;;
-    python-gi) echo "py3-gobject3" ;;
+    python-gi) echo "py3-gobject3 py3-cairo gtk4.0 libadwaita gtk4-layer-shell" ;;
     bash) echo "bash" ;;
     git) echo "git" ;;
     libseat) echo "seatd-dev" ;;
@@ -253,58 +287,91 @@ pkg_for_distro() {
     dbus-1) echo "dbus-dev" ;;
     gtk4) echo "gtk4.0-dev" ;;
     libadwaita-1) echo "libadwaita-dev" ;;
-    gtk4-layer-shell-0) echo "gtk4-layer-shell-dev" ;;
-    xwayland-satellite) echo "" ;;
+    python-venv) echo "python3 py3-pip" ;;
+    libclang) echo "clang-dev" ;;
+    libpipewire-0.3) echo "pipewire-dev" ;;
+    ffmpeg) echo "ffmpeg-dev" ;;
+    downloader) echo "curl" ;;
+    portal) echo "xdg-desktop-portal" ;;
+    portal-gtk) echo "xdg-desktop-portal-gtk" ;;
     *) echo "$dep" ;;
     esac
     ;;
-  *)
-    case $dep in
-    xwayland-satellite) echo "" ;;
-    *) echo "$dep" ;;
-    esac
-    ;;
+  *) echo "$dep" ;;
   esac
 }
 
-run_pkg_manager() {
-  pkgs=$1
-  if [ "$(id -u)" -eq 0 ]; then
-    PM_PREFIX=""
+become_root_for_packages() {
+  PM_PREFIX=""
+  [ "$(id -u)" -ne 0 ] || return 0
+  have sudo || die "missing packages ($*) require root privileges, and sudo is not installed"
+  if [ -t 0 ]; then
+    sudo -v || die "sudo authentication failed"
+  elif sudo -n true 2>/dev/null; then
+    :
+  elif [ -r /dev/tty ]; then
+    sudo -v </dev/tty || die "sudo authentication failed"
   else
-    have sudo || die "missing packages ($pkgs) require root privileges, and sudo is not installed"
-    if [ -t 0 ]; then
-      sudo -v || die "sudo authentication failed"
-    elif [ -r /dev/tty ]; then
-      sudo -v </dev/tty || die "sudo authentication failed"
-    else
-      die "sudo requires a password, but no /dev/tty is available"
-    fi
-    PM_PREFIX="sudo"
+    die "sudo requires a password, but no /dev/tty is available"
   fi
+  PM_PREFIX="sudo"
+}
 
-  if have pacman; then
-    # shellcheck disable=SC2086
-    $PM_PREFIX pacman -S --needed --noconfirm $pkgs
-  elif have apt-get; then
-    $PM_PREFIX apt-get update
-    # shellcheck disable=SC2086
-    $PM_PREFIX apt-get install -y $pkgs
-  elif have dnf; then
-    # shellcheck disable=SC2086
-    $PM_PREFIX dnf install -y $pkgs
-  elif have zypper; then
-    # shellcheck disable=SC2086
-    $PM_PREFIX zypper install -y $pkgs
-  elif have xbps-install; then
-    # shellcheck disable=SC2086
-    $PM_PREFIX xbps-install -Sy $pkgs
-  elif have apk; then
-    # shellcheck disable=SC2086
-    $PM_PREFIX apk add $pkgs
-  else
-    die "unsupported package manager; install these packages manually: $pkgs"
-  fi
+find_pkg_manager() {
+  for PM in pacman apt-get dnf zypper xbps-install apk; do
+    have "$PM" && return 0
+  done
+  PM=""
+  return 1
+}
+
+# One unknown name makes a package manager refuse the whole list, so every name is tried first.
+pkg_available() {
+  case $PM in
+  pacman) pacman -Sp "$1" ;;
+  apt-get) apt-get install -s "$1" ;;
+  dnf) [ -n "$($PM_PREFIX dnf -q repoquery --whatprovides "$1" 2>/dev/null)" ] ;;
+  zypper) $PM_PREFIX zypper --non-interactive install --dry-run "$1" ;;
+  xbps-install) xbps-query -R "$1" ;;
+  apk) $PM_PREFIX apk add --simulate "$1" ;;
+  esac >/dev/null 2>&1 </dev/null
+}
+
+run_pkg_manager() {
+  case $PM in
+  pacman) $PM_PREFIX pacman -S --needed --noconfirm "$@" ;;
+  apt-get) $PM_PREFIX apt-get install -y "$@" ;;
+  dnf) $PM_PREFIX dnf install -y "$@" ;;
+  zypper) $PM_PREFIX zypper --non-interactive install "$@" ;;
+  xbps-install) $PM_PREFIX xbps-install -y "$@" ;;
+  apk) $PM_PREFIX apk add "$@" ;;
+  esac
+}
+
+install_packages() {
+  find_pkg_manager || {
+    warn "unsupported package manager, install these yourself: $*"
+    return 1
+  }
+  become_root_for_packages "$@"
+  case $PM in
+  apt-get) $PM_PREFIX apt-get update || warn "apt-get update failed" ;;
+  xbps-install) $PM_PREFIX xbps-install -S || warn "xbps-install -S failed" ;;
+  apk) $PM_PREFIX apk update || warn "apk update failed" ;;
+  esac
+  known=""
+  unknown=""
+  for p in "$@"; do
+    if pkg_available "$p"; then known="$known $p"; else unknown="$unknown $p"; fi
+  done
+  [ -z "$unknown" ] || warn "no package on $DISTRO_ID for:$unknown"
+  [ -n "$known" ] || return 1
+  # shellcheck disable=SC2086
+  run_pkg_manager $known || {
+    warn "installing the packages failed"
+    [ "$PM" != pacman ] || warn "a 404 above means an old package list: run \`sudo pacman -Syu\` first"
+    return 1
+  }
 }
 
 add_missing_pkg() {
@@ -315,100 +382,191 @@ add_missing_pkg() {
   esac
 }
 
-add_missing() {
+# need PART REASON DEP: PART (core, jff-settings, ...) cannot be built or run without DEP.
+need() {
+  case " $UNMET " in
+  *" $1 "*) ;;
+  *) UNMET="${UNMET:+$UNMET }$1" ;;
+  esac
   MISSING_REASONS="$MISSING_REASONS
-  - $1"
-  for p in $(pkg_for_distro "$2"); do add_missing_pkg "$p"; done
+  - $2 ($1)"
+  for p in $(pkg_for_distro "$3"); do add_missing_pkg "$p"; done
+}
+
+need_lib() {
+  part=$1
+  shift
+  for lib in "$@"; do
+    pkg-config --exists "$lib" 2>/dev/null || need "$part" "library/headers $lib" "$lib"
+  done
+}
+
+# bindgen loads libclang while the portal is built.
+have_libclang() {
+  [ -z "${LIBCLANG_PATH:-}" ] || return 0
+  for f in /usr/lib/libclang*.so* /usr/lib64/libclang*.so* /usr/lib/*/libclang*.so* \
+    /usr/lib/llvm*/lib*/libclang*.so* /usr/lib64/llvm*/lib*/libclang*.so*; do
+    case $f in
+    *libclang-cpp*) ;;
+    *) [ ! -e "$f" ] || return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# The python jfshell is started with. A pyenv or conda python3 does not see the GTK bindings of
+# the distro, so the system one is tried too.
+JFSHELL_IMPORTS='import sys, gi, cairo
+assert sys.version_info >= (3, 12)
+for name, version in ("Gtk", "4.0"), ("Adw", "1"), ("Gtk4LayerShell", "1.0"):
+    gi.require_version(name, version)'
+find_python() {
+  for PYTHON in python3 /usr/bin/python3; do
+    "$PYTHON" -c "$JFSHELL_IMPORTS" >/dev/null 2>&1 && return 0
+  done
+  PYTHON=python3
+  return 1
 }
 
 collect_missing_deps() {
   MISSING_REASONS=""
   MISSING_PKGS=""
+  UNMET=""
 
-  for tool in git pkg-config; do
-    have "$tool" || add_missing "missing command: $tool" "$tool"
+  for tool in git pkg-config make; do
+    have "$tool" || need core "command $tool" "$tool"
   done
-
-  if ! have xwayland-satellite && [ -n "$(pkg_for_distro xwayland-satellite)" ]; then
-    add_missing "missing command: xwayland-satellite (runs X11 apps under jff)" xwayland-satellite
-  fi
-
-  if ! have cargo && [ -f "${HOME:-/nonexistent}/.cargo/env" ]; then
-    . "$HOME/.cargo/env"
-  fi
+  if ! have cc; then need core "a C compiler (cc)" cc; fi
+  load_cargo_env
   if ! have cargo && ! have rustup; then
-    add_missing "missing command: cargo (Rust toolchain)" cargo
+    if [ -n "$(pkg_for_distro cargo)" ]; then
+      need core "command cargo (Rust)" cargo
+    elif ! have curl && ! have wget; then
+      need core "curl or wget (to get Rust)" downloader
+    fi
   fi
+  need_lib core libseat libinput libudev gbm egl xkbcommon wayland-server libdrm pixman-1 dbus-1
 
-  if ! have cc && ! have gcc && ! have clang; then
-    add_missing "missing C compiler (cc/gcc/clang)" cc
-  fi
+  if [ "$DO_SETTINGS" -eq 1 ]; then need_lib jff-settings gtk4 libadwaita-1; fi
 
   if [ "$DO_JFSHELL" -eq 1 ]; then
-    for tool in make python3; do
-      have "$tool" || add_missing "missing command: $tool" "$tool"
-    done
-    if have python3 && ! python3 -c 'import gi' >/dev/null 2>&1; then
-      add_missing "missing python module: gi (PyGObject)" python-gi
+    if ! have python3; then
+      need jfshell "command python3" python3
+      need jfshell "python modules for GTK 4" python-gi
+      need jfshell "python module venv" python-venv
+    else
+      find_python || need jfshell "python 3.12 with gi, cairo, Gtk 4, Adw and Gtk4LayerShell" python-gi
+      "$PYTHON" -c 'import venv, ensurepip' >/dev/null 2>&1 ||
+        need jfshell "python module venv" python-venv
     fi
   fi
 
-  if [ "$DO_JFBG" -eq 1 ]; then
-    have make || add_missing "missing command: make" make
-  fi
-
-  if [ "$DO_PORTAL" -eq 1 ] && ! have bash; then
-    add_missing "missing command: bash" bash
-  fi
-
-  if have pkg-config; then
-    REQUIRED_LIBS="libseat libinput libudev gbm egl xkbcommon wayland-server libdrm pixman-1 dbus-1"
-    if [ "$DO_SETTINGS" -eq 1 ]; then
-      REQUIRED_LIBS="$REQUIRED_LIBS gtk4 libadwaita-1"
-    fi
-    if [ "$DO_JFSHELL" -eq 1 ]; then
-      REQUIRED_LIBS="$REQUIRED_LIBS gtk4 gtk4-layer-shell-0"
-    fi
-
-    for lib in $REQUIRED_LIBS; do
-      pkg-config --exists "$lib" 2>/dev/null || add_missing "missing library/headers: $lib" "$lib"
-    done
+  if [ "$DO_PORTAL" -eq 1 ]; then
+    have bash || need xdg-desktop-portal-jff "command bash" bash
+    need_lib xdg-desktop-portal-jff libpipewire-0.3 xkbcommon
+    have_libclang || need xdg-desktop-portal-jff "libclang" libclang
   fi
 }
 
-# Distros whose repos have no xwayland-satellite package get a warning instead of a failed
-# install: the package manager would reject the whole batch of missing packages.
-warn_xwayland_satellite() {
-  have xwayland-satellite && return 0
-  [ -z "$(pkg_for_distro xwayland-satellite)" ] || return 0
-  warn "xwayland-satellite is not packaged for $DISTRO_ID: install it yourself (https://github.com/Supreeeme/xwayland-satellite) or X11 apps will not run under jff"
+# want WHAT IT IS FOR, DEP: nice to have, never a reason to stop.
+want() {
+  OPTIONAL="$OPTIONAL
+  - $1"
+  for p in $(pkg_for_distro "$2"); do add_missing_pkg "$p"; done
+}
+
+collect_optional_deps() {
+  OPTIONAL=""
+  MISSING_PKGS=""
+  have xwayland-satellite || want "xwayland-satellite: X11 apps" xwayland-satellite
+  if [ -z "${JFF_TERMINAL:-}${TERMINAL:-}" ] && ! have alacritty; then
+    want "alacritty: the terminal of the default keybinds (or set TERMINAL)" alacritty
+  fi
+  have wl-copy || want "wl-clipboard: screenshots to the clipboard" wl-clipboard
+  have fc-match || want "fontconfig: fonts of the overview and messages" fontconfig
+  pkg-config --exists libavcodec libavfilter libavutil libswscale 2>/dev/null ||
+    want "FFmpeg headers: window-stream and phone-cast" ffmpeg
+  [ -e /usr/share/dbus-1/services/org.freedesktop.portal.Desktop.service ] ||
+    want "xdg-desktop-portal: screen sharing and file dialogs" portal
+  [ -e /usr/share/xdg-desktop-portal/portals/gtk.portal ] ||
+    want "xdg-desktop-portal-gtk: file dialogs" portal-gtk
+}
+
+load_cargo_env() {
+  if ! have cargo && [ -f "${HOME:-/nonexistent}/.cargo/env" ]; then
+    . "$HOME/.cargo/env"
+  fi
+}
+
+# The newest Rust any of the repos asks for (the kdl crate). Raise it with them.
+RUST_MIN=95
+
+rust_is_new_enough() {
+  have cargo || return 1
+  minor=$(cargo --version 2>/dev/null | sed -n 's/^cargo 1\.\([0-9]*\).*/\1/p')
+  [ "${minor:-0}" -ge "$RUST_MIN" ]
 }
 
 ensure_rust_toolchain() {
-  if ! have cargo && [ -f "${HOME:-/nonexistent}/.cargo/env" ]; then
-    . "$HOME/.cargo/env"
+  load_cargo_env
+  rust_is_new_enough && return 0
+  if ! have rustup; then
+    say "getting Rust from https://rustup.rs, 1.$RUST_MIN or newer is needed"
+    tmp=$(mktemp) || return 1
+    if have curl; then
+      curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$tmp" || return 1
+    elif have wget; then
+      wget -qO "$tmp" https://sh.rustup.rs || return 1
+    else
+      warn "curl or wget is needed to get Rust"
+      return 1
+    fi
+    RUSTUP_INIT_SKIP_PATH_CHECK=yes sh "$tmp" -y --profile minimal --no-modify-path </dev/null || return 1
+    rm -f "$tmp"
+    PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+    export PATH
+  else
+    say "updating Rust, 1.$RUST_MIN or newer is needed"
+    rustup toolchain install stable --profile minimal || return 1
   fi
-  have cargo || die "cargo is needed (install your distro's rust/cargo package or https://rustup.rs). Run as your normal user, not sudo."
-  if have rustup && ! rustup show active-toolchain >/dev/null 2>&1; then
-    say "configuring default rustup toolchain (stable)"
-    rustup toolchain install stable --profile minimal >/dev/null 2>&1 || true
-    rustup default stable || return 1
-  fi
+  RUSTUP_TOOLCHAIN=stable
+  export RUSTUP_TOOLCHAIN
+  rust_is_new_enough
+}
+
+drop_part() {
+  warn "leaving $1 out, it needs what is listed above"
+  FAILED="$FAILED $1"
 }
 
 ensure_dependencies() {
   detect_distro
-  for pass in 1 2; do
-    collect_missing_deps
-    [ -n "$MISSING_PKGS" ] || return 0
-    if [ "$pass" -eq 2 ]; then
-      die "still missing dependencies after package installation:$MISSING_REASONS
-(packages: $MISSING_PKGS)"
-    fi
-    printf '%binstalling missing system packages on %s:%b%s\n' \
+  collect_missing_deps
+  if [ -n "$UNMET" ]; then
+    printf '%binstalling what is missing on %s:%b%s\n' \
       "$C_BOLD" "$DISTRO_ID" "$C_OFF" "$MISSING_REASONS"
-    run_pkg_manager "$MISSING_PKGS"
-  done
+    # shellcheck disable=SC2086
+    [ -z "$MISSING_PKGS" ] || install_packages $MISSING_PKGS || true
+    collect_missing_deps
+    [ -z "$UNMET" ] || warn "still missing:$MISSING_REASONS"
+    for part in $UNMET; do
+      case $part in
+      core) die "jff cannot be built without the above, install it and run this again" ;;
+      jff-settings) DO_SETTINGS=0 ;;
+      jfshell) DO_JFSHELL=0 ;;
+      xdg-desktop-portal-jff) DO_PORTAL=0 ;;
+      esac
+      drop_part "$part"
+    done
+  fi
+
+  collect_optional_deps
+  [ -n "$OPTIONAL" ] || return 0
+  say "also useful, installed where $DISTRO_ID has them:$OPTIONAL"
+  # shellcheck disable=SC2086
+  install_packages $MISSING_PKGS || true
+  collect_optional_deps
+  [ -z "$OPTIONAL" ] || warn "not installed, jff runs without:$OPTIONAL"
 }
 
 dir_needs_root() {
@@ -451,11 +609,12 @@ ensure_sudo() {
 run_make_install() {
   repo=$1
   prefix=$2
+  shift 2
   if needs_root "$prefix"; then
     ensure_sudo "$prefix" || return 1
-    (cd "$repo" && sudo make install PREFIX="$prefix")
+    (cd "$repo" && sudo make install PREFIX="$prefix" "$@")
   else
-    (cd "$repo" && make install PREFIX="$prefix")
+    (cd "$repo" && make install PREFIX="$prefix" "$@")
   fi
 }
 
@@ -493,8 +652,8 @@ install_jff_make() {
     run_make_install "$JFF_SRC" "$PREFIX" || return 1
     return 0
   fi
-  (cd "$JFF_SRC" && make install PREFIX="$PREFIX" SESSIONDIR="$PREFIX/share/wayland-sessions") ||
-    return 1
+  (cd "$JFF_SRC" && make install PREFIX="$PREFIX" SESSIONDIR="$PREFIX/share/wayland-sessions" \
+    PROTOCOLSDIR="$PREFIX/share/wayland-protocols") || return 1
   if [ -f "$JFF_SRC/resources/jff.desktop.in" ]; then
     ensure_sudo "$sessions" || return 1
     tmp=$(mktemp) || return 1
@@ -529,16 +688,32 @@ install_settings() {
   (cd "$REPO_DIR" && cargo build --release) || return 1
   step run_install_file "$BINDIR" -Dm755 "$REPO_DIR/target/release/jff-settings" "$BINDIR/jff-settings" ||
     return 1
+  tmp=$(mktemp) || return 1
+  cat >"$tmp" <<EOT
+[Desktop Entry]
+Type=Application
+Name=jff Settings
+Comment=Edit the jff compositor configuration
+Exec=$BINDIR/jff-settings
+Icon=preferences-system
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=jff;compositor;wayland;config;
+EOT
+  apps="$PREFIX/share/applications"
+  step run_install_file "$apps" -Dm644 "$tmp" "$apps/dev.jff.Settings.desktop" || return 1
+  rm -f "$tmp"
 }
 
 install_jfshell() {
   fetch_repo jfshell || return 1
-  run_make_install "$REPO_DIR" "$PREFIX" || return 1
+  run_make_install "$REPO_DIR" "$PREFIX" PYTHON="$PYTHON" || return 1
 }
 
 # jfbg's Makefile runs the build and the wallpaper copy (~/.config/jff/fav.png) as the current
 # user and puts `sudo` only in front of the copy of the binary, so it is not run through
 # run_make_install, which would run all of make as root. SUDO is emptied when no root is needed.
+# A fav.png that is already there may be your own picture, so the default one then stays in the cache.
 install_jfbg() {
   fetch_repo jfbg || return 1
   say "building jfbg"
@@ -548,7 +723,10 @@ install_jfbg() {
   else
     jfbg_sudo=""
   fi
-  (cd "$REPO_DIR" && make install PREFIX="$PREFIX" SUDO="$jfbg_sudo") || return 1
+  wallpaper_dir="$HOME/.config/jff"
+  [ ! -e "$wallpaper_dir/fav.png" ] || wallpaper_dir="$CACHE/default-wallpaper"
+  (cd "$REPO_DIR" && make install PREFIX="$PREFIX" SUDO="$jfbg_sudo" CONFIGDIR="$wallpaper_dir") ||
+    return 1
 }
 
 install_portal() {
@@ -626,7 +804,9 @@ main() {
   JFF_SRC=""
 
   GIT_TERMINAL_PROMPT=0
-  export GIT_TERMINAL_PROMPT
+  # Each repo installs from its own target/, whatever your cargo config says.
+  CARGO_TARGET_DIR=target
+  export GIT_TERMINAL_PROMPT CARGO_TARGET_DIR
 
   if [ -f "$0" ]; then
     here=$(cd "$(dirname "$0")" && pwd)
@@ -636,8 +816,7 @@ main() {
   fi
 
   ensure_dependencies
-  warn_xwayland_satellite
-  ensure_rust_toolchain
+  ensure_rust_toolchain || die "Rust 1.$RUST_MIN or newer is needed, see https://rustup.rs"
   ensure_sudo "$PREFIX" || die "sudo did not work"
 
   say "installing to $PREFIX (repos and builds in $CACHE)"
@@ -667,11 +846,24 @@ main() {
   [ -z "$DONE" ] || say "installed:$DONE"
   case ":$PATH:" in
   *":$BINDIR:"*) ;;
-  *) warn "$BINDIR is not in your PATH" ;;
+  *) warn "$BINDIR is not in your PATH, so your shell does not find jff (a jff session does)" ;;
   esac
+  other=$(command -v jff || true)
+  if [ -n "$other" ] && [ "$other" != "$BINDIR/jff" ]; then
+    warn "$other is another jff and comes first in your PATH"
+  fi
+  # logind and elogind both make this directory.
+  if [ ! -d /run/systemd/seats ] && [ ! -S /run/seatd.sock ]; then
+    warn "no logind or seatd is running, jff needs one of them to start from a login manager or TTY"
+  fi
   if [ -n "$FAILED" ]; then
     warn "not installed:$FAILED (the messages above say why; run again to retry, builds are cached)"
     exit 1
+  fi
+  if [ -n "${JFF_SOCKET:-}" ]; then
+    say "\`jff msg restart\` starts the new jff in this session"
+  else
+    say "log out and pick jff in your login manager, or run $BINDIR/jff-session from a TTY"
   fi
 }
 
