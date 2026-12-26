@@ -399,6 +399,7 @@ impl JffState {
     pub fn remove_output(&mut self, output: &Output) {
         crate::zone!("remove_output");
         self.outputs.retain(|o| o != output);
+        self.open_on.forget(&output.name());
         // Panels on a monitor that's gone have nowhere to be: tell them to quit (or move).
         for layer in smithay::desktop::layer_map_for_output(output).layers() {
             layer.layer_surface().send_close();

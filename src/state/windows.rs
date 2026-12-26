@@ -162,6 +162,9 @@ impl JffState {
             // The rule's opacity is not about placement: a window that opens maximized has it too.
             let dialog = toplevel.parent().is_some() || self.dialog_toplevels.contains(root);
             self.apply_rule_look(root, dialog, false);
+            if self.open_on_output(root).is_some() {
+                return; // it was put there with its first configure
+            }
             // An app that asks to be maximized before its first buffer (GTK apps that remember
             // their last state, Nautilus among them) is not floating here, but a container with
             // the keyboard still takes it in.
@@ -223,6 +226,19 @@ impl JffState {
         // The zone has a monitor already.
         if let (true, Some(rule)) = (zoned, rule.as_mut()) {
             rule.output = None;
+        }
+        // `open-on` comes before the rules, `restore-apps` and the containers.
+        let launched = self
+            .open_on_output(root)
+            .filter(|_| !zoned && restored.is_none());
+        if let Some(output) = launched {
+            let there = WindowRule {
+                output: Some(crate::config::RuleOutput::Named(output.name())),
+                maximized: (!dialog && self.config.maximize_new_windows()).then_some(true),
+                ..WindowRule::default()
+            };
+            self.apply_window_rule(root, &toplevel, &there, parent.as_ref(), dialog);
+            return;
         }
         // `restore-apps`: a window of an app from the last session goes where that session had
         // it, the monitor and the workspace, before the rest is decided (a container only takes
@@ -952,25 +968,28 @@ impl JffState {
         self.set_mode(surface, target);
     }
 
-    /// xdg-shell version 8: put a window that is about to open on the monitor its app asked for.
-    /// What places it later, a rule or `restore-apps`, still moves it.
+    /// Put a window that is about to open on the monitor of its `open-on`, or the one its app asked
+    /// for (xdg-shell version 8). A rule or `restore-apps` can still move the latter.
     pub(crate) fn open_on_initial_output(&mut self, toplevel: &ToplevelSurface) {
         let root = toplevel.wl_surface();
         let wanted = with_states(root, |states| {
             let role = states.data_map.get::<XdgToplevelSurfaceData>()?;
             role.lock().ok()?.initial_output.take()
         });
-        let output = match wanted {
-            None => return,
-            Some(InitialOutput::Output(output)) => Output::from_resource(&output),
-            Some(InitialOutput::Pointer(pointer)) if pointer.is_alive() => self.output_at_pointer(),
-            Some(InitialOutput::Pointer(_)) => None,
+        let output = match (self.open_on_output(root), wanted) {
+            (Some(output), _) => Some(output),
+            (None, None) => return,
+            (None, Some(InitialOutput::Output(output))) => Output::from_resource(&output),
+            (None, Some(InitialOutput::Pointer(pointer))) if pointer.is_alive() => {
+                self.output_at_pointer()
+            }
+            (None, Some(InitialOutput::Pointer(_))) => None,
         };
         // It may be gone by now.
         let Some(output) = output.filter(|output| self.outputs.contains(output)) else {
             return;
         };
-        tracing::info!("the app wants its window on {}", output.name());
+        tracing::info!("the window opens on {}", output.name());
         let Some(monitor) = self.move_to_output(toplevel, &output) else {
             return;
         };

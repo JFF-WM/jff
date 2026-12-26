@@ -1540,3 +1540,42 @@ fn window_stream_commands_are_parsed() {
         assert!(COMMANDS.contains(command));
     }
 }
+
+#[test]
+fn open_on_takes_a_monitor_and_a_mark() {
+    assert_eq!(
+        parse_request("open-on TRANSIENT-0 SteamGameId=570"),
+        Ok(Request::OpenOn(
+            "TRANSIENT-0".into(),
+            Some("SteamGameId=570".into())
+        ))
+    );
+    assert_eq!(
+        parse_request("open-on DP-1 off"),
+        Ok(Request::OpenOn("DP-1".into(), None))
+    );
+    for line in [
+        "open-on",
+        "open-on DP-1",
+        "open-on DP-1 game",
+        "open-on DP-1 A=",
+        "open-on DP-1 1A=2",
+        "open-on DP-1 A=1 B=2",
+    ] {
+        assert!(parse_request(line).is_err(), "{line}");
+    }
+    assert!(COMMANDS.contains("open-on"));
+}
+
+#[test]
+fn open_on_reads_the_environment_whole() {
+    let mut marks = jff_wm::feature::open_on::OpenOn::default();
+    marks.add("A", "GAME=1").unwrap();
+    marks.add("B", "SteamGameId=570").unwrap();
+    assert_eq!(marks.monitor(b"HOME=/\0SteamGameId=570\0"), Some("B"));
+    assert_eq!(marks.monitor(b"SteamGameId=5700\0XGAME=1\0"), None);
+    marks.add("B", "GAME=1").unwrap(); // moved
+    assert_eq!(marks.monitor(b"GAME=1\0"), Some("B"));
+    marks.forget("B");
+    assert_eq!(marks.monitor(b"GAME=1\0SteamGameId=570\0"), None);
+}

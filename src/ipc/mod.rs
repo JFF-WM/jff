@@ -89,6 +89,7 @@
 //! output on|off|toggle MONITOR  take a monitor out of jff or bring it back: `off` is `output "NAME" { off }` of the config at runtime, the monitor goes dark and leaves the layout, its windows move to the others, and only `output on` lights it again (`dpms off` only powers a panel down and keeps its place, any input wakes it). MONITOR is an output name as `outputs` lists it, or a connected monitor that is off. It lasts until `reload-config`, which puts the config file's `off` back. Switching off the only lit monitor is refused. Reply `{"ok":true,"name":"DP-1","enabled":false}`. Only on a monitor jff drives directly
 //! output create [WxH]        make a virtual monitor (a transient output, 1920x1080 without a size) that stays until `output remove`, reply `{"ok":true,"output":"TRANSIENT-0","width":1920,"height":1080}`
 //! output remove NAME         remove a virtual monitor `output create` made, its windows move to the other monitors
+//! open-on MONITOR NAME=VALUE  the windows of every program with that in its environment open on MONITOR, until the monitor is gone or `open-on MONITOR off`, reply `{"ok":true}`. It comes before the window rules. Start a program with a mark of its own (`MARK=1 game`) and what it starts opens there too, X11 apps as well
 //! output-scale MONITOR [SCALE]  the scale of a monitor (0.25 to 10): read it, or set it, reply `{"ok":true,"output":"DP-1","scale":1.5}`. Only the picture is drawn again at the new scale: the monitor is not lit again (no blink, nothing leaves it) and windows and panels are fitted to the new size. It is the `scale` of `output "NAME" { }` at runtime, so it lasts until the config is reloaded (put it in the config to keep it)
 //! theme                      the colours of the `theme` block of the config, for programs that draw like jff
 //! hotkeys                    the global hotkeys clients bound (xx-hotkey-v1): who, which trigger, whether it is held
@@ -896,6 +897,9 @@ pub enum Request {
     OutputCreate(Option<(i32, i32)>),
     /// `output remove NAME`: end a transient output `output create` made.
     OutputRemove(String),
+    /// `open-on MONITOR NAME=VALUE|off`: where the windows of the programs with that in their
+    /// environment open.
+    OpenOn(String, Option<String>),
     /// `output-scale MONITOR [SCALE]`: read or set the scale of a lit monitor, without lighting it again.
     /// The scale is in 1/120, as the config keeps it (an `f64` is no `Eq`).
     OutputScale(String, Option<u32>),
@@ -1194,7 +1198,7 @@ pub(crate) fn parse_window_fps(words: &[&str]) -> Result<Request, String> {
 
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
-     output, minimize, unminimize, show-desktop, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, move-to-container, container-with, leave-container, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
+     output, open-on, minimize, unminimize, show-desktop, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, move-to-container, container-with, leave-container, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
      screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, type-key-only, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, pick-list, pick-list-step, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, toggle-damage-view, hwga, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
@@ -1482,6 +1486,13 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             return Ok(Request::OutputCreate(Some(parse_output_size(size)?)));
         }
         ("output", ["remove", name]) => return Ok(Request::OutputRemove(name.to_string())),
+        ("open-on", [monitor, "off"]) => return Ok(Request::OpenOn(monitor.to_string(), None)),
+        ("open-on", [monitor, mark]) if crate::feature::open_on::is_mark(mark) => {
+            return Ok(Request::OpenOn(monitor.to_string(), Some(mark.to_string())));
+        }
+        ("open-on", _) => {
+            return Err("open-on takes MONITOR and NAME=VALUE or off".to_string());
+        }
         ("output", [op @ ("on" | "off" | "toggle"), monitor]) => {
             let op = match *op {
                 "on" => OutputOp::On,
@@ -1495,7 +1506,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 "output needs on|off|toggle MONITOR, create [WxH] or remove NAME".to_string(),
             );
         }
-        ("output-scale", [name]) => return Ok(Request::OutputScale(name.to_string(), None)),
+        ("open-on, output-scale", [name]) => return Ok(Request::OutputScale(name.to_string(), None)),
         ("output-scale", [name, value]) => {
             let scale: f64 = value
                 .parse()
@@ -2505,6 +2516,16 @@ impl JffState {
                     "{{\"ok\":true,\"output\":{},\"scale\":{scale}}}\n",
                     json_str(&name),
                 ))
+            }
+            Request::OpenOn(monitor, mark) => {
+                if self.outputs.iter().all(|output| output.name() != monitor) {
+                    return Err(format!("no monitor {monitor:?}"));
+                }
+                match mark {
+                    Some(mark) => self.open_on.add(&monitor, &mark)?,
+                    None => self.open_on.forget(&monitor),
+                }
+                Ok("{\"ok\":true}\n".to_string())
             }
             Request::OutputRemove(name) => {
                 self.remove_manual_transient_output(&name)?;
@@ -4347,6 +4368,10 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             (
                 "pointer-stream",
                 "keep the connection open for many pointer requests (remote mouse)",
+            ),
+            (
+                "open-on MONITOR NAME=VALUE",
+                "open the windows of programs with that in their environment there",
             ),
             (
                 "output-scale MONITOR [SCALE]",

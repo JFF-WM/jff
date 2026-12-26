@@ -22,6 +22,7 @@ const IO_TIMEOUT: Duration = Duration::from_millis(250);
 const LOCAL_CLIENT_PID: u32 = 2;
 /// Predefined atoms of the core protocol.
 const ATOM_WM_NAME: u32 = 39;
+const ATOM_WM_CLASS: u32 = 67;
 
 /// The X11 window with the keyboard and the process behind it.
 #[derive(Debug, Clone)]
@@ -79,6 +80,33 @@ pub fn main_window(display: &str) -> Result<FocusedX11, String> {
         .ok_or("the X server could not say which process owns the window")?;
     let title = x.title_of(window)?;
     Ok(FocusedX11 { window, pid, title })
+}
+
+/// The top-level windows of `display` with the class `app_id` and the title `title`, each with the
+/// process behind it. Windows of several programs can look the same.
+pub fn windows_named(display: &str, app_id: &str, title: &str) -> Result<Vec<(u32, u32)>, String> {
+    let mut x = Conn::open(display)?;
+    let xres = x
+        .query_extension("X-Resource")?
+        .ok_or("the X server has no X-Resource extension")?;
+    let mut found = Vec::new();
+    for window in x.children_of(x.root)? {
+        // A window can go away in the meantime: an X11 error, the next one may still do.
+        let Ok(class) = x.property(window, ATOM_WM_CLASS) else {
+            continue;
+        };
+        // The instance and the class, each with a zero after it.
+        if class
+            .split(|b| *b == 0)
+            .any(|name| name == app_id.as_bytes())
+            && x.title_of(window).is_ok_and(|its| its == title)
+        {
+            if let Ok(Some(pid)) = x.client_pid(xres, window) {
+                found.push((window, pid));
+            }
+        }
+    }
+    Ok(found)
 }
 
 struct Conn {
