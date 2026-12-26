@@ -645,6 +645,8 @@ impl Tty {
             last_vblank: None,
             drawn_at: None,
             game: Default::default(),
+            turns: Default::default(),
+            turn_armed: Default::default(),
             async_flip: false,
             gamma: None,
             client_gamma: None,

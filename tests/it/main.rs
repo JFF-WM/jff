@@ -33,6 +33,7 @@ mod desk_container;
 mod edid;
 mod emoji_usage;
 mod frame_clock;
+mod frame_pace;
 mod frame_policy;
 mod frame_rate;
 mod gamut;

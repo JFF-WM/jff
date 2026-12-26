@@ -797,7 +797,7 @@ impl JffState {
             if covered && behind {
                 continue;
             }
-            behind = true;
+            let on_top = !std::mem::replace(&mut behind, true);
             // `fps-limit` / `window-fps`: the callback waits for its turn on the window's
             // own grid. Not consumed here, so a later cycle of the monitor sends it. A window
             // that waits for no callback has no turn: held back, it would keep the monitor
@@ -806,6 +806,12 @@ impl JffState {
                 if !waits_for_callback(&entry.window) || !entry.fps_gate.admit(time, hz) {
                     continue;
                 }
+            } else if covered
+                && on_top
+                && waits_for_callback(&entry.window)
+                && self.hold_turn(output, time)
+            {
+                continue;
             }
             entry
                 .window

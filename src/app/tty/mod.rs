@@ -102,6 +102,7 @@ use crate::feature::screenshot::screenshot_elements;
 use crate::primitives::color::ImageDescription;
 use crate::primitives::edid::{self, Edid, Identity};
 use crate::primitives::frame_clock::{next_presentation_time, wait_until, FALLBACK_REFRESH};
+use crate::primitives::frame_pace::Turn;
 use crate::primitives::hdr::{self, KernelSupport, OutputEotf, Status, Unavailable};
 use crate::primitives::hdr_output::{self, FinalPass};
 use crate::primitives::hdr_scanout::{self, Decline, Facts, Over, Tried};
@@ -537,6 +538,10 @@ struct TtyOutput {
     drawn_at: Option<std::time::Instant>,
     /// How often the fullscreen window commits.
     game: crate::feature::outputs::GamePace,
+    /// When it gets its turns with `vrr-low-latency`.
+    turns: std::cell::RefCell<crate::primitives::frame_pace::FramePace>,
+    /// The timer of its next turn runs.
+    turn_armed: std::cell::Cell<bool>,
     /// The frame in flight was queued as an async (tearing) flip, so its presentation is not
     /// vsync'd. Set when the frame is queued, read at its vblank.
     async_flip: bool,
@@ -1177,6 +1182,41 @@ impl JffState {
                 }
             }
         }
+    }
+
+    /// Whether the fullscreen window of `output` has to wait for its callback (see
+    /// `primitives/frame_pace.rs`). A timer sends it then. `now` is on the clock of the callbacks.
+    pub fn hold_turn(&self, output: &Output, now: Duration) -> bool {
+        let Backend::Tty(tty) = &self.backend else {
+            return false;
+        };
+        let Some(lit) = tty.outputs.values().find(|lit| lit.output == *output) else {
+            return false;
+        };
+        if !self.config.vrr_low_latency() || !lit.vrr_on || lit.async_flip || lit.powered_off {
+            lit.turns.borrow_mut().reset();
+            return false;
+        }
+        let Turn::At(due) = lit.turns.borrow_mut().ask(now, lit.refresh()) else {
+            return false;
+        };
+        if lit.turn_armed.get() {
+            return true;
+        }
+        let shown = output.clone();
+        let timer = Timer::from_duration(due.saturating_sub(now));
+        let armed = tty.loop_handle.insert_source(timer, move |_, _, state| {
+            if let Backend::Tty(tty) = &state.backend {
+                if let Some(lit) = tty.outputs.values().find(|lit| lit.output == shown) {
+                    lit.turn_armed.set(false);
+                }
+            }
+            crate::zone!("turn of the game");
+            state.send_frame_callbacks(&shown);
+            TimeoutAction::Drop
+        });
+        lit.turn_armed.set(armed.is_ok());
+        armed.is_ok()
     }
 
     /// Whether a fullscreen game keeps `output` drawing, see

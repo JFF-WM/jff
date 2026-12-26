@@ -543,6 +543,12 @@ impl Config {
         self.late_render
     }
 
+    /// Whether a fullscreen game with VRR is kept a little below the refresh rate
+    /// (`vrr-low-latency`, on by default).
+    pub fn vrr_low_latency(&self) -> bool {
+        self.vrr_low_latency
+    }
+
     /// Whether the session ends when jff itself hangs on a lock (`end-session-on-deadlock`, off
     /// by default).
     pub fn end_session_on_deadlock(&self) -> bool {

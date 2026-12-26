@@ -585,6 +585,13 @@ fn tabs_can_be_glass_with_colours_of_their_own() {
 }
 
 #[test]
+fn vrr_low_latency_is_on_by_default() {
+    assert!(Config::parse("").unwrap().vrr_low_latency());
+    let off = Config::parse("vrr-low-latency #false").unwrap();
+    assert!(!off.vrr_low_latency());
+}
+
+#[test]
 fn late_render_is_off_by_default() {
     assert!(!Config::parse("").unwrap().late_render());
     assert!(Config::parse("late-render").unwrap().late_render());

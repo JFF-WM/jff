@@ -24,6 +24,7 @@ pub mod edid;
 pub mod emoji_data;
 pub mod emoji_picker;
 pub mod frame_clock;
+pub mod frame_pace;
 pub mod frame_rate;
 pub mod gamut;
 pub mod geom;

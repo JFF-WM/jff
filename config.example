@@ -322,6 +322,11 @@ global-hotkeys #true
 // monitor of a second GPU.
 // late-render #true
 
+// Less input lag with VRR (on by default): a fullscreen game with vsync is kept 2% below the
+// refresh rate (161.8 fps at 165 Hz), so that no finished frame waits for the one before it,
+// which saves up to a refresh. Not used with tearing or for a window with an fps-limit.
+// vrr-low-latency #false
+
 // Tearing (off by default). With it on, a fullscreen window that covers the monitor and asked
 // for tearing (wp_tearing_control_v1, which games use) is shown with async page flips: lower
 // input lag, visible tearing. Anything else, and any frame the hardware can't flip this way,
