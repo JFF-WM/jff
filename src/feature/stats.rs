@@ -41,7 +41,7 @@ use crate::desk::Desk;
 use crate::feature::osd::{
     draw_text, elide, half_line, over, sd_round_box, text_width, Fonts, FontsSlot, Picture, Pixel,
 };
-use crate::primitives::gpu_load::Sampler as GpuSampler;
+use crate::primitives::gpu_load::{Device, GpuLoad, Sampler as GpuSampler};
 use crate::primitives::layout::{self, Rect};
 use crate::primitives::stats::{
     budget_of, commit_latency, drift_ms, missed_vblank, Costs, FrameCost, Latencies, Presented,
@@ -125,6 +125,9 @@ pub struct StatsOverlay {
     tearing: Tearings,
     /// The readings of the GPU load. It belongs to the GPU, not to the window followed.
     gpu: GpuSampler,
+    gpu_loads: Vec<GpuLoad>,
+    /// The next reading, made on a thread of its own: the kernel takes milliseconds for it.
+    gpu_reading: Option<mpsc::Receiver<(Duration, Vec<Device>)>>,
     /// The vblank the frame in flight was drawn for and the refresh interval it is counted
     /// with. `None` when it can not be told (VRR, tearing, no fresh frame clock).
     predicted: Option<(Duration, Duration)>,
@@ -168,6 +171,8 @@ impl StatsOverlay {
             latencies: Latencies::default(),
             tearing: Tearings::default(),
             gpu: GpuSampler::default(),
+            gpu_loads: Vec::new(),
+            gpu_reading: None,
             predicted: None,
             seen_total: 0,
             in_flight: None,
@@ -241,6 +246,8 @@ impl StatsOverlay {
         self.latencies.clear();
         self.tearing.clear();
         self.gpu.clear();
+        self.gpu_loads.clear();
+        self.gpu_reading = None;
         self.predicted = None;
         self.seen_total = 0;
         self.in_flight = None;
@@ -371,10 +378,34 @@ impl StatsOverlay {
         snapshot.sync = self.syncs.summary(mono);
         snapshot.latency = self.latencies.summary(mono, budget);
         snapshot.tearing = self.tearing.summary(mono);
-        snapshot.gpu = self.gpu.push(mono, crate::feature::gpu_load::read());
+        self.read_gpu();
+        snapshot.gpu.clone_from(&self.gpu_loads);
         self.built = Some(now);
         self.last = Some(snapshot);
         self.dirty = true;
+    }
+
+    /// Take the reading of the GPU load that is done and start the next one.
+    fn read_gpu(&mut self) {
+        match self.gpu_reading.as_ref().map(mpsc::Receiver::try_recv) {
+            Some(Err(mpsc::TryRecvError::Empty)) => return,
+            Some(Ok((at, devices))) => self.gpu_loads = self.gpu.push(at, devices),
+            None | Some(Err(mpsc::TryRecvError::Disconnected)) => {}
+        }
+        let (send, reading) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("jff-gpu-load".into())
+            .spawn(move || {
+                let devices = crate::feature::gpu_load::read();
+                let _ = send.send((crate::protocol::presentation::monotonic_now(), devices));
+            });
+        self.gpu_reading = match spawned {
+            Ok(_) => Some(reading),
+            Err(err) => {
+                tracing::warn!("cannot read the GPU load: {err}");
+                None
+            }
+        };
     }
 
     /// The last snapshot as JSON, for `jff msg stats`.
