@@ -69,10 +69,16 @@ pub struct Object {
     pub alive: Cell<bool>,
     /// The requests that shaped it, but for a `wl_surface`, which has `surface`.
     pub state: RefCell<Vec<Request>>,
+    /// What a manager was told about it, with the manager.
+    pub told: RefCell<Vec<(Ref, Request)>>,
     pub surface: Surface,
     pub shell: Shell,
     /// A `wl_buffer` jff has not released.
     pub busy: Cell<bool>,
+    /// Under way: a gesture, a pen near its tablet, an app that knows the user is idle.
+    pub active: Cell<bool>,
+    /// The app has the answer that comes only once.
+    pub answered: Cell<bool>,
     /// The surface a pointer or keyboard is on.
     pub focus: RefCell<Weak<Object>>,
 }
@@ -159,9 +165,12 @@ impl Object {
             order,
             alive: Cell::new(true),
             state: RefCell::default(),
+            told: RefCell::default(),
             surface: Surface::default(),
             shell: Shell::default(),
             busy: Cell::new(false),
+            active: Cell::new(false),
+            answered: Cell::new(false),
             focus: RefCell::default(),
         })
     }
@@ -179,12 +188,33 @@ impl Object {
         self.made_by.borrow().is_some()
             && !matches!(
                 self.iface.name,
-                "wl_callback" | "wl_registry" | "xdg_popup" | "xdg_activation_token_v1"
+                "wl_callback"
+                    | "wl_registry"
+                    | "xdg_popup"
+                    | "xdg_activation_token_v1"
+                    | "xdg_toplevel_drag_v1"
+                    | "wp_presentation_feedback"
             )
+            && (self.alive.get() || !self.ends_with_app())
+    }
+
+    /// Once destroyed, what was made from it is of no use either.
+    fn ends_with_app(&self) -> bool {
+        matches!(
+            self.iface.name,
+            "wl_surface" | "xdg_surface" | "xdg_toplevel" | "xdg_session_v1" | "xx_session_v1"
+        )
+    }
+
+    /// `manager` was told `request` about this object.
+    pub fn tell(&self, manager: &Ref, request: &Request) {
+        let mut told = self.told.borrow_mut();
+        told.retain(|(_, old)| old.name != request.name);
+        told.push((manager.clone(), request.clone()));
     }
 
     pub fn remember(&self, request: Request) {
-        if !is_state(self.iface.name, request.name) {
+        if self.made_by.borrow().is_none() || !is_state(self.iface.name, request.name) {
             return;
         }
         let mut state = self.state.borrow_mut();
@@ -209,6 +239,7 @@ fn subject(name: &str) -> &str {
         "unset_fullscreen" => "set_fullscreen",
         "unset_mode" => "set_mode",
         "unset_modal" => "set_modal",
+        "unset_image_description" => "set_image_description",
         "set_desync" => "set_sync",
         "place_below" => "place_above",
         name => name,
@@ -245,6 +276,11 @@ fn is_state(iface: &str, name: &str) -> bool {
                     | "set_initial_output_from_pointer"
             )
             | ("xx_pip_v1", "move" | "resize")
+            | ("wp_fifo_v1" | "wp_commit_timer_v1", _)
+            | ("wp_pointer_warp_v1" | "xdg_system_bell_v1", _)
+            | ("xdg_toplevel_drag_v1", _)
+            | ("xdg_session_v1", "remove_toplevel")
+            | ("zwlr_layer_surface_v1", "get_popup" | "ack_configure")
             | ("wl_pointer", "set_cursor")
             | ("wp_cursor_shape_device_v1", "set_shape")
             | ("xdg_activation_v1", _)
@@ -286,7 +322,9 @@ mod tests {
         let region = crate::protocols::global(b"wl_compositor").unwrap().requests[1]
             .child_interface
             .unwrap();
+        let manager = Object::new(crate::protocols::display(), 1, 1, 0);
         let region = Object::new(region, 1, 3, 0);
+        *region.made_by.borrow_mut() = Some(Made::new(&manager, &request("create_region")));
         for name in ["add", "subtract", "add"] {
             region.remember(request(name));
         }

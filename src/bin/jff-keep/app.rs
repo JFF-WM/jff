@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, ensure, Context};
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::time::{clock_gettime, ClockId};
-use wayland_client::backend::protocol::Interface;
+use wayland_client::backend::protocol::{AllowNull, ArgumentType, Interface};
 
 use crate::object::{replace, Args, Made, Object, Ref, Request};
 use crate::protocols;
@@ -105,6 +105,32 @@ struct App {
     next_global: u32,
     next_server_id: u32,
     orders: u64,
+    identities: Identities,
+}
+
+/// Every jff counts its image descriptions from the start, for the app no number may come twice.
+#[derive(Default)]
+struct Identities {
+    base: u64,
+    top: u64,
+}
+
+impl Identities {
+    fn next(&mut self, args: &mut Args) {
+        let (high, low) = match args.as_slice() {
+            [Arg::Word(high), Arg::Word(low)] => (u64::from(*high), *low),
+            [Arg::Word(low)] => (0, *low),
+            _ => return,
+        };
+        let identity = (high << 32 | u64::from(low)) + self.base;
+        self.top = self.top.max(identity);
+        if args.len() == 2 {
+            args[0] = Arg::Word((identity >> 32) as u32);
+        }
+        if let Some(last) = args.last_mut() {
+            *last = Arg::Word(identity as u32);
+        }
+    }
 }
 
 pub fn run(stream: UnixStream, path: PathBuf) -> anyhow::Result<()> {
@@ -119,6 +145,7 @@ pub fn run(stream: UnixStream, path: PathBuf) -> anyhow::Result<()> {
         next_global: 1,
         next_server_id: SERVER_IDS,
         orders: 0,
+        identities: Identities::default(),
         path,
     };
     let jff = Jff::connect(&app.path, &app.wire, false).context("jff is not there")?;
@@ -302,14 +329,51 @@ impl App {
                 self.make(&made.context("no object")?);
                 return Ok(());
             }
+            ("wl_fixes", "destroy_registry") => {
+                if let Some(Arg::Object(Some(registry))) = request.args.first() {
+                    registry.alive.set(false);
+                    self.forget(registry);
+                }
+                return Ok(());
+            }
+            ("xdg_toplevel_icon_manager_v1" | "xdg_toplevel_tag_manager_v1", _)
+                if made.is_none() =>
+            {
+                if let Some(Arg::Object(Some(toplevel))) = request.args.first() {
+                    toplevel.tell(&object, &request);
+                }
+            }
+            ("xdg_toplevel_session_v1", "rename") => {
+                if let Some(name) = request.args.first() {
+                    set_last_arg(&object, name.clone());
+                }
+            }
+            ("wp_presentation", "feedback") => {
+                self.send_jff(&object, &request);
+                let feedback = made.context("no feedback")?;
+                if !feedback.in_jff() {
+                    self.discard(&feedback);
+                }
+                return Ok(());
+            }
+            ("wp_fifo_v1" | "wp_commit_timer_v1", _) => {
+                // They are for the next commit, and that one is not passed on.
+                let surface = object.shell.surface.borrow().upgrade();
+                if surface.is_none_or(|surface| surface.surface.waiting.get()) {
+                    return Ok(());
+                }
+            }
             ("xdg_wm_base", "get_xdg_surface")
+            | ("zwlr_layer_shell_v1", "get_layer_surface")
+            | ("wp_fifo_manager_v1", "get_fifo")
+            | ("wp_commit_timing_manager_v1", "get_timer")
             | ("wp_linux_drm_syncobj_manager_v1", "get_surface") => {
                 if let (Some(new), Some(Arg::Object(Some(surface)))) = (&made, request.args.get(1))
                 {
                     *new.shell.surface.borrow_mut() = Rc::downgrade(surface);
                 }
             }
-            ("xdg_surface", "ack_configure") => {
+            ("xdg_surface" | "zwlr_layer_surface_v1", "ack_configure") => {
                 let Some(Arg::Word(serial)) = request.args.first() else {
                     return Ok(());
                 };
@@ -346,10 +410,14 @@ impl App {
         if !self.live() || !object.in_jff() {
             return;
         }
-        for arg in request.args.iter() {
+        let desc = object.iface.requests.get(usize::from(request.opcode));
+        let kinds = desc.map_or(&[][..], |desc| desc.signature);
+        for (arg, kind) in request.args.iter().zip(kinds) {
             if let Arg::Object(Some(other)) = arg {
                 self.make(other);
-                if !other.in_jff() && !other.is("wl_output") {
+                // Any monitor will do where the app does not have to name one.
+                let any = other.is("wl_output") && *kind == ArgumentType::Object(AllowNull::Yes);
+                if !other.in_jff() && !any {
                     return;
                 }
             }
@@ -371,7 +439,6 @@ impl App {
             })
             .collect();
         jff.wire.push(object.jff_id.get(), request.opcode, &args);
-        let desc = object.iface.requests.get(usize::from(request.opcode));
         if desc.is_some_and(|desc| desc.is_destructor) {
             // Its state may still be needed, then it is made once more.
             let id = object.jff_id.replace(0);
@@ -436,6 +503,11 @@ impl App {
         // A dmabuf that was made with `create` comes back with `create_immed`.
         for request in state.iter().filter(|request| request.name != "create") {
             self.send_jff(object, request);
+        }
+        let told = object.told.borrow().clone();
+        for (manager, request) in &told {
+            self.make(manager);
+            self.send_jff(manager, request);
         }
     }
 
@@ -534,6 +606,39 @@ impl App {
                 return Ok(());
             }
             ("wl_buffer", "release") => object.busy.set(false),
+            ("wp_image_description_v1", "ready" | "ready2" | "failed")
+            | ("xdg_session_v1" | "xx_session_v1", "created" | "restored")
+            | ("zxdg_exported_v2", "handle") => {
+                // The app heard it from an earlier jff.
+                if object.answered.replace(true) {
+                    return Ok(());
+                }
+                match (desc.name, args.first()) {
+                    ("ready" | "ready2", _) => self.identities.next(&mut args),
+                    ("created", Some(id)) => set_last_arg(&object, id.clone()),
+                    _ => {}
+                }
+            }
+            (
+                "wp_color_management_surface_feedback_v1",
+                "preferred_changed" | "preferred_changed2",
+            ) => self.identities.next(&mut args),
+            (
+                "zwp_pointer_gesture_swipe_v1"
+                | "zwp_pointer_gesture_pinch_v1"
+                | "zwp_pointer_gesture_hold_v1",
+                "begin",
+            )
+            | ("zwp_tablet_tool_v2", "proximity_in")
+            | ("ext_idle_notification_v1", "idled") => object.active.set(true),
+            (
+                "zwp_pointer_gesture_swipe_v1"
+                | "zwp_pointer_gesture_pinch_v1"
+                | "zwp_pointer_gesture_hold_v1",
+                "end",
+            )
+            | ("zwp_tablet_tool_v2", "proximity_out")
+            | ("ext_idle_notification_v1", "resumed") => object.active.set(false),
             ("wl_keyboard" | "wl_pointer", "enter") => {
                 if let Some(Arg::Object(Some(surface))) = args.get(1) {
                     *object.focus.borrow_mut() = Rc::downgrade(surface);
@@ -556,7 +661,7 @@ impl App {
                     created(&object, buffer);
                 }
             }
-            ("xdg_surface", "configure") => {
+            ("xdg_surface" | "zwlr_layer_surface_v1", "configure") => {
                 if let Some(Arg::Word(serial)) = args.first() {
                     object.shell.serials.borrow_mut().push_back(*serial);
                     self.map_again(&object, *serial);
@@ -565,6 +670,9 @@ impl App {
             _ => {}
         }
         self.send_app(&object, wire.opcode, &args);
+        if desc.is_destructor {
+            object.alive.set(false);
+        }
         Ok(())
     }
 
@@ -684,6 +792,7 @@ impl App {
         let id = object.app_id.get();
         self.objects.remove(&id);
         object.surface.clear();
+        object.told.take();
         if id < SERVER_IDS {
             let display = self.display.clone();
             self.tell(&display, "delete_id", vec![Arg::Word(id)]);
@@ -692,10 +801,43 @@ impl App {
 
     /// Finish a callback jff will not.
     fn answer(&mut self, callback: &Ref) {
-        let now = clock_gettime(ClockId::Monotonic);
-        let ms = now.tv_sec as u64 * 1000 + now.tv_nsec as u64 / 1_000_000;
-        self.tell(callback, "done", vec![Arg::Word(ms as u32)]);
+        self.tell(callback, "done", vec![Arg::Word(now())]);
         self.forget(callback);
+    }
+
+    /// No jff will say when this picture was shown.
+    fn discard(&mut self, feedback: &Ref) {
+        self.tell(feedback, "discarded", Args::new());
+        self.forget(feedback);
+    }
+
+    /// `object` will not hear the end of it from the jff that is gone.
+    fn end(&mut self, object: &Ref) {
+        let active = object.active.take();
+        match object.iface.name {
+            "wp_presentation_feedback" => self.discard(object),
+            "zwp_pointer_gesture_swipe_v1"
+            | "zwp_pointer_gesture_pinch_v1"
+            | "zwp_pointer_gesture_hold_v1"
+                if active =>
+            {
+                let cancelled = vec![Arg::Word(0), Arg::Word(now()), Arg::Word(1)];
+                self.tell(object, "end", cancelled);
+            }
+            "ext_idle_notification_v1" if active => self.tell(object, "resumed", Args::new()),
+            // The next jff lists the tablets again, as new ones.
+            "zwp_tablet_tool_v2" => {
+                if active {
+                    self.tell(object, "proximity_out", Args::new());
+                    self.tell(object, "frame", vec![Arg::Word(now())]);
+                }
+                self.tell(object, "removed", Args::new());
+            }
+            "zwp_tablet_v2" | "zwp_tablet_pad_v2" => self.tell(object, "removed", Args::new()),
+            // jff puts the window where it was by itself.
+            "xdg_toplevel_session_v1" | "xx_toplevel_session_v1" => add_only(object),
+            _ => {}
+        }
     }
 
     // The way back.
@@ -709,7 +851,10 @@ impl App {
         for global in &mut self.globals {
             global.jff_name = None;
         }
-        let known: Vec<Ref> = self.objects.values().cloned().collect();
+        self.identities.base = self.identities.top;
+        let mut known: Vec<Ref> = self.objects.values().cloned().collect();
+        // A pen leaves its tablet before that is gone.
+        known.sort_by_key(|object| !object.is("zwp_tablet_tool_v2"));
         let frames: Vec<Ref> = known
             .iter()
             .flat_map(|object| object.surface.frames.borrow().clone())
@@ -730,6 +875,8 @@ impl App {
                 && !frames.iter().any(|frame| Rc::ptr_eq(frame, object))
             {
                 self.answer(object);
+            } else if object.app_id.get() != 0 {
+                self.end(object);
             }
         }
     }
@@ -756,7 +903,9 @@ impl App {
             }
         }
         for window in &windows {
-            self.replay(window);
+            if window.is("xdg_surface") {
+                self.replay(window);
+            }
             if let Some(surface) = window.shell.surface.borrow().upgrade() {
                 surface.surface.waiting.set(surface.surface.committed.get());
             }
@@ -896,6 +1045,8 @@ impl App {
                         | "zwp_linux_buffer_params_v1"
                         | "wl_region"
                         | "wp_linux_drm_syncobj_timeline_v1"
+                        | "wp_image_description_v1"
+                        | "xdg_toplevel_icon_v1"
                 )
             })
             .cloned()
@@ -906,12 +1057,40 @@ impl App {
     }
 }
 
-/// The `xdg_surface` that `role` makes a window.
+/// Milliseconds, as events have them.
+fn now() -> u32 {
+    let now = clock_gettime(ClockId::Monotonic);
+    (now.tv_sec as u64 * 1000 + now.tv_nsec as u64 / 1_000_000) as u32
+}
+
+/// `object` is made with `arg` as the last argument from now on.
+fn set_last_arg(object: &Ref, arg: Arg<Ref>) {
+    if let Some(made) = object.made_by.borrow_mut().as_mut() {
+        let mut args = made.request.args.to_vec();
+        args.pop();
+        args.push(arg);
+        made.request.args = Rc::new(args);
+    }
+}
+
+/// A window its session has restored is only added to it from now on.
+fn add_only(object: &Ref) {
+    if let Some(made) = object.made_by.borrow_mut().as_mut() {
+        let all = made.parent.iface.requests;
+        if let Some(opcode) = all.iter().position(|desc| desc.name == "add_toplevel") {
+            made.request.name = "add_toplevel";
+            made.request.opcode = opcode as u16;
+        }
+    }
+}
+
+/// What gets the configures of the window that `role` makes: an `xdg_surface` or a layer surface.
 fn window_of(role: &Ref) -> Option<Ref> {
     let made = role.made_by.borrow();
     let made = made.as_ref()?;
     match role.iface.name {
         "xdg_toplevel" => Some(made.parent.clone()),
+        "zwlr_layer_surface_v1" => Some(role.clone()),
         "xx_pip_v1" => match made.request.args.first() {
             Some(Arg::Object(Some(window))) => Some(window.clone()),
             _ => None,

@@ -271,6 +271,153 @@ fn an_app_jff_disconnects_is_gone() {
     ));
 }
 
+/// An app behind the first jff, with `globals` bound as 3 and on.
+fn begin(name: &str, globals: &[&str]) -> (Keep, Peer, UnixListener, Peer) {
+    let (keep, mut app, jff) = keep(name);
+    let mut first = Peer::new(jff.accept().unwrap().0);
+    assert_eq!(first.byte(), b'n');
+    first.greet_with(7, globals);
+    app.send(DISPLAY, 1, &[2]);
+    for (id, iface) in (3..).zip(globals) {
+        let mut bind = vec![app.expect(2, 0)[0]];
+        bind.extend(string(iface));
+        bind.extend([1, id]);
+        app.send(2, 0, &bind);
+    }
+    (keep, app, jff, first)
+}
+
+/// The ids jff gets for `globals`.
+fn bound(jff: &mut Peer, globals: &[&str]) -> Vec<u32> {
+    let id = |_| *jff.next().unwrap().2.last().unwrap();
+    globals.iter().map(id).collect()
+}
+
+/// `first` dies and another jff takes its place.
+fn next_jff(keep: &Keep, jff: UnixListener, first: Peer, globals: &[&str]) -> Peer {
+    drop(jff);
+    drop(first);
+    std::fs::remove_file(keep.1.join("jff")).unwrap();
+    let jff = UnixListener::bind(keep.1.join("jff")).unwrap();
+    let mut second = Peer::new(jff.accept().unwrap().0);
+    assert_eq!(second.byte(), b'r');
+    second.greet_with(30, globals);
+    second
+}
+
+#[test]
+fn each_window_keeps_its_own_tag() {
+    const GLOBALS: [&str; 3] = [
+        "wl_compositor",
+        "xdg_wm_base",
+        "xdg_toplevel_tag_manager_v1",
+    ];
+    let (keep, mut app, jff, mut first) = begin("tag", &GLOBALS);
+    for (at, tag) in [(10, "one"), (20, "two"), (30, "gone")] {
+        app.send(3, 0, &[at]);
+        app.send(4, 2, &[at + 1, at]);
+        app.send(at + 1, 1, &[at + 2]);
+        app.send(5, 1, &[&[at + 2][..], &string(tag)].concat());
+    }
+    app.send(32, 0, &[]);
+    app.send(31, 0, &[]);
+    app.send(30, 0, &[]);
+    app.send(DISPLAY, 0, &[40]);
+    while first.next().unwrap().0 != DISPLAY {}
+
+    let mut second = next_jff(&keep, jff, first, &GLOBALS);
+    let made = bound(&mut second, &GLOBALS);
+    for tag in ["one", "two"] {
+        let surface = second.expect(made[0], 0)[0];
+        let window = second.expect(made[1], 2);
+        assert_eq!(window[1], surface);
+        let toplevel = second.expect(window[0], 1)[0];
+        let told = second.expect(made[2], 1);
+        assert_eq!(told, [&[toplevel][..], &string(tag)].concat());
+    }
+    // The third one is not made again.
+    app.send(DISPLAY, 0, &[41]);
+    loop {
+        let (id, opcode, _) = second.next().unwrap();
+        if id == DISPLAY {
+            break;
+        }
+        assert_ne!((id, opcode), (made[0], 0));
+    }
+}
+
+#[test]
+fn feedback_ends_with_jff() {
+    const GLOBALS: [&str; 2] = ["wl_compositor", "wp_presentation"];
+    let (keep, mut app, jff, mut first) = begin("feedback", &GLOBALS);
+    app.send(3, 0, &[5]);
+    for feedback in [6, 7] {
+        app.send(4, 1, &[5, feedback]);
+    }
+    let made = bound(&mut first, &GLOBALS);
+    first.expect(made[0], 0);
+    let shown = first.expect(made[1], 1)[1];
+    first.expect(made[1], 1);
+    first.send(shown, 1, &[0; 7]);
+    first.send(DISPLAY, 1, &[shown]);
+    app.expect(6, 1);
+    assert_eq!(app.expect(DISPLAY, 1), [6]);
+
+    drop(first);
+    app.expect(7, 2);
+    assert_eq!(app.expect(DISPLAY, 1), [7]);
+    // Nobody is there to show this one.
+    app.send(4, 1, &[5, 6]);
+    app.expect(6, 2);
+    assert_eq!(app.expect(DISPLAY, 1), [6]);
+    drop((keep, jff));
+}
+
+#[test]
+fn colors_come_back_under_other_numbers() {
+    const GLOBALS: [&str; 2] = ["wl_compositor", "wp_color_manager_v1"];
+    let (keep, mut app, jff, mut first) = begin("color", &GLOBALS);
+    // A surface with a description that is destroyed once set, and one more that stays.
+    app.send(3, 0, &[5]);
+    app.send(4, 2, &[6, 5]);
+    app.send(4, 5, &[7]);
+    app.send(7, 1, &[13]);
+    app.send(7, 0, &[8]);
+    app.send(6, 1, &[8, 0]);
+    app.send(8, 0, &[]);
+    app.send(4, 6, &[9]);
+    let made = bound(&mut first, &GLOBALS);
+    let scrgb = loop {
+        let (id, opcode, words) = first.next().unwrap();
+        if (id, opcode) == (made[1], 6) {
+            break words[0];
+        }
+    };
+    first.send(scrgb, 1, &[4]);
+    assert_eq!(app.expect(9, 1), [4]);
+
+    let mut second = next_jff(&keep, jff, first, &GLOBALS);
+    let made = bound(&mut second, &GLOBALS);
+    let surface = second.expect(made[0], 0)[0];
+    let color = second.expect(made[1], 2)[0];
+    let creator = second.expect(made[1], 5)[0];
+    assert_eq!(second.expect(creator, 1), [13]);
+    let description = second.expect(creator, 0)[0];
+    assert_eq!(second.expect(color, 1), [description, 0]);
+    let scrgb = second.expect(made[1], 6)[0];
+    // Known to be ready already, and the next one gets a number of its own.
+    second.send(scrgb, 1, &[1]);
+    app.send(4, 6, &[10]);
+    second.expect(surface, 2);
+    second.expect(description, 0);
+    let scrgb = second.expect(made[1], 6)[0];
+    second.send(scrgb, 1, &[1]);
+    // The ids of the two objects it destroyed come first.
+    app.expect(DISPLAY, 1);
+    app.expect(DISPLAY, 1);
+    assert_eq!(app.expect(10, 1), [5]);
+}
+
 #[test]
 fn a_picture_in_picture_comes_back() {
     const GLOBALS: [&str; 4] = [
@@ -279,27 +426,14 @@ fn a_picture_in_picture_comes_back() {
         "xx_pip_shell_v1",
         "wp_single_pixel_buffer_manager_v1",
     ];
-    let (keep, mut app, jff) = keep("pip");
-    let mut first = Peer::new(jff.accept().unwrap().0);
-    first.byte();
-    first.greet_with(7, &GLOBALS);
-    app.send(DISPLAY, 1, &[2]);
-    for (id, iface) in (3..).zip(GLOBALS) {
-        let mut bind = vec![app.expect(2, 0)[0]];
-        bind.extend(string(iface));
-        bind.extend([1, id]);
-        app.send(2, 0, &bind);
-    }
+    let (keep, mut app, jff, mut first) = begin("pip", &GLOBALS);
     // The surface, its xdg_surface, the pip on it.
     app.send(3, 0, &[7]);
     app.send(4, 2, &[8, 7]);
     app.send(5, 1, &[9, 8]);
     app.send(9, 1, &string("firefox"));
     app.send(7, 6, &[]);
-    let mut made = Vec::new();
-    for _ in GLOBALS {
-        made.push(*first.next().unwrap().2.last().unwrap());
-    }
+    let made = bound(&mut first, &GLOBALS);
     let surface = first.expect(made[0], 0)[0];
     let window = first.expect(made[1], 2)[0];
     let pip = first.expect(made[2], 1);
@@ -314,17 +448,8 @@ fn a_picture_in_picture_comes_back() {
     app.send(7, 6, &[]);
     until_commit(&mut first, surface);
 
-    drop(jff);
-    drop(first);
-    std::fs::remove_file(keep.1.join("jff")).unwrap();
-    let jff = UnixListener::bind(keep.1.join("jff")).unwrap();
-    let mut second = Peer::new(jff.accept().unwrap().0);
-    second.byte();
-    second.greet_with(30, &GLOBALS);
-    let mut made = Vec::new();
-    for _ in GLOBALS {
-        made.push(*second.next().unwrap().2.last().unwrap());
-    }
+    let mut second = next_jff(&keep, jff, first, &GLOBALS);
+    let made = bound(&mut second, &GLOBALS);
     let surface = second.expect(made[0], 0)[0];
     let window = second.expect(made[1], 2);
     assert_eq!(window[1], surface);
