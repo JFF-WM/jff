@@ -747,11 +747,7 @@ impl App {
         alive.retain(|object| object.alive.get());
         alive.sort_by_key(|object| object.order);
 
-        let windows: Vec<Ref> = alive
-            .iter()
-            .filter(|object| object.is("xdg_toplevel"))
-            .filter_map(|object| Some(object.made_by.borrow().as_ref()?.parent.clone()))
-            .collect();
+        let windows: Vec<Ref> = alive.iter().filter_map(window_of).collect();
         let is_window = |object: &Ref| windows.iter().any(|window| Rc::ptr_eq(window, object));
         for object in &alive {
             // One without a role would be an error, and a popup ends here.
@@ -907,6 +903,20 @@ impl App {
         for object in gone {
             self.call(&object, "destroy", Args::new());
         }
+    }
+}
+
+/// The `xdg_surface` that `role` makes a window.
+fn window_of(role: &Ref) -> Option<Ref> {
+    let made = role.made_by.borrow();
+    let made = made.as_ref()?;
+    match role.iface.name {
+        "xdg_toplevel" => Some(made.parent.clone()),
+        "xx_pip_v1" => match made.request.args.first() {
+            Some(Arg::Object(Some(window))) => Some(window.clone()),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

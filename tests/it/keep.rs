@@ -272,6 +272,76 @@ fn an_app_jff_disconnects_is_gone() {
 }
 
 #[test]
+fn a_picture_in_picture_comes_back() {
+    const GLOBALS: [&str; 4] = [
+        "wl_compositor",
+        "xdg_wm_base",
+        "xx_pip_shell_v1",
+        "wp_single_pixel_buffer_manager_v1",
+    ];
+    let (keep, mut app, jff) = keep("pip");
+    let mut first = Peer::new(jff.accept().unwrap().0);
+    first.byte();
+    first.greet_with(7, &GLOBALS);
+    app.send(DISPLAY, 1, &[2]);
+    for (id, iface) in (3..).zip(GLOBALS) {
+        let mut bind = vec![app.expect(2, 0)[0]];
+        bind.extend(string(iface));
+        bind.extend([1, id]);
+        app.send(2, 0, &bind);
+    }
+    // The surface, its xdg_surface, the pip on it.
+    app.send(3, 0, &[7]);
+    app.send(4, 2, &[8, 7]);
+    app.send(5, 1, &[9, 8]);
+    app.send(9, 1, &string("firefox"));
+    app.send(7, 6, &[]);
+    let mut made = Vec::new();
+    for _ in GLOBALS {
+        made.push(*first.next().unwrap().2.last().unwrap());
+    }
+    let surface = first.expect(made[0], 0)[0];
+    let window = first.expect(made[1], 2)[0];
+    let pip = first.expect(made[2], 1);
+    assert_eq!(pip[1], window);
+    first.expect(pip[0], 1);
+    first.expect(surface, 6);
+    first.send(window, 0, &[77]);
+    assert_eq!(app.expect(8, 0), [77]);
+    app.send(8, 4, &[77]);
+    app.send(6, 1, &[10, 1, 2, 3, 4]);
+    app.send(7, 1, &[10, 0, 0]);
+    app.send(7, 6, &[]);
+    until_commit(&mut first, surface);
+
+    drop(jff);
+    drop(first);
+    std::fs::remove_file(keep.1.join("jff")).unwrap();
+    let jff = UnixListener::bind(keep.1.join("jff")).unwrap();
+    let mut second = Peer::new(jff.accept().unwrap().0);
+    second.byte();
+    second.greet_with(30, &GLOBALS);
+    let mut made = Vec::new();
+    for _ in GLOBALS {
+        made.push(*second.next().unwrap().2.last().unwrap());
+    }
+    let surface = second.expect(made[0], 0)[0];
+    let window = second.expect(made[1], 2);
+    assert_eq!(window[1], surface);
+    let pip = second.expect(made[2], 1);
+    assert_eq!(pip[1], window[0]);
+    // No picture before the first configure, that would be an error.
+    let all = until_commit(&mut second, surface);
+    assert!(all.contains(&(pip[0], 1, string("firefox"))), "{all:?}");
+    assert!(!all.iter().any(|message| message.0 == surface), "{all:?}");
+    second.send(window[0], 0, &[5]);
+    let all = until_commit(&mut second, surface);
+    assert_eq!(all[0], (window[0], 4, vec![5]));
+    let attached = |message: &Message| message.0 == surface && message.1 == 1;
+    assert!(all.iter().any(attached), "{all:?}");
+}
+
+#[test]
 fn a_window_keeps_its_menu() {
     const GLOBALS: [&str; 4] = [
         "wl_compositor",

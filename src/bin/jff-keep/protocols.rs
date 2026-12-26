@@ -31,6 +31,7 @@ macro_rules! interfaces {
         mod $name {
             use wayland_client::backend as wayland_backend;
             use wayland_client::protocol::__interfaces::*;
+            use wayland_protocols::xdg::shell::client::__interfaces::*;
             wayland_scanner::generate_interfaces!($file);
         }
     };
@@ -38,6 +39,7 @@ macro_rules! interfaces {
 interfaces!(kde_appmenu, "protocols/kde-appmenu.xml");
 interfaces!(dbus_annotation, "protocols/xdg-dbus-annotation-v1.xml");
 interfaces!(gtk_shell, "protocols/gtk-shell.xml");
+interfaces!(pip, "protocols/xx-pip-v1.xml");
 
 pub fn display() -> &'static Interface {
     wl_display::WlDisplay::interface()
@@ -79,6 +81,7 @@ pub fn global(name: &[u8]) -> Option<&'static Interface> {
         &kde_appmenu::ORG_KDE_KWIN_APPMENU_MANAGER_INTERFACE,
         &dbus_annotation::XDG_DBUS_ANNOTATION_MANAGER_V1_INTERFACE,
         &gtk_shell::GTK_SHELL1_INTERFACE,
+        &pip::XX_PIP_SHELL_V1_INTERFACE,
     ];
     all.into_iter().find(|iface| iface.name.as_bytes() == name)
 }

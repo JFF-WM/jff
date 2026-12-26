@@ -244,6 +244,7 @@ fn is_state(iface: &str, name: &str) -> bool {
                     | "set_initial_output"
                     | "set_initial_output_from_pointer"
             )
+            | ("xx_pip_v1", "move" | "resize")
             | ("wl_pointer", "set_cursor")
             | ("wp_cursor_shape_device_v1", "set_shape")
             | ("xdg_activation_v1", _)
