@@ -74,6 +74,13 @@ mod inner {
 
         fn jff_stream_enc_extradata(e: *const JffStreamEnc, data: *mut *const u8, len: *mut usize);
 
+        fn jff_stream_enc_set_bitrate(
+            e: *mut JffStreamEnc,
+            bitrate_kbps: c_int,
+            err: *mut c_char,
+            err_cap: usize,
+        ) -> c_int;
+
         fn jff_stream_enc_close(e: *mut JffStreamEnc);
     }
 
@@ -221,6 +228,25 @@ mod inner {
             self.is_vaapi
         }
 
+        /// Encode at another bitrate from the next frame on. On an error nothing changed.
+        pub fn set_bitrate(&mut self, kbps: i32) -> Result<(), String> {
+            let mut err = [0u8; 512];
+            // SAFETY: `self.raw` is valid and `err` outlives the call.
+            let r = unsafe {
+                jff_stream_enc_set_bitrate(
+                    self.raw,
+                    kbps,
+                    err.as_mut_ptr().cast::<c_char>(),
+                    err.len(),
+                )
+            };
+            if r < 0 {
+                Err(err_string(&err))
+            } else {
+                Ok(())
+            }
+        }
+
         pub fn codec_name(&self) -> &str {
             &self.codec_name
         }
@@ -353,6 +379,10 @@ mod inner {
 
         pub fn is_vaapi(&self) -> bool {
             false
+        }
+
+        pub fn set_bitrate(&mut self, _kbps: i32) -> Result<(), String> {
+            Err(Self::missing())
         }
 
         pub fn codec_name(&self) -> &str {

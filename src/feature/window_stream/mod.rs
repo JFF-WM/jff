@@ -47,6 +47,7 @@ use self::ws::{WsHub, WsPolicy};
 const RING_SLOTS: usize = 3;
 const DEFAULT_FPS: u32 = 60;
 const DEFAULT_BITRATE_KBPS: u32 = 8000;
+const BITRATE_KBPS: std::ops::RangeInclusive<u32> = 100..=200_000;
 const DEFAULT_QP: u32 = 22;
 const MAX_IPC_QUEUE: usize = 4;
 
@@ -95,6 +96,29 @@ pub enum TokenSpec {
     Auto,
     /// The caller's own secret.
     Fixed(String),
+}
+
+/// What the client of an IPC stream may ask for while it runs, one word a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamWord {
+    Keyframe,
+    /// Kilobits a second.
+    Bitrate(u32),
+}
+
+/// One line of the client, `None` for anything else.
+pub fn parse_stream_word(line: &[u8]) -> Option<StreamWord> {
+    let mut words = std::str::from_utf8(line).ok()?.split_ascii_whitespace();
+    let word = match (words.next()?, words.next()) {
+        ("idr", None) => StreamWord::Keyframe,
+        ("bitrate", Some(kbps)) => StreamWord::Bitrate(
+            kbps.parse()
+                .ok()
+                .filter(|kbps| BITRATE_KBPS.contains(kbps))?,
+        ),
+        _ => return None,
+    };
+    words.next().is_none().then_some(word)
 }
 
 /// Options parsed from `window-stream ID [OPTIONS...]`.
@@ -238,7 +262,7 @@ pub fn parse_stream_options(words: &[&str]) -> Result<StreamOptions, String> {
                 let kbps = value
                     .parse::<u32>()
                     .map_err(|_| format!("{value:?} is not a bitrate in kbps"))?;
-                if !(100..=200_000).contains(&kbps) {
+                if !BITRATE_KBPS.contains(&kbps) {
                     return Err("bitrate must be 100..=200000 kbps".to_string());
                 }
                 opts.bitrate_kbps = Some(kbps);
@@ -343,6 +367,8 @@ enum EncoderJob {
         out_w: u16,
         out_h: u16,
     },
+    /// Kilobits a second from the next frame on.
+    Bitrate(u32),
     Stop,
 }
 
@@ -1020,12 +1046,13 @@ impl JffState {
                     StreamFormat::Raw => "raw",
                 };
                 let reply = format!(
-                    "{{\"ok\":true,\"stream\":\"window\",\"stream_id\":{stream_id},\"id\":{window_id},\"format\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{gpu},\"encoder\":{}}}\n",
+                    "{{\"ok\":true,\"stream\":\"window\",\"stream_id\":{stream_id},\"id\":{window_id},\"format\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{gpu},\"encoder\":{},\"live_bitrate\":{}}}\n",
                     json_str(fmt_str),
                     out_size.0,
                     out_size.1,
                     opts.fps,
                     json_str(&encoder_name),
+                    opts.bitrate_kbps.is_some(),
                 );
                 // Write the initial JSON line synchronously BEFORE spawning the binary delivery
                 // thread so the JSON header strictly precedes any H.264 bytes.
@@ -1119,6 +1146,15 @@ impl JffState {
                             emitter.cache = HeaderCache::default();
                             emitter.cache.seed_extradata(enc.extradata());
                         }
+                        EncoderJob::Bitrate(kbps) => match enc.set_bitrate(kbps as i32) {
+                            Ok(()) => {
+                                emitter.cache = HeaderCache::default();
+                                emitter.cache.seed_extradata(enc.extradata());
+                            }
+                            Err(err) => {
+                                tracing::warn!("window-stream {stream_id} keeps its bitrate: {err}")
+                            }
+                        },
                         EncoderJob::DmabufFrame {
                             slot,
                             fd,
@@ -1235,6 +1271,25 @@ impl JffState {
             .find(|s| s.stream_id == stream_id)
         {
             s.force_idr.store(true, Ordering::Release);
+        }
+    }
+
+    /// Encode a stream at another bitrate, when it was started with one.
+    pub fn set_stream_bitrate(&mut self, stream_id: u64, kbps: u32) {
+        let Some(s) = self
+            .window_streams
+            .streams
+            .iter_mut()
+            .find(|s| s.stream_id == stream_id)
+        else {
+            return;
+        };
+        if s.opts.bitrate_kbps.is_none_or(|now| now == kbps) {
+            return;
+        }
+        if s.tx.try_send(EncoderJob::Bitrate(kbps)).is_ok() {
+            tracing::debug!("window-stream {stream_id} at {kbps} kbps");
+            s.opts.bitrate_kbps = Some(kbps);
         }
     }
 

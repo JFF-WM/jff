@@ -16,8 +16,8 @@ use jff_wm::feature::window_stream::ws::{
     WsPolicy,
 };
 use jff_wm::feature::window_stream::{
-    compute_output_size, parse_stream_options, StreamCodec, StreamFormat, StreamMode,
-    StreamOptions, TokenSpec,
+    compute_output_size, parse_stream_options, parse_stream_word, StreamCodec, StreamFormat,
+    StreamMode, StreamOptions, StreamWord, TokenSpec,
 };
 
 #[test]
@@ -923,4 +923,55 @@ fn ws_control_frames_over_125_bytes_are_a_protocol_error() {
     assert!(payload.iter().enumerate().all(|(i, &b)| b == i as u8));
 
     hub.stop();
+}
+
+#[test]
+fn the_words_of_a_running_stream() {
+    assert_eq!(parse_stream_word(b"idr"), Some(StreamWord::Keyframe));
+    assert_eq!(
+        parse_stream_word(b"bitrate 2500"),
+        Some(StreamWord::Bitrate(2500))
+    );
+    for line in [
+        "",
+        "bitrate",
+        "bitrate 5",
+        "bitrate x",
+        "bitrate 2500 1",
+        "\u{fffd}",
+    ] {
+        assert_eq!(parse_stream_word(line.as_bytes()), None, "{line:?}");
+    }
+}
+
+#[test]
+fn a_running_encoder_takes_another_bitrate() {
+    let (w, h) = (320, 240);
+    let Ok(mut enc) = Encoder::open_x264(w, h, w, h, 60, 6000, 22) else {
+        return; // built without FFmpeg
+    };
+    let mut seed = 1u32;
+    let mut run = |enc: &mut Encoder, from: i64| {
+        let (mut bytes, mut keys) = (0, 0);
+        for n in from..from + 60 {
+            let rgba: Vec<u8> = (0..w * h * 4)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                    (seed >> 16) as u8
+                })
+                .collect();
+            enc.push_rgba(&rgba, w * 4, n * 16_667, false, &mut |data, key, _| {
+                bytes += data.len();
+                keys += usize::from(key);
+            })
+            .unwrap();
+        }
+        (bytes, keys)
+    };
+    let (before, _) = run(&mut enc, 0);
+    enc.set_bitrate(1500).unwrap();
+    let (after, keys) = run(&mut enc, 60);
+    assert!(after * 2 < before, "{after} bytes after {before}");
+    assert_eq!(keys, 0, "the picture goes on without a keyframe");
+    assert!(enc.set_bitrate(0).is_err());
 }

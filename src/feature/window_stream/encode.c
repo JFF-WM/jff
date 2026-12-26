@@ -76,6 +76,12 @@ struct JffStreamEnc {
   AVCodecContext *enc;
   AVPacket *pkt;
   char codec_name[32];
+  int fps_hint;
+
+  /* How the VAAPI encoder was opened, to open it again at another bitrate. */
+  int va_profile;
+  int va_low_power;
+  const char *va_rc_mode;
 };
 
 const char *jff_stream_enc_name(const struct JffStreamEnc *e) {
@@ -276,6 +282,10 @@ static int try_open_vaapi(struct JffStreamEnc *e, const AVCodec *codec,
     return -1;
   }
   e->enc = ctx;
+  e->fps_hint = fps_hint;
+  e->va_profile = profile;
+  e->va_low_power = low_power;
+  e->va_rc_mode = rc_mode;
   return 0;
 }
 
@@ -521,6 +531,7 @@ struct JffStreamEnc *jff_stream_enc_open_x264(int src_w, int src_h, int out_w,
   }
 
   int fps_hint = fps > 0 ? fps : 60;
+  e->fps_hint = fps_hint;
   e->enc->width = out_w;
   e->enc->height = out_h;
   e->enc->pix_fmt = AV_PIX_FMT_YUV420P;
@@ -609,4 +620,38 @@ int jff_stream_enc_push_rgba(struct JffStreamEnc *e, const uint8_t *rgba,
     return -1;
   }
   return drain_packets(e, cb, user, err, err_cap);
+}
+
+/* Encode at another bitrate from the next frame on. libx264 takes it as it runs. h264_vaapi reads
+ * it only when it is opened, so a second one takes over, which starts with a keyframe. On an error
+ * the stream goes on as it was. */
+int jff_stream_enc_set_bitrate(struct JffStreamEnc *e, int bitrate_kbps,
+                               char *err, size_t err_cap) {
+  if (!e || !e->enc || bitrate_kbps <= 0 || e->enc->bit_rate <= 0) {
+    set_err(err, err_cap, "the stream has no bitrate to change", 0);
+    return -1;
+  }
+  if (!e->is_vaapi) {
+    if (strcmp(e->codec_name, "libx264") != 0) {
+      set_err(err, err_cap, "this encoder cannot change its bitrate", 0);
+      return -1;
+    }
+    int64_t bps = (int64_t)bitrate_kbps * 1000;
+    e->enc->bit_rate = bps;
+    e->enc->rc_max_rate = (bps * 6) / 5;
+    e->enc->rc_buffer_size = vbv_bits(bps, e->fps_hint);
+    return 0;
+  }
+  AVBufferRef *hwframes = av_buffersink_get_hw_frames_ctx(e->fsink);
+  if (!hwframes) {
+    set_err(err, err_cap, "VAAPI filter graph has no hwframes", 0);
+    return -1;
+  }
+  AVCodecContext *old = e->enc;
+  if (try_open_vaapi(e, old->codec, hwframes, e->fps_hint, bitrate_kbps, 0,
+                     e->va_rc_mode, e->va_profile, e->va_low_power, err,
+                     err_cap) < 0)
+    return -1;
+  avcodec_free_context(&old);
+  return 0;
 }
