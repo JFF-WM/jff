@@ -1511,6 +1511,19 @@ fn quit_takes_no_arguments() {
 }
 
 #[test]
+fn the_scale_of_a_monitor_is_read_and_set() {
+    assert_eq!(
+        parse_request("output-scale DP-1"),
+        Ok(Request::OutputScale("DP-1".to_string(), None))
+    );
+    assert_eq!(
+        parse_request("output-scale DP-1 1.5"),
+        Ok(Request::OutputScale("DP-1".to_string(), Some(180)))
+    );
+    assert!(parse_request("output-scale").is_err());
+}
+
+#[test]
 fn window_stream_commands_are_parsed() {
     assert!(matches!(
         parse_request("window-stream 42"),

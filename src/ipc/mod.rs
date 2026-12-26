@@ -1511,7 +1511,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 "output needs on|off|toggle MONITOR, create [WxH] or remove NAME".to_string(),
             );
         }
-        ("open-on, output-scale", [name]) => return Ok(Request::OutputScale(name.to_string(), None)),
+        ("output-scale", [name]) => return Ok(Request::OutputScale(name.to_string(), None)),
         ("output-scale", [name, value]) => {
             let scale: f64 = value
                 .parse()
