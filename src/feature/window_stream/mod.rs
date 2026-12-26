@@ -1,4 +1,4 @@
-//! Fast GPU-backed H.264 window streaming (`window-stream`).
+//! Fast GPU-backed H.264 streaming of a window (`window-stream`) or a monitor (`output-stream`).
 //!
 //! Renders a single window directly into a 3-slot GBM dmabuf ring on the GPU (TTY backend) with
 //! zero CPU readback, converts BGRA/BGRX -> NV12 (BT.709) on the GPU via `scale_vaapi`, and
@@ -27,16 +27,18 @@ use smithay::backend::allocator::dmabuf::{AsDmabuf, Dmabuf};
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Allocator, Buffer as _, Fourcc, Modifier};
 use smithay::desktop::Window;
+use smithay::output::Output;
 use smithay::reexports::calloop::channel::{channel, Event as ChannelEvent, Sender as LoopSender};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::LoopHandle;
 use smithay::utils::{DeviceFd, IsAlive};
 
-use crate::app::Backend;
-use crate::feature::screenshot::{render_to_dmabuf, render_to_rgba_into, DamageTrack};
+use crate::app::{Backend, BACKGROUND};
+use crate::feature::screenshot::{render_to_dmabuf, render_to_rgba_into, DamageTrack, OutputFrame};
 use crate::primitives::json::json_str;
 use crate::protocol::color_management::capture_color;
 use crate::protocol::image_copy::window_signature;
+use crate::render::elements::JffElement;
 use crate::render::private;
 use crate::state::JffState;
 
@@ -126,6 +128,10 @@ pub fn parse_stream_word(line: &[u8]) -> Option<StreamWord> {
 pub struct StreamOptions {
     /// Window id, or `None` for the focused window.
     pub target: Option<u64>,
+    /// The monitor to stream, in place of a window.
+    pub output: Option<String>,
+    /// Draw the pointer in the picture of a monitor.
+    pub cursor: bool,
     /// Capture rate limit in frames per second (`0` = uncapped, capture on every commit).
     pub fps: u32,
     /// Target bitrate in kbps (`None` when `qp` is used).
@@ -146,6 +152,8 @@ impl Default for StreamOptions {
     fn default() -> Self {
         Self {
             target: None,
+            output: None,
+            cursor: true,
             fps: DEFAULT_FPS,
             bitrate_kbps: Some(DEFAULT_BITRATE_KBPS),
             qp: None,
@@ -228,10 +236,31 @@ pub fn parse_stream_options(words: &[&str]) -> Result<StreamOptions, String> {
         Some(id)
     };
 
-    let mut opts = StreamOptions {
-        target,
-        ..StreamOptions::default()
+    parse_stream_rest(
+        StreamOptions {
+            target,
+            ..StreamOptions::default()
+        },
+        rest,
+    )
+}
+
+/// Parse arguments after `output-stream`.
+pub fn parse_output_stream_options(words: &[&str]) -> Result<StreamOptions, String> {
+    let Some((name, rest)) = words.split_first() else {
+        return Err("output-stream needs a monitor and optional parameters".to_string());
     };
+    parse_stream_rest(
+        StreamOptions {
+            output: Some(name.to_string()),
+            ..StreamOptions::default()
+        },
+        rest,
+    )
+}
+
+/// The parameters after the window or monitor.
+fn parse_stream_rest(mut opts: StreamOptions, rest: &[&str]) -> Result<StreamOptions, String> {
     let mut saw_bitrate = false;
     let mut saw_qp = false;
     let mut ws_bind: Option<SocketAddr> = None;
@@ -246,7 +275,7 @@ pub fn parse_stream_options(words: &[&str]) -> Result<StreamOptions, String> {
             continue;
         }
         let Some((key, value)) = word.split_once('=') else {
-            return Err(format!("unknown window-stream option {word:?}"));
+            return Err(format!("unknown stream option {word:?}"));
         };
         match key {
             "fps" => {
@@ -302,7 +331,14 @@ pub fn parse_stream_options(words: &[&str]) -> Result<StreamOptions, String> {
             "token" => {
                 ws_token = Some(parse_ws_token(value)?);
             }
-            _ => return Err(format!("unknown window-stream option {key:?}")),
+            "cursor" if opts.output.is_some() => {
+                opts.cursor = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("{value:?} is not on or off")),
+                };
+            }
+            _ => return Err(format!("unknown stream option {key:?}")),
         }
     }
 
@@ -546,10 +582,50 @@ fn write_unix_all(stream: &mut UnixStream, mut data: &[u8]) -> bool {
     true
 }
 
+enum Source {
+    Window { id: u64, window: Window },
+    Output(Output),
+}
+
+impl Source {
+    fn window(&self) -> Option<&Window> {
+        match self {
+            Self::Window { window, .. } => Some(window),
+            Self::Output(_) => None,
+        }
+    }
+
+    fn window_id(&self) -> Option<u64> {
+        match self {
+            Self::Window { id, .. } => Some(*id),
+            Self::Output(_) => None,
+        }
+    }
+
+    /// The `id` or `output` member of a reply.
+    fn json(&self) -> String {
+        match self {
+            Self::Window { id, .. } => format!("\"id\":{id}"),
+            Self::Output(output) => format!("\"output\":{}", json_str(&output.name())),
+        }
+    }
+}
+
+/// What the next frame draws.
+struct Picture {
+    elements: Vec<JffElement>,
+    scale: f64,
+    size: (i32, i32),
+    clear: [f32; 4],
+    /// The colors the elements were built for, until they are drawn.
+    _frame: Option<OutputFrame>,
+}
+
 struct ActiveStream {
     stream_id: u64,
-    window_id: u64,
-    window: Window,
+    source: Source,
+    /// The monitor was drawn since the last look.
+    drawn: bool,
     opts: StreamOptions,
     src_size: (i32, i32),
     out_size: (u16, u16),
@@ -615,9 +691,15 @@ impl ActiveStream {
             None => ("null".to_string(), "null".to_string(), "0".to_string()),
         };
         format!(
-            "{{\"stream_id\":{},\"window_id\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{},\"encoder\":{},\"mode\":{},\"listen\":{ws_listen},\"port\":{ws_port},\"clients\":{ws_clients},\"frames\":{}}}",
+            "{{\"stream_id\":{},\"window_id\":{},\"output\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{},\"encoder\":{},\"mode\":{},\"listen\":{ws_listen},\"port\":{ws_port},\"clients\":{ws_clients},\"frames\":{}}}",
             self.stream_id,
-            self.window_id,
+            self.source
+                .window_id()
+                .map_or_else(|| "null".to_string(), |id| id.to_string()),
+            match &self.source {
+                Source::Output(output) => json_str(&output.name()),
+                Source::Window { .. } => "null".to_string(),
+            },
             self.out_size.0,
             self.out_size.1,
             self.opts.fps,
@@ -670,6 +752,13 @@ impl WindowStreamManager {
             next_id: 1,
             wake_tx,
             dark_pump: false,
+        }
+    }
+
+    /// A frame was made for `output`: a stream of it may have something new.
+    pub fn output_drawn(&mut self, output: &Output) {
+        for s in &mut self.streams {
+            s.drawn |= matches!(&s.source, Source::Output(o) if o == output);
         }
     }
 
@@ -787,7 +876,7 @@ fn pick_vaapi_format(
 
 fn open_and_probe_encoder(
     state: &mut JffState,
-    window: &Window,
+    source: &Source,
     opts: &StreamOptions,
 ) -> Result<
     (
@@ -799,10 +888,9 @@ fn open_and_probe_encoder(
     ),
     String,
 > {
-    let color = capture_color(&state.config);
-    let _private = private::enter(state.private_now());
-    let (elements, scale, size) = state.window_surface_elements(window, color, 1.0)?;
-    let src_size = (size.w, size.h);
+    let _private = source.window().map(|_| private::enter(state.private_now()));
+    let picture = state.stream_picture(source, opts.cursor)?;
+    let (elements, scale, src_size) = (&picture.elements, picture.scale, picture.size);
     let (out_w, out_h) = compute_output_size(src_size, opts.max_size);
     let fps_hint = if opts.fps == 0 { 60 } else { opts.fps as i32 };
     let bitrate = opts.bitrate_kbps.unwrap_or(0) as i32;
@@ -830,8 +918,8 @@ fn open_and_probe_encoder(
                                 &mut slots[0].dmabuf,
                                 src_size,
                                 scale,
-                                &elements,
-                                [0.0, 0.0, 0.0, 1.0],
+                                elements,
+                                picture.clear,
                             ) {
                                 vaapi_err = Some(err);
                                 continue;
@@ -917,8 +1005,8 @@ fn open_and_probe_encoder(
             state.backend.renderer(),
             src_size,
             scale,
-            &elements,
-            [0.0, 0.0, 0.0, 1.0],
+            elements,
+            picture.clear,
             &mut buf,
         )?;
     }
@@ -947,22 +1035,62 @@ fn open_and_probe_encoder(
 }
 
 impl JffState {
-    /// Start a `window-stream` session and return `(stream_id, detach)`. Writes the initial JSON
-    /// line directly to `conn` before any binary data is sent.
+    /// What a stream of `source` shows now.
+    fn stream_picture(&mut self, source: &Source, cursor: bool) -> Result<Picture, String> {
+        match source {
+            Source::Window { window, .. } => {
+                let color = capture_color(&self.config);
+                let (elements, scale, size) = self.window_surface_elements(window, color, 1.0)?;
+                Ok(Picture {
+                    elements,
+                    scale,
+                    size: (size.w, size.h),
+                    clear: [0.0, 0.0, 0.0, 1.0],
+                    _frame: None,
+                })
+            }
+            Source::Output(output) => {
+                let mut frame = self.output_live_frame(output, cursor)?;
+                Ok(Picture {
+                    elements: std::mem::take(&mut frame.elements),
+                    scale: frame.scale,
+                    size: frame.size,
+                    clear: BACKGROUND,
+                    _frame: Some(frame),
+                })
+            }
+        }
+    }
+
+    /// Start a `window-stream` or `output-stream` session and return `(stream_id, detach)`.
+    /// Writes the initial JSON line directly to `conn` before any binary data is sent.
     pub(crate) fn start_window_stream(
         &mut self,
         conn: &UnixStream,
         opts: StreamOptions,
     ) -> Result<(u64, bool), String> {
-        let window = self.target_window(opts.target)?;
-        let window_id = window
-            .user_data()
-            .get::<crate::ipc::WindowId>()
-            .map(|id| id.0)
-            .ok_or_else(|| "window has no id".to_string())?;
+        let source = match &opts.output {
+            Some(name) => Source::Output(
+                self.outputs
+                    .iter()
+                    .find(|output| output.name() == *name)
+                    .cloned()
+                    .ok_or_else(|| format!("no monitor named {name:?}"))?,
+            ),
+            None => {
+                let window = self.target_window(opts.target)?;
+                let id = window
+                    .user_data()
+                    .get::<crate::ipc::WindowId>()
+                    .map(|id| id.0)
+                    .ok_or_else(|| "window has no id".to_string())?;
+                Source::Window { id, window }
+            }
+        };
+        let subject = source.json();
 
         let (ring, enc, src_size, out_size, initial_au) =
-            open_and_probe_encoder(self, &window, &opts)?;
+            open_and_probe_encoder(self, &source, &opts)?;
 
         let gpu = enc.is_vaapi();
         let encoder_name = enc.codec_name().to_string();
@@ -1022,7 +1150,7 @@ impl JffState {
                     .as_deref()
                     .map_or_else(|| "null".to_string(), json_str);
                 let reply = format!(
-                    "{{\"ok\":true,\"stream\":\"websocket\",\"stream_id\":{stream_id},\"id\":{window_id},\"listen\":{},\"port\":{},\"url\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{gpu},\"encoder\":{},\"token\":{}}}\n",
+                    "{{\"ok\":true,\"stream\":\"websocket\",\"stream_id\":{stream_id},{subject},\"listen\":{},\"port\":{},\"url\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{gpu},\"encoder\":{},\"token\":{}}}\n",
                     json_str(&local.to_string()),
                     local.port(),
                     json_str(&url),
@@ -1045,8 +1173,12 @@ impl JffState {
                     StreamFormat::Framed => "framed",
                     StreamFormat::Raw => "raw",
                 };
+                let kind = match &source {
+                    Source::Window { .. } => "window",
+                    Source::Output(_) => "output",
+                };
                 let reply = format!(
-                    "{{\"ok\":true,\"stream\":\"window\",\"stream_id\":{stream_id},\"id\":{window_id},\"format\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{gpu},\"encoder\":{},\"live_bitrate\":{}}}\n",
+                    "{{\"ok\":true,\"stream\":\"{kind}\",\"stream_id\":{stream_id},{subject},\"format\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{gpu},\"encoder\":{},\"live_bitrate\":{}}}\n",
                     json_str(fmt_str),
                     out_size.0,
                     out_size.1,
@@ -1226,7 +1358,7 @@ impl JffState {
 
         let now = Instant::now();
         // Kick the window with a frame callback in case it was off-workspace or occluded.
-        if let Some(output) = self.outputs.first() {
+        if let (Some(output), Some(window)) = (self.outputs.first(), source.window()) {
             let time = self.start_time.elapsed();
             window.send_frame(output, time, Some(Duration::ZERO), |_, _| {
                 Some(output.clone())
@@ -1235,8 +1367,8 @@ impl JffState {
         let _ = json_reply;
         self.window_streams.streams.push(ActiveStream {
             stream_id,
-            window_id,
-            window,
+            source,
+            drawn: true,
             opts,
             src_size,
             out_size,
@@ -1319,7 +1451,7 @@ impl JffState {
                 None => true,
                 Some(target) => {
                     self.window_streams.streams[i].stream_id == target
-                        || self.window_streams.streams[i].window_id == target
+                        || self.window_streams.streams[i].source.window_id() == Some(target)
                 }
             };
             if matches {
@@ -1387,7 +1519,7 @@ impl JffState {
             .window_streams
             .streams
             .iter()
-            .any(|s| self.window_is_dark(&s.window));
+            .any(|s| s.source.window().is_some_and(|w| self.window_is_dark(w)));
         if !dark {
             return;
         }
@@ -1417,19 +1549,25 @@ impl JffState {
             if s.ws_hub.as_ref().is_some_and(|ws| ws.client_count() == 0) {
                 continue;
             }
-            if !self.window_is_dark(&s.window) {
+            let Some(window) = s.source.window().filter(|w| self.window_is_dark(w)) else {
                 continue;
-            }
+            };
             let fps = if s.opts.fps == 0 { 60 } else { s.opts.fps };
             let step = Duration::from_micros(1_000_000 / u64::from(fps));
             every = Some(every.map_or(step, |old| old.min(step)));
-            self.kick_streamed_window(&s.window, true);
+            self.kick_streamed_window(window, true);
         }
         every
     }
 
     fn service_one_window_stream(&mut self, s: &mut ActiveStream) -> bool {
-        if !s.window.alive() || self.desk.find_by(|w| *w == s.window).is_none() {
+        let there = match &s.source {
+            Source::Window { window, .. } => {
+                window.alive() && self.desk.find_by(|w| w == window).is_some()
+            }
+            Source::Output(output) => self.outputs.contains(output),
+        };
+        if !there {
             return false;
         }
 
@@ -1440,14 +1578,22 @@ impl JffState {
             }
         }
 
-        let color = capture_color(&self.config);
-        let _private = private::enter(self.private_now());
-        let Ok((elements, scale, size)) = self.window_surface_elements(&s.window, color, 1.0)
-        else {
+        // A monitor that was not drawn shows what it showed.
+        let idle = !s.drawn && !s.throttled && !s.force_idr.load(Ordering::Acquire);
+        if idle && matches!(s.source, Source::Output(_)) {
+            return true;
+        }
+
+        // The picture of a monitor sees to this itself.
+        let _private = s
+            .source
+            .window()
+            .map(|_| private::enter(self.private_now()));
+        let Ok(picture) = self.stream_picture(&s.source, s.opts.cursor) else {
             // Session locked or window temporarily has no size: keep alive without capturing.
             return true;
         };
-        let new_src = (size.w, size.h);
+        let (elements, scale, new_src) = (&picture.elements, picture.scale, picture.size);
         if new_src != s.src_size {
             if !self.reconfigure_window_stream(s, new_src) {
                 return false;
@@ -1455,17 +1601,24 @@ impl JffState {
         }
 
         let force_idr = s.force_idr.load(Ordering::Acquire);
-        let sig = window_signature(&s.window);
-        let changed = s.last_sig.as_ref() != Some(&sig);
+        let sig = s.source.window().map(window_signature);
+        let changed = s.drawn || (sig.is_some() && s.last_sig != sig);
         if !changed && !force_idr && !s.throttled {
-            self.kick_streamed_window(&s.window, false);
+            if let Some(window) = s.source.window() {
+                self.kick_streamed_window(window, false);
+            }
             return true;
         }
 
         let now = Instant::now();
         if s.opts.fps > 0 && !force_idr {
             let min_interval = Duration::from_nanos(1_000_000_000 / u64::from(s.opts.fps));
-            let next_at = s.last_capture + min_interval;
+            // A monitor comes at its own pace: a frame a little early must not be left out.
+            let early = match s.source {
+                Source::Window { .. } => Duration::ZERO,
+                Source::Output(_) => min_interval / 8,
+            };
+            let next_at = s.last_capture + min_interval - early;
             if now < next_at {
                 s.throttled = true;
                 if !s.timer_armed {
@@ -1497,9 +1650,10 @@ impl JffState {
             return true;
         };
 
-        let damage = s.damage.advance(new_src, scale, &elements);
+        let damage = s.damage.advance(new_src, scale, elements);
         if damage.is_empty() && !force_idr {
-            s.last_sig = Some(sig);
+            s.last_sig = sig;
+            s.drawn = false;
             s.throttled = false;
             return true;
         }
@@ -1515,8 +1669,8 @@ impl JffState {
                     &mut slot.dmabuf,
                     new_src,
                     scale,
-                    &elements,
-                    [0.0, 0.0, 0.0, 1.0],
+                    elements,
+                    picture.clear,
                 ) {
                     tracing::warn!("window-stream {} GPU render failed: {err}", s.stream_id);
                     s.damage.reset();
@@ -1542,8 +1696,8 @@ impl JffState {
                         self.backend.renderer(),
                         new_src,
                         scale,
-                        &elements,
-                        [0.0, 0.0, 0.0, 1.0],
+                        elements,
+                        picture.clear,
                         &mut buf,
                     ) {
                         tracing::warn!("window-stream {} render failed: {err}", s.stream_id);
@@ -1569,17 +1723,20 @@ impl JffState {
             return false;
         }
 
-        s.last_sig = Some(sig);
+        s.last_sig = sig;
+        s.drawn = false;
         s.last_capture = now;
         s.throttled = false;
 
-        self.kick_streamed_window(&s.window, changed);
+        if let Some(window) = s.source.window() {
+            self.kick_streamed_window(window, changed);
+        }
         true
     }
 
     /// Keep frame callbacks flowing to a streamed window even when hidden, on another workspace,
     /// covered by another window, or with monitors off, held to its `fps-limit` like the others.
-    fn kick_streamed_window(&self, window: &smithay::desktop::Window, changed: bool) {
+    fn kick_streamed_window(&self, window: &Window, changed: bool) {
         let time = self.start_time.elapsed();
         let held = self
             .desk

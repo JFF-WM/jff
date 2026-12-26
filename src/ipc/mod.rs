@@ -146,8 +146,12 @@
 //!                            plain `ws://`, there is no TLS: off loopback, the video and the token
 //!                            cross the network unencrypted (jff logs a warning), so go through an SSH
 //!                            tunnel (`ssh -L`) or a VPN
-//! window-streams             list active `window-stream` sessions as JSON
-//! window-stream-stop [ID|all]  stop one active `window-stream` (by stream id or window id), or all
+//! output-stream MONITOR [cursor=on|off] [...]  the same for a whole monitor, also a virtual one from
+//!                            `output create`: every window on it, menus and panels included, and
+//!                            the pointer unless `cursor=off`. Takes the parameters of
+//!                            `window-stream`, the reply has `"output":"NAME"` in place of `id`
+//! window-streams             list active `window-stream` and `output-stream` sessions as JSON
+//! window-stream-stop [ID|all]  stop one of them (by stream id or window id), or all
 //! phone-cast [fullscreen] [title=TEXT]  show the phone's screen as a window (app id `jff.phone-cast`).
 //!                            Replies with one JSON line, then the connection is a binary stream the
 //!                            other way round: the sender writes frames `[u32 BE len][u32 BE flags]
@@ -846,7 +850,8 @@ pub enum Request {
     /// then it is the window alone, so every member of a container (every tab of a tabbed one) has
     /// a picture of its own. The last field (`raw`) asks for bare pixels instead of a PNG.
     WindowThumbnail(u64, Option<(u32, u32)>, bool, bool),
-    /// `window-stream ID|focused ...`: stream a window as H.264 Access Units over IPC or WebSocket.
+    /// `window-stream ID|focused ...` or `output-stream MONITOR ...`: stream a window or a
+    /// monitor as H.264 Access Units over IPC or WebSocket.
     WindowStream(crate::feature::window_stream::StreamOptions),
     /// `window-streams`: list active window streams.
     WindowStreams,
@@ -1199,7 +1204,7 @@ pub(crate) fn parse_window_fps(words: &[&str]) -> Result<Request, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, open-on, minimize, unminimize, show-desktop, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, move-to-container, container-with, leave-container, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, type-key-only, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, pick-list, pick-list-step, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, toggle-damage-view, hwga, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, output-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, type-key-only, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, pick-list, pick-list-step, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, toggle-damage-view, hwga, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1589,6 +1594,11 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("window-stream", rest) => {
             return Ok(Request::WindowStream(
                 crate::feature::window_stream::parse_stream_options(rest)?,
+            ));
+        }
+        ("output-stream", rest) => {
+            return Ok(Request::WindowStream(
+                crate::feature::window_stream::parse_output_stream_options(rest)?,
             ));
         }
         ("window-streams", []) => return Ok(Request::WindowStreams),
@@ -4346,8 +4356,12 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
                 "window-stream ID|focused [OPTIONS]",
                 "stream a window as H.264 Access Units (GPU VAAPI / x264) over IPC or ws=[HOST:]PORT",
             ),
-            ("window-streams", "list active window streams"),
-            ("window-stream-stop [ID|all]", "stop active window stream(s)"),
+            (
+                "output-stream MONITOR [OPTIONS]",
+                "stream a whole monitor, takes what window-stream takes and cursor=on|off",
+            ),
+            ("window-streams", "list the active streams"),
+            ("window-stream-stop [ID|all]", "stop active stream(s)"),
         ],
     ),
     (
@@ -4504,7 +4518,7 @@ pub fn client(args: &[String]) -> anyhow::Result<i32> {
     if args[0] == "watch" {
         return watch_client(args, pretty_print);
     }
-    if args[0] == "window-stream" {
+    if matches!(args[0].as_str(), "window-stream" | "output-stream") {
         return window_stream_client(args, pretty_print);
     }
     if args[0] == "nested-x" {
@@ -4648,7 +4662,8 @@ fn window_stream_client(args: &[String], pretty_print: bool) -> anyhow::Result<i
     }
     let header_text = String::from_utf8_lossy(&first_line);
     if first_line.starts_with(b"{\"ok\":false") {
-        print!("{}", render(&header_text, pretty_print));
+        // not into the player the video is piped to
+        eprint!("{}", render(&header_text, pretty_print));
         return Ok(1);
     }
 

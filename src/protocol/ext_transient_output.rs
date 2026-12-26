@@ -110,6 +110,7 @@ impl JffState {
                         state.send_frame_callbacks(&output);
                         state.image_copy.output_drawn(&output);
                         state.wlr_screencopy.output_drawn(&output);
+                        state.window_streams.output_drawn(&output);
                     }
                     TimeoutAction::ToDuration(FRAME_INTERVAL)
                 });

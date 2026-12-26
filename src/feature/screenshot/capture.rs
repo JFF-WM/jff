@@ -242,10 +242,10 @@ impl Drop for ScopeStack {
     }
 }
 
-struct OutputFrame {
-    elements: Vec<JffElement>,
-    size: (i32, i32),
-    scale: f64,
+pub(crate) struct OutputFrame {
+    pub(crate) elements: Vec<JffElement>,
+    pub(crate) size: (i32, i32),
+    pub(crate) scale: f64,
     /// Keeps the colors the elements were built for active until the picture is rendered.
     _color_scope: gamut::Scope,
 }
@@ -731,6 +731,15 @@ impl JffState {
             &frame.elements,
             BACKGROUND,
         )
+    }
+
+    /// What `capture_output_overview` draws, for a caller that draws it itself.
+    pub(crate) fn output_live_frame(
+        &mut self,
+        output: &Output,
+        with_cursor: bool,
+    ) -> Result<OutputFrame, String> {
+        self.output_frame(output, with_cursor, None, false, true)
     }
 
     /// A picture of `output` as `capture_output_overview` makes it, drawn straight into the client's

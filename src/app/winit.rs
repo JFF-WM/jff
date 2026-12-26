@@ -736,6 +736,7 @@ impl JffState {
                     if let Some(output) = self.outputs.first() {
                         self.image_copy.output_drawn(output);
                         self.wlr_screencopy.output_drawn(output);
+                        self.window_streams.output_drawn(output);
                         let mut feedback = crate::protocol::presentation::take_feedback(
                             &self.desk,
                             output,

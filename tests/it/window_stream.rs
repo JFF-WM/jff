@@ -16,9 +16,20 @@ use jff_wm::feature::window_stream::ws::{
     WsPolicy,
 };
 use jff_wm::feature::window_stream::{
-    compute_output_size, parse_stream_options, parse_stream_word, StreamCodec, StreamFormat,
-    StreamMode, StreamOptions, StreamWord, TokenSpec,
+    compute_output_size, parse_output_stream_options, parse_stream_options, parse_stream_word,
+    StreamCodec, StreamFormat, StreamMode, StreamOptions, StreamWord, TokenSpec,
 };
+
+#[test]
+fn a_monitor_is_streamed_with_the_same_parameters() {
+    let opts = parse_output_stream_options(&["TRANSIENT-0", "fps=30", "cursor=off"]).unwrap();
+    assert_eq!(opts.output.as_deref(), Some("TRANSIENT-0"));
+    assert_eq!((opts.target, opts.fps, opts.cursor), (None, 30, false));
+    assert!(parse_output_stream_options(&["DP-1"]).unwrap().cursor);
+    assert!(parse_output_stream_options(&[]).is_err());
+    assert!(parse_output_stream_options(&["DP-1", "cursor=maybe"]).is_err());
+    assert!(parse_stream_options(&["1", "cursor=off"]).is_err());
+}
 
 #[test]
 fn stream_options_parse_defaults_and_variants() {
@@ -26,6 +37,8 @@ fn stream_options_parse_defaults_and_variants() {
         parse_stream_options(&["42"]),
         Ok(StreamOptions {
             target: Some(42),
+            output: None,
+            cursor: true,
             fps: 60,
             bitrate_kbps: Some(8000),
             qp: None,
@@ -48,6 +61,8 @@ fn stream_options_parse_defaults_and_variants() {
         ]),
         Ok(StreamOptions {
             target: None,
+            output: None,
+            cursor: true,
             fps: 120,
             bitrate_kbps: None,
             qp: Some(20),
@@ -65,6 +80,8 @@ fn stream_options_parse_defaults_and_variants() {
         parse_stream_options(&["7", "fps=0", "bitrate=15000", "codec=x264", "format=raw"]),
         Ok(StreamOptions {
             target: Some(7),
+            output: None,
+            cursor: true,
             fps: 0,
             bitrate_kbps: Some(15000),
             qp: None,

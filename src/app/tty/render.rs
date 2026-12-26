@@ -572,6 +572,7 @@ impl JffState {
             self.startup_drawn(&output);
             self.image_copy.output_drawn(&output);
             self.wlr_screencopy.output_drawn(&output);
+            self.window_streams.output_drawn(&output);
             self.send_frame_callbacks(&output);
         } else {
             self.release_fifo_barriers(&output);
@@ -789,6 +790,7 @@ impl JffState {
             self.startup_drawn(&output);
             self.image_copy.output_drawn(&output);
             self.wlr_screencopy.output_drawn(&output);
+            self.window_streams.output_drawn(&output);
             self.send_frame_callbacks(&output);
         } else {
             // no vblank is coming: the timer stands in for it, as on the primary
