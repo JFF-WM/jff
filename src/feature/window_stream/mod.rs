@@ -38,12 +38,15 @@ use smithay::reexports::calloop::LoopHandle;
 use smithay::utils::{DeviceFd, IsAlive};
 
 use crate::app::{Backend, BACKGROUND};
+use crate::feature::outputs::output_rect;
 use crate::feature::screenshot::{render_to_dmabuf, render_to_rgba_into, DamageTrack, OutputFrame};
 use crate::primitives::color::ContentLight;
 use crate::primitives::hdr_output::FinalPass;
 use crate::primitives::json::json_str;
+use crate::primitives::layout;
 use crate::protocol::color_management::{capture_color, hdr_color, WorkingSpace};
 use crate::protocol::image_copy::window_signature;
+use crate::protocol::layer_shell::fullscreen_covers;
 use crate::render::effects::gamut;
 use crate::render::effects::hdr::{clear_color, linearize, StreamFrame};
 use crate::render::elements::JffElement;
@@ -442,6 +445,21 @@ fn parse_stream_rest(mut opts: StreamOptions, rest: &[&str]) -> Result<StreamOpt
         None => StreamMode::Ipc(ipc_format.unwrap_or(StreamFormat::Framed)),
     };
     Ok(opts)
+}
+
+/// The turn a picture taken at `now` counts for, `last` being the one before: on the grid of `fps`
+/// while pictures keep up with it, so early ones do not add up to a higher rate, else `now`.
+pub fn capture_turn(last: Instant, now: Instant, fps: u32) -> Instant {
+    if fps == 0 {
+        return now;
+    }
+    let step = Duration::from_secs(1) / fps;
+    let turn = last + step;
+    if now < turn + step {
+        turn.min(now + step / 4)
+    } else {
+        now
+    }
 }
 
 enum StreamWake {
@@ -1696,9 +1714,7 @@ impl JffState {
         let geo = window.geometry();
         let output = self.desk.pos_of(|w| w == window).and_then(|pos| {
             let on = self.rect_for_window(pos, (geo.size.w, geo.size.h));
-            self.outputs
-                .iter()
-                .find(|output| crate::feature::outputs::output_rect(output) == on)
+            self.outputs.iter().find(|output| output_rect(output) == on)
         });
         match output {
             Some(output) => !self.output_powered(output),
@@ -1710,6 +1726,33 @@ impl JffState {
                         .all(|output| !self.output_powered(output))
             }
         }
+    }
+
+    /// Whether `send_frame_callbacks` reaches `window` where it is now.
+    fn window_gets_callbacks(&self, window: &Window) -> bool {
+        let Some(entry) = self.desk.find_by(|w| w == window) else {
+            return false;
+        };
+        if !self.desk.is_visible(entry) || self.window_is_dark(window) {
+            return false;
+        }
+        let Some(rect) = self
+            .window_monitor(window)
+            .map(|output| output_rect(&output))
+        else {
+            return false;
+        };
+        // behind a fullscreen window nothing is asked for frames
+        !fullscreen_covers(&self.desk, rect)
+            || self
+                .desk
+                .top_down()
+                .find(|other| {
+                    let size = other.window.geometry().size;
+                    let area = (other.pos.0, other.pos.1, size.w.max(1), size.h.max(1));
+                    layout::intersects(area, rect)
+                })
+                .is_some_and(|top| top.window == *window)
     }
 
     /// Start the timer that keeps frame callbacks going to the streamed windows on monitors that
@@ -1821,12 +1864,8 @@ impl JffState {
         let now = Instant::now();
         if s.opts.fps > 0 && !force_idr {
             let min_interval = Duration::from_nanos(1_000_000_000 / u64::from(s.opts.fps));
-            // A monitor comes at its own pace: a frame a little early must not be left out.
-            let early = match s.source {
-                Source::Window { .. } => Duration::ZERO,
-                Source::Output(_) => min_interval / 8,
-            };
-            let next_at = s.last_capture + min_interval - early;
+            // Frames come at their own pace: one a little early must not be left out.
+            let next_at = s.last_capture + min_interval - min_interval / 4;
             if now < next_at {
                 s.throttled = true;
                 if !s.timer_armed {
@@ -1928,7 +1967,7 @@ impl JffState {
 
         s.last_sig = sig;
         s.drawn = false;
-        s.last_capture = now;
+        s.last_capture = capture_turn(s.last_capture, now, s.opts.fps);
         s.throttled = false;
 
         if let Some(window) = s.source.window() {
@@ -1939,7 +1978,12 @@ impl JffState {
 
     /// Keep frame callbacks flowing to a streamed window even when hidden, on another workspace,
     /// covered by another window, or with monitors off, held to its `fps-limit` like the others.
+    ///
+    /// A window its monitor asks for frames is left to that, or it would draw more than it shows.
     fn kick_streamed_window(&self, window: &Window, changed: bool) {
+        if self.window_gets_callbacks(window) {
+            return;
+        }
         let time = self.start_time.elapsed();
         let held = self
             .desk

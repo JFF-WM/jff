@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jff_wm::feature::window_stream::ffi::Encoder;
 use jff_wm::feature::window_stream::h264::{
@@ -16,8 +16,9 @@ use jff_wm::feature::window_stream::ws::{
     WsPolicy,
 };
 use jff_wm::feature::window_stream::{
-    compute_output_size, parse_output_stream_options, parse_stream_options, parse_stream_word,
-    StreamCodec, StreamFormat, StreamMode, StreamOptions, StreamWord, TokenSpec, VideoFormat,
+    capture_turn, compute_output_size, parse_output_stream_options, parse_stream_options,
+    parse_stream_word, StreamCodec, StreamFormat, StreamMode, StreamOptions, StreamWord, TokenSpec,
+    VideoFormat,
 };
 
 #[test]
@@ -547,7 +548,7 @@ fn ws_handshake_has_an_overall_deadline() {
         .unwrap();
     // Drip bytes of an unfinished request: each read succeeds, but the handshake as a whole
     // must still be cut off at the deadline, which closes the socket (read returns 0/error).
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let mut closed = false;
     while started.elapsed() < Duration::from_secs(8) {
         if slow.write_all(b"G").is_err() {
@@ -574,7 +575,6 @@ fn ws_handshake_has_an_overall_deadline() {
 #[test]
 fn auth_limiter_locks_a_peer_out_for_a_window_and_forgives_a_good_one() {
     use std::net::Ipv6Addr;
-    use std::time::Instant;
 
     let limiter = AuthLimiter::default();
     let t0 = Instant::now();
@@ -626,8 +626,6 @@ fn auth_limiter_locks_a_peer_out_for_a_window_and_forgives_a_good_one() {
 
 #[test]
 fn auth_limiter_memory_is_bounded() {
-    use std::time::Instant;
-
     let limiter = AuthLimiter::default();
     let t0 = Instant::now();
     // Far more peers than it keeps: must not grow without bound or panic, and the newest peer
@@ -875,10 +873,10 @@ fn ws_slow_client_frame_does_not_stall_broadcast_and_is_dropped() {
     };
 
     // The encoder thread calls `broadcast` for every frame: it must never wait on that client.
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let mut worst = Duration::ZERO;
     while started.elapsed() < Duration::from_millis(2500) {
-        let t = std::time::Instant::now();
+        let t = Instant::now();
         hub.broadcast(&test_au(true));
         worst = worst.max(t.elapsed());
         std::thread::sleep(Duration::from_millis(20));
@@ -1053,4 +1051,39 @@ fn av1_keyframes_carry_their_sequence_header() {
     seeded.seed_extradata(&[&[0x81, 0, 0, 0], &sequence[..]].concat());
     let first = [&sequence[..], &frame].concat();
     assert_eq!(seeded.normalize(&frame, true), (first.into(), true));
+}
+
+#[test]
+fn a_stream_takes_frames_that_come_a_little_early() {
+    // what `service_one_window_stream` does with frames that come at `times`, in ms
+    let taken = |fps: u32, times: &[f64]| {
+        let start = Instant::now();
+        let step = Duration::from_secs(1) / fps;
+        let mut last = start;
+        times
+            .iter()
+            .filter(|ms| {
+                let now = start + Duration::from_secs_f64(*ms / 1000.0);
+                let take = now >= last + step - step / 4;
+                if take {
+                    last = capture_turn(last, now, fps);
+                }
+                take
+            })
+            .count()
+    };
+    let wobbly = |hz: f64| -> Vec<f64> {
+        (1..=600)
+            .map(|n| f64::from(n) * 1000.0 / hz + [0.0, 1.5, -1.5, 0.7, -0.4][n as usize % 5])
+            .collect()
+    };
+    assert_eq!(taken(60, &wobbly(60.0)), 600);
+    assert_eq!(taken(120, &wobbly(120.0)), 600);
+    // twice too many: half of them
+    assert!((295..=305).contains(&taken(60, &wobbly(120.0))));
+    assert!((355..=370).contains(&taken(60, &wobbly(100.0))));
+    // after a pause it goes on from there, without a burst
+    let paused = Instant::now();
+    let now = paused + Duration::from_secs(5);
+    assert_eq!(capture_turn(paused, now, 60), now);
 }
