@@ -92,7 +92,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
-use smithay::wayland::compositor::{with_states, Cacheable, SurfaceData};
+use smithay::wayland::compositor::{get_parent, with_states, Cacheable, SurfaceData};
 
 use crate::config::Config;
 use crate::primitives::color::{
@@ -648,7 +648,11 @@ impl Dispatch<WpColorManagerV1, ()> for JffState {
                 }
             }
             Request::GetSurfaceFeedback { id, surface } => {
-                let name = feedback_output_name(&state.outputs, &surface);
+                let name = feedback_output_name(
+                    &state.outputs,
+                    &state.windows_on_transient_outputs(),
+                    &surface,
+                );
                 let told = state.color_management.output_description(&name).identity;
                 let object = data_init.init(
                     id,
@@ -796,7 +800,11 @@ impl Dispatch<WpColorManagementSurfaceFeedbackV1, ColorFeedback> for JffState {
             resource.post_error(Error::Inert, "the wl_surface is gone");
             return;
         }
-        let name = feedback_output_name(&state.outputs, &data.surface);
+        let name = feedback_output_name(
+            &state.outputs,
+            &state.windows_on_transient_outputs(),
+            &data.surface,
+        );
         let described = state.color_management.output_description(&name);
         data.told.store(described.identity, Ordering::SeqCst);
         init_ready(
@@ -928,7 +936,22 @@ impl Dispatch<WpImageDescriptionV1, ImageDescriptionData> for JffState {
 
 /// The name of the monitor a surface is shown on: its primary scanout output, the first monitor
 /// before it has been drawn. Empty when there is none.
-fn feedback_output_name(outputs: &[Output], surface: &WlSurface) -> String {
+///
+/// `virtual_ones` are the windows on virtual monitors, which show no frame to tell by.
+fn feedback_output_name(
+    outputs: &[Output],
+    virtual_ones: &[(WlSurface, String)],
+    surface: &WlSurface,
+) -> String {
+    if !virtual_ones.is_empty() {
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        if let Some((_, name)) = virtual_ones.iter().find(|(window, _)| *window == root) {
+            return name.clone();
+        }
+    }
     with_states(surface, |states| {
         surface_primary_scanout_output(surface, states)
     })
@@ -1003,10 +1026,11 @@ fn told_identities(manager: &ColorManagement, names: &[String]) -> HashMap<Strin
 
 /// Take the HDR descriptions from the backend and say whether what clients are told about them changed.
 fn sync_hdr_descriptions(state: &mut JffState) -> bool {
-    let wanted = match &state.backend {
+    let mut wanted = match &state.backend {
         crate::app::Backend::Tty(tty) => tty.hdr_descriptions(),
         crate::app::Backend::Winit(_) => state.winit_hdr_descriptions(),
     };
+    wanted.extend(state.transient_outputs.hdr_descriptions());
     let manager = &mut state.color_management;
     let same = wanted.len() == manager.hdr.len()
         && wanted.iter().all(|(name, description)| {
@@ -1058,6 +1082,10 @@ fn notify_changed(state: &mut JffState, changed: &HashSet<String>) {
 /// surfaces may have moved.
 pub fn refresh_feedbacks(state: &mut JffState) {
     state.color_management.feedbacks.retain(|f| f.is_alive());
+    if state.color_management.feedbacks.is_empty() {
+        return;
+    }
+    let virtual_ones = state.windows_on_transient_outputs();
     for feedback in &state.color_management.feedbacks {
         let Some(data) = feedback.data::<ColorFeedback>() else {
             continue;
@@ -1065,7 +1093,7 @@ pub fn refresh_feedbacks(state: &mut JffState) {
         if !data.surface.is_alive() {
             continue;
         }
-        let name = feedback_output_name(&state.outputs, &data.surface);
+        let name = feedback_output_name(&state.outputs, &virtual_ones, &data.surface);
         let identity = state.color_management.output_description(&name).identity;
         if data.told.swap(identity, Ordering::SeqCst) == identity {
             continue;

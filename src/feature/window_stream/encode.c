@@ -1,14 +1,16 @@
 /*
- * Native FFmpeg low-latency H.264 encoder for jff window-stream.
+ * Native FFmpeg low-latency H.264, H.265 and AV1 encoder for jff window-stream.
  *
  * Supports two paths:
  *   1. GPU VAAPI zero-copy path: DRM_PRIME dmabuf -> hwmap(vaapi) ->
- * scale_vaapi (NV12 BT.709) -> h264_vaapi
+ * scale_vaapi (NV12 BT.709) -> h264_vaapi, hevc_vaapi or av1_vaapi
+ *      With an HDR peak: 10 bit PQ in BT.2020 -> P010, H.265 or AV1 only
  *   2. CPU fallback path: RGBA -> sws_scale (YUV420P BT.709) -> libx264
  * (ultrafast + zerolatency)
  *
  * Both paths disable B-frames (max_b_frames = 0) and global headers so every
- * packet is an Annex-B Access Unit with inline SPS/PPS on keyframes.
+ * packet is an Annex-B Access Unit with inline SPS/PPS on keyframes (AV1: a
+ * temporal unit with its sequence header).
  */
 
 #define _GNU_SOURCE
@@ -28,12 +30,14 @@
 #include <libavutil/buffer.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_drm.h>
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixfmt.h>
 #include <libavutil/rational.h>
 #include <libswscale/swscale.h>
 
 #define FOURCC_ARGB8888 0x34325241u /* "AR24" */
+#define FOURCC_XRGB2101010 0x30335258u /* "XR30" */
 
 /* Seconds between periodic IDRs. Clients can also request one at any time
  * (see ws.rs), so this only bounds recovery from undetected decoder errors. */
@@ -79,6 +83,8 @@ struct JffStreamEnc {
   int fps_hint;
 
   /* How the VAAPI encoder was opened, to open it again at another bitrate. */
+  int video;
+  int hdr_peak; /* cd/m2, 0 for SDR */
   int va_profile;
   int va_low_power;
   const char *va_rc_mode;
@@ -145,7 +151,7 @@ static int drain_packets(struct JffStreamEnc *e, JffPacketCb cb, void *user,
     av_packet_unref(e->pkt);
   }
   if (r != AVERROR(EAGAIN) && r != AVERROR_EOF) {
-    set_err(err, err_cap, "receiving encoded H.264 packet", r);
+    set_err(err, err_cap, "receiving an encoded packet", r);
     return -1;
   }
   return 0;
@@ -161,7 +167,7 @@ static int64_t next_monotonic_pts(struct JffStreamEnc *e, int64_t pts_us) {
 
 static int build_vaapi_graph(struct JffStreamEnc *e, char *err,
                              size_t err_cap) {
-  char desc[512];
+  char desc[768];
   int r;
   e->graph = avfilter_graph_alloc();
   if (!e->graph) {
@@ -201,11 +207,22 @@ static int build_vaapi_graph(struct JffStreamEnc *e, char *err,
     return -1;
   }
 
-  snprintf(
-      desc, sizeof desc,
-      "hwmap=derive_device=vaapi,"
-      "scale_vaapi=w=%d:h=%d:format=nv12:out_color_matrix=bt709:out_range=tv",
-      e->out_w, e->out_h);
+  if (e->hdr_peak)
+    /* named the same on both sides, or the driver converts the colors */
+    snprintf(desc, sizeof desc,
+             "setparams=color_primaries=bt2020:color_trc=smpte2084:"
+             "colorspace=gbr:range=pc,"
+             "hwmap=derive_device=vaapi,"
+             "scale_vaapi=w=%d:h=%d:format=p010:out_color_matrix=bt2020nc:"
+             "out_range=tv:out_color_primaries=bt2020:"
+             "out_color_transfer=smpte2084",
+             e->out_w, e->out_h);
+  else
+    snprintf(
+        desc, sizeof desc,
+        "hwmap=derive_device=vaapi,"
+        "scale_vaapi=w=%d:h=%d:format=nv12:out_color_matrix=bt709:out_range=tv",
+        e->out_w, e->out_h);
 
   AVFilterInOut *outputs = avfilter_inout_alloc();
   AVFilterInOut *inputs = avfilter_inout_alloc();
@@ -259,6 +276,17 @@ static int try_open_vaapi(struct JffStreamEnc *e, const AVCodec *codec,
 
   (void)av_opt_set_int(ctx->priv_data, "async_depth", 1, 0);
   (void)av_opt_set_int(ctx->priv_data, "idr_interval", 0, 0);
+  if (e->hdr_peak) {
+    ctx->colorspace = AVCOL_SPC_BT2020_NCL;
+    ctx->color_primaries = AVCOL_PRI_BT2020;
+    ctx->color_trc = AVCOL_TRC_SMPTE2084;
+    ctx->color_range = AVCOL_RANGE_MPEG;
+  } else if (codec->id != AV_CODEC_ID_H264) {
+    ctx->colorspace = AVCOL_SPC_BT709;
+    ctx->color_primaries = AVCOL_PRI_BT709;
+    ctx->color_trc = AVCOL_TRC_BT709;
+    ctx->color_range = AVCOL_RANGE_MPEG;
+  }
   if (profile)
     (void)av_opt_set_int(ctx->priv_data, "profile", profile, 0);
   if (low_power)
@@ -271,13 +299,17 @@ static int try_open_vaapi(struct JffStreamEnc *e, const AVCodec *codec,
     ctx->rc_buffer_size = vbv_bits(bps, fps_hint);
   } else {
     ctx->global_quality = qp > 0 ? qp : 22;
+    if (codec->id == AV_CODEC_ID_AV1) /* 1 to 255 there, 1 to 51 here */
+      ctx->global_quality *= 5;
   }
   if (rc_mode && rc_mode[0])
     (void)av_opt_set(ctx->priv_data, "rc_mode", rc_mode, 0);
 
   int r = avcodec_open2(ctx, codec, NULL);
   if (r < 0) {
-    set_err(err, err_cap, "opening h264_vaapi", r);
+    char what[64];
+    snprintf(what, sizeof what, "opening %s", codec->name);
+    set_err(err, err_cap, what, r);
     avcodec_free_context(&ctx);
     return -1;
   }
@@ -289,7 +321,9 @@ static int try_open_vaapi(struct JffStreamEnc *e, const AVCodec *codec,
   return 0;
 }
 
-/* Try High profile with VDENC (low_power), then High without it, then Main.
+/* H.264: try High profile with VDENC (low_power), then High without it, then
+ * Main. H.265 and AV1: Main (Main 10 for H.265 in HDR), with VDENC and
+ * without.
  * Drivers that lack a feature fail avcodec_open2() and we fall through. */
 static int try_open_vaapi_variants(struct JffStreamEnc *e, const AVCodec *codec,
                                    AVBufferRef *hwframes, int fps_hint,
@@ -299,26 +333,47 @@ static int try_open_vaapi_variants(struct JffStreamEnc *e, const AVCodec *codec,
   static const struct {
     int profile;
     int low_power;
-  } variants[] = {{100, 1}, {100, 0}, {77, 0}};
-  for (size_t i = 0; i < sizeof variants / sizeof variants[0]; i++) {
+  } all[][3] = {{{100, 1}, {100, 0}, {77, 0}},
+                {{1, 1}, {1, 0}, {0, 0}},
+                {{0, 1}, {0, 0}, {0, 0}}},
+    *variants = NULL;
+  static const size_t counts[] = {3, 2, 2};
+  variants = all[e->video];
+  for (size_t i = 0; i < counts[e->video]; i++) {
+    int profile = variants[i].profile;
+    if (e->hdr_peak && codec->id == AV_CODEC_ID_HEVC)
+      profile = 2;
     if (try_open_vaapi(e, codec, hwframes, fps_hint, bitrate_kbps, qp, rc_mode,
-                       variants[i].profile, variants[i].low_power, err,
-                       err_cap) == 0)
+                       profile, variants[i].low_power, err, err_cap) == 0)
       return 0;
   }
   return -1;
 }
 
-struct JffStreamEnc *jff_stream_enc_open_vaapi(const char *device, int src_w,
+/* video: 0 H.264, 1 H.265, 2 AV1. hdr_peak: 0 for SDR, else the pictures are
+ * PQ in BT.2020 up to that many cd/m2. */
+struct JffStreamEnc *jff_stream_enc_open_vaapi(const char *device, int video,
+                                               int hdr_peak, int src_w,
                                                int src_h, int out_w, int out_h,
                                                uint32_t fourcc, int fps,
                                                int bitrate_kbps, int qp,
                                                char *err, size_t err_cap) {
   av_log_set_level(AV_LOG_ERROR);
 
-  const AVCodec *codec = avcodec_find_encoder_by_name("h264_vaapi");
+  static const char *const names[] = {"h264_vaapi", "hevc_vaapi", "av1_vaapi"};
+  if (video < 0 || video > 2) {
+    set_err(err, err_cap, "unknown video format", 0);
+    return NULL;
+  }
+  if (hdr_peak > 0 && (video == 0 || fourcc != FOURCC_XRGB2101010)) {
+    set_err(err, err_cap, "HDR needs H.265 or AV1 and a 10 bit picture", 0);
+    return NULL;
+  }
+  const AVCodec *codec = avcodec_find_encoder_by_name(names[video]);
   if (!codec) {
-    set_err(err, err_cap, "h264_vaapi encoder is not available in FFmpeg", 0);
+    char what[64];
+    snprintf(what, sizeof what, "%s is not available in FFmpeg", names[video]);
+    set_err(err, err_cap, what, 0);
     return NULL;
   }
 
@@ -328,6 +383,8 @@ struct JffStreamEnc *jff_stream_enc_open_vaapi(const char *device, int src_w,
     return NULL;
   }
   e->is_vaapi = 1;
+  e->video = video;
+  e->hdr_peak = hdr_peak > 0 ? hdr_peak : 0;
   e->src_w = src_w;
   e->src_h = src_h;
   e->out_w = out_w;
@@ -356,7 +413,9 @@ struct JffStreamEnc *jff_stream_enc_open_vaapi(const char *device, int src_w,
   }
   AVHWFramesContext *fc = (AVHWFramesContext *)e->drm_frames->data;
   fc->format = AV_PIX_FMT_DRM_PRIME;
-  fc->sw_format = fourcc == FOURCC_ARGB8888 ? AV_PIX_FMT_BGRA : AV_PIX_FMT_BGR0;
+  fc->sw_format = e->hdr_peak                ? AV_PIX_FMT_X2RGB10LE
+                  : fourcc == FOURCC_ARGB8888 ? AV_PIX_FMT_BGRA
+                                              : AV_PIX_FMT_BGR0;
   fc->width = src_w;
   fc->height = src_h;
   if ((r = av_hwframe_ctx_init(e->drm_frames)) < 0) {
@@ -398,9 +457,29 @@ struct JffStreamEnc *jff_stream_enc_open_vaapi(const char *device, int src_w,
     jff_stream_enc_close(e);
     return NULL;
   }
-  snprintf(e->codec_name, sizeof e->codec_name, "%s", "h264_vaapi");
+  snprintf(e->codec_name, sizeof e->codec_name, "%s", names[video]);
 
   return e;
+}
+
+/* What the decoder needs to fit the picture to its screen. */
+static void tag_hdr(AVFrame *f, int peak) {
+  AVMasteringDisplayMetadata *m =
+      av_mastering_display_metadata_create_side_data(f);
+  if (m) {
+    static const int bt2020[3][2] = {{708, 292}, {170, 797}, {131, 46}};
+    for (int i = 0; i < 3; i++)
+      for (int j = 0; j < 2; j++)
+        m->display_primaries[i][j] = av_make_q(bt2020[i][j], 1000);
+    m->white_point[0] = av_make_q(3127, 10000);
+    m->white_point[1] = av_make_q(3290, 10000);
+    m->min_luminance = av_make_q(1, 10000);
+    m->max_luminance = av_make_q(peak, 1);
+    m->has_primaries = m->has_luminance = 1;
+  }
+  AVContentLightMetadata *l = av_content_light_metadata_create_side_data(f);
+  if (l)
+    l->MaxCLL = (unsigned)peak;
 }
 
 int jff_stream_enc_push_dmabuf(struct JffStreamEnc *e, int fd, uint64_t size,
@@ -482,10 +561,12 @@ int jff_stream_enc_push_dmabuf(struct JffStreamEnc *e, int fd, uint64_t size,
     e->filtered->pict_type =
         force_idr ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
     force_idr = 0;
+    if (e->hdr_peak)
+      tag_hdr(e->filtered, e->hdr_peak);
     r = avcodec_send_frame(e->enc, e->filtered);
     av_frame_unref(e->filtered);
     if (r < 0) {
-      set_err(err, err_cap, "sending frame to h264_vaapi", r);
+      set_err(err, err_cap, "sending a frame to the encoder", r);
       return -1;
     }
     if (drain_packets(e, cb, user, err, err_cap) < 0)
@@ -622,7 +703,7 @@ int jff_stream_enc_push_rgba(struct JffStreamEnc *e, const uint8_t *rgba,
   return drain_packets(e, cb, user, err, err_cap);
 }
 
-/* Encode at another bitrate from the next frame on. libx264 takes it as it runs. h264_vaapi reads
+/* Encode at another bitrate from the next frame on. libx264 takes it as it runs. VAAPI reads
  * it only when it is opened, so a second one takes over, which starts with a keyframe. On an error
  * the stream goes on as it was. */
 int jff_stream_enc_set_bitrate(struct JffStreamEnc *e, int bitrate_kbps,

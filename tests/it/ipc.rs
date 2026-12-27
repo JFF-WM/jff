@@ -48,25 +48,36 @@ fn requests_are_parsed() {
     assert_eq!(parse_request("outputs"), Ok(Request::Outputs));
     assert_eq!(
         parse_request("output create"),
-        Ok(Request::OutputCreate(None))
+        Ok(Request::OutputCreate(None, None))
     );
     assert_eq!(
         parse_request("output create 1920x1080"),
-        Ok(Request::OutputCreate(Some((1920, 1080))))
+        Ok(Request::OutputCreate(Some((1920, 1080)), None))
     );
     assert_eq!(
         parse_request("output create 1280X720"),
-        Ok(Request::OutputCreate(Some((1280, 720))))
+        Ok(Request::OutputCreate(Some((1280, 720)), None))
     );
     assert_eq!(
         parse_request("output create 800 600"),
-        Ok(Request::OutputCreate(Some((800, 600))))
+        Ok(Request::OutputCreate(Some((800, 600)), None))
     );
     assert_eq!(
         parse_request("output remove TRANSIENT-0"),
         Ok(Request::OutputRemove("TRANSIENT-0".to_string()))
     );
     assert!(parse_request("output").is_err());
+    assert_eq!(
+        parse_request("output create hdr"),
+        Ok(Request::OutputCreate(None, Some(1000)))
+    );
+    assert_eq!(
+        parse_request("output create 1920x1080 hdr=650"),
+        Ok(Request::OutputCreate(Some((1920, 1080)), Some(650)))
+    );
+    for wrong in ["hdr=", "hdr=50", "hdr=99999", "hdrx", "hdr 1920x1080"] {
+        assert!(parse_request(&format!("output create {wrong}")).is_err());
+    }
     assert!(parse_request("output create 1920").is_err());
     assert!(parse_request("output create 0x1080").is_err());
     assert!(parse_request("output create -5x10").is_err());

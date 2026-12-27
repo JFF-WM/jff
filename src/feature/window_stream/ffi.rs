@@ -7,6 +7,8 @@ mod inner {
     use std::os::unix::io::RawFd;
     use std::slice;
 
+    use super::super::VideoFormat;
+
     #[repr(C)]
     pub struct JffStreamEnc {
         _private: [u8; 0],
@@ -17,6 +19,8 @@ mod inner {
     extern "C" {
         fn jff_stream_enc_open_vaapi(
             device: *const c_char,
+            video: c_int,
+            hdr_peak: c_int,
             src_w: c_int,
             src_h: c_int,
             out_w: c_int,
@@ -88,6 +92,7 @@ mod inner {
         raw: *mut JffStreamEnc,
         is_vaapi: bool,
         codec_name: String,
+        video: VideoFormat,
     }
 
     // SAFETY: `JffStreamEnc` is exclusively owned by a single `Encoder` instance and has no
@@ -129,9 +134,12 @@ mod inner {
     }
 
     impl Encoder {
+        /// `hdr_peak`: the pictures are PQ in BT.2020 up to that many cd/m², `None` for SDR.
         #[allow(clippy::too_many_arguments)]
         pub fn open_vaapi(
             device: &str,
+            video: VideoFormat,
+            hdr_peak: Option<u32>,
             src_w: i32,
             src_h: i32,
             out_w: i32,
@@ -148,6 +156,8 @@ mod inner {
             let raw = unsafe {
                 jff_stream_enc_open_vaapi(
                     c_dev.as_ptr(),
+                    video as c_int,
+                    hdr_peak.map_or(0, |peak| peak as c_int),
                     src_w,
                     src_h,
                     out_w,
@@ -177,6 +187,7 @@ mod inner {
                 raw,
                 is_vaapi: true,
                 codec_name,
+                video,
             })
         }
 
@@ -221,6 +232,7 @@ mod inner {
                 raw,
                 is_vaapi: false,
                 codec_name,
+                video: VideoFormat::H264,
             })
         }
 
@@ -249,6 +261,10 @@ mod inner {
 
         pub fn codec_name(&self) -> &str {
             &self.codec_name
+        }
+
+        pub fn video(&self) -> VideoFormat {
+            self.video
         }
 
         pub fn extradata(&self) -> &[u8] {
@@ -343,6 +359,8 @@ mod inner {
 mod inner {
     use std::os::unix::io::RawFd;
 
+    use super::super::VideoFormat;
+
     pub struct Encoder;
 
     impl Encoder {
@@ -353,6 +371,8 @@ mod inner {
         #[allow(clippy::too_many_arguments)]
         pub fn open_vaapi(
             _device: &str,
+            _video: VideoFormat,
+            _hdr_peak: Option<u32>,
             _src_w: i32,
             _src_h: i32,
             _out_w: i32,
@@ -387,6 +407,10 @@ mod inner {
 
         pub fn codec_name(&self) -> &str {
             ""
+        }
+
+        pub fn video(&self) -> VideoFormat {
+            VideoFormat::H264
         }
 
         pub fn extradata(&self) -> &[u8] {

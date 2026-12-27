@@ -17,10 +17,17 @@ use std::time::Duration;
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::backend::{ClientId, GlobalId};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
 use smithay::utils::Transform;
+
+use crate::primitives::color::ImageDescription;
+use crate::primitives::hdr_output::{FinalPass, DEFAULT_SDR_WHITE};
+use crate::protocol::color_management::{
+    hdr_output_description, refresh_feedbacks, sync_output_color, WorkingSpace,
+};
 
 use super::ext_transient_output_bindings::server::{
     ext_transient_output_manager_v1::{self, ExtTransientOutputManagerV1},
@@ -48,6 +55,8 @@ pub struct TransientOutputs {
     /// The ones `jff msg output create` made: no client owns them, only `output remove` (or
     /// jff quitting) ends them.
     manual: Vec<Output>,
+    /// The peak in cd/m² of the ones that are HDR, by name.
+    hdr: HashMap<String, u32>,
     /// Requests waiting for the registry name of their output, by output name.
     pending: HashMap<String, ExtTransientOutputV1>,
     /// The stand-in for the vblank is running.
@@ -60,12 +69,34 @@ impl TransientOutputs {
         self.outputs.contains(output)
     }
 
+    /// The peak in cd/m² of an output that is HDR.
+    pub fn hdr_peak(&self, output: &Output) -> Option<u32> {
+        self.hdr.get(&output.name()).copied()
+    }
+
+    /// What a picture of an HDR output is drawn with.
+    pub fn hdr_capture(&self, output: &Output) -> Option<(WorkingSpace, FinalPass)> {
+        self.hdr_peak(output).map(hdr_of)
+    }
+
+    /// What clients are told about the HDR ones.
+    pub fn hdr_descriptions(&self) -> Vec<(String, ImageDescription)> {
+        self.hdr
+            .iter()
+            .map(|(name, peak)| {
+                let (space, pass) = hdr_of(*peak);
+                (name.clone(), hdr_output_description(&pass, space))
+            })
+            .collect()
+    }
+
     pub fn new(display: &DisplayHandle) -> Self {
         Self {
             _global: display.create_global::<JffState, ExtTransientOutputManagerV1, ()>(1, ()),
             next: 0,
             outputs: Vec::new(),
             manual: Vec::new(),
+            hdr: HashMap::new(),
             pending: HashMap::new(),
             timer_armed: false,
         }
@@ -112,6 +143,9 @@ impl JffState {
                         state.wlr_screencopy.output_drawn(&output);
                         state.window_streams.output_drawn(&output);
                     }
+                    if !state.transient_outputs.hdr.is_empty() {
+                        refresh_feedbacks(state);
+                    }
                     TimeoutAction::ToDuration(FRAME_INTERVAL)
                 });
         if armed.is_err() {
@@ -128,6 +162,7 @@ impl JffState {
         size: (i32, i32),
         model: String,
         serial: String,
+        hdr_peak: Option<u32>,
     ) -> Result<Output, String> {
         if self.transient_outputs.outputs.len() >= MAX_TRANSIENT_OUTPUTS {
             return Err(format!(
@@ -154,11 +189,33 @@ impl JffState {
             Some((0, 0).into()),
         );
         output.set_preferred(mode);
+        if let Some(peak) = hdr_peak {
+            self.transient_outputs.hdr.insert(output.name(), peak);
+        }
 
         self.add_output(output.clone());
         self.transient_outputs.outputs.push(output.clone());
+        if hdr_peak.is_some() {
+            sync_output_color(self);
+        }
         self.arm_transient_output_timer();
         Ok(output)
+    }
+
+    /// The windows on transient outputs, with the name of theirs.
+    pub fn windows_on_transient_outputs(&self) -> Vec<(WlSurface, String)> {
+        if self.transient_outputs.outputs.is_empty() {
+            return Vec::new();
+        }
+        self.desk
+            .top_down()
+            .filter_map(|entry| {
+                let output = self
+                    .window_monitor(&entry.window)
+                    .filter(|output| self.transient_outputs.contains(output))?;
+                Some((entry.window.toplevel()?.wl_surface().clone(), output.name()))
+            })
+            .collect()
     }
 
     /// End a transient output, whoever made it.
@@ -166,7 +223,11 @@ impl JffState {
         self.transient_outputs.outputs.retain(|o| o != output);
         self.transient_outputs.manual.retain(|o| o != output);
         self.transient_outputs.pending.remove(&output.name());
+        let was_hdr = self.transient_outputs.hdr.remove(&output.name()).is_some();
         self.remove_output(output);
+        if was_hdr {
+            sync_output_color(self);
+        }
     }
 
     /// The registry name of the output `name` is known: tell the client that asked for it.
@@ -194,10 +255,12 @@ impl JffState {
         self.destroy_transient_output(&output);
     }
 
-    /// `jff msg output create [WxH]`: a transient output that stays until `output remove`.
+    /// `jff msg output create [WxH] [hdr]`: a transient output that stays until `output remove`.
+    /// With a peak it is HDR, where the GPU can draw that.
     pub fn create_manual_transient_output(
         &mut self,
         size: Option<(i32, i32)>,
+        hdr_peak: Option<u32>,
     ) -> Result<Output, String> {
         let size = size.unwrap_or(DEFAULT_SIZE);
         if size.0 <= 0 || size.1 <= 0 || size.0 > MAX_SIDE || size.1 > MAX_SIDE {
@@ -206,7 +269,12 @@ impl JffState {
                 size.0, size.1
             ));
         }
-        let output = self.create_transient_output(size, "transient".into(), "Unknown".into())?;
+        let hdr_peak = hdr_peak.filter(|_| {
+            !self.config.color_management().off
+                && crate::render::effects::hdr::supported(self.backend.renderer())
+        });
+        let output =
+            self.create_transient_output(size, "transient".into(), "Unknown".into(), hdr_peak)?;
         self.transient_outputs.manual.push(output.clone());
         Ok(output)
     }
@@ -228,6 +296,17 @@ impl JffState {
         self.destroy_transient_output(&output);
         Ok(())
     }
+}
+
+fn hdr_of(peak: u32) -> (WorkingSpace, FinalPass) {
+    let space = WorkingSpace {
+        sdr_white: DEFAULT_SDR_WHITE,
+        sdr_transfer: Default::default(),
+    };
+    (
+        space,
+        FinalPass::new(DEFAULT_SDR_WHITE as f32, peak as f32, None),
+    )
 }
 
 fn mode_of(size: (i32, i32)) -> Mode {

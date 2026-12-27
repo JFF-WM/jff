@@ -733,13 +733,15 @@ impl JffState {
         )
     }
 
-    /// What `capture_output_overview` draws, for a caller that draws it itself.
+    /// What `capture_output_overview` draws, for a caller that draws it itself. For `hdr` the
+    /// elements still have to go through `linearize`.
     pub(crate) fn output_live_frame(
         &mut self,
         output: &Output,
         with_cursor: bool,
+        hdr: Option<WorkingSpace>,
     ) -> Result<OutputFrame, String> {
-        self.output_frame(output, with_cursor, None, false, true)
+        self.output_frame(output, with_cursor, hdr, false, true)
     }
 
     /// A picture of `output` as `capture_output_overview` makes it, drawn straight into the client's
@@ -1114,6 +1116,9 @@ impl JffState {
     /// The working space and final pass of `output` while it is shown as HDR, `None` when it is
     /// not. On winit it is the simulation (`hdr` on the `jff-winit` output).
     pub(crate) fn hdr_capture(&self, output: &Output) -> Option<(WorkingSpace, FinalPass)> {
+        if let Some(hdr) = self.transient_outputs.hdr_capture(output) {
+            return Some(hdr);
+        }
         match &self.backend {
             Backend::Tty(tty) => tty.hdr_capture(output),
             Backend::Winit(_) => self.winit_hdr_capture(output),

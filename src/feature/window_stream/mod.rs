@@ -1,10 +1,12 @@
-//! Fast GPU-backed H.264 streaming of a window (`window-stream`) or a monitor (`output-stream`).
+//! Fast GPU-backed H.264, H.265 or AV1 streaming of a window (`window-stream`) or a monitor (`output-stream`).
 //!
 //! Renders a single window directly into a 3-slot GBM dmabuf ring on the GPU (TTY backend) with
 //! zero CPU readback, converts BGRA/BGRX -> NV12 (BT.709) on the GPU via `scale_vaapi`, and
 //! encodes low-latency H.264 Annex-B Access Units (zero B-frames, inline SPS/PPS on every IDR)
 //! with `h264_vaapi` on a background thread. Automatically falls back to linear modifiers or
 //! `libx264` (`ultrafast` + `zerolatency`) on software/winit backends or when VAAPI is missing.
+//! H.265 and AV1 are for clients that ask for them (`video=`), and only from the GPU. So is HDR
+//! (`hdr=on`): what is on an HDR monitor, as 10-bit PQ in BT.2020.
 
 pub mod ffi;
 pub mod h264;
@@ -26,6 +28,8 @@ use rustix::event::{poll, PollFd, PollFlags};
 use smithay::backend::allocator::dmabuf::{AsDmabuf, Dmabuf};
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Allocator, Buffer as _, Fourcc, Modifier};
+use smithay::backend::renderer::element::Id;
+use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::Window;
 use smithay::output::Output;
 use smithay::reexports::calloop::channel::{channel, Event as ChannelEvent, Sender as LoopSender};
@@ -35,9 +39,13 @@ use smithay::utils::{DeviceFd, IsAlive};
 
 use crate::app::{Backend, BACKGROUND};
 use crate::feature::screenshot::{render_to_dmabuf, render_to_rgba_into, DamageTrack, OutputFrame};
+use crate::primitives::color::ContentLight;
+use crate::primitives::hdr_output::FinalPass;
 use crate::primitives::json::json_str;
-use crate::protocol::color_management::capture_color;
+use crate::protocol::color_management::{capture_color, hdr_color, WorkingSpace};
 use crate::protocol::image_copy::window_signature;
+use crate::render::effects::gamut;
+use crate::render::effects::hdr::{clear_color, linearize, StreamFrame};
 use crate::render::elements::JffElement;
 use crate::render::private;
 use crate::state::JffState;
@@ -71,12 +79,31 @@ impl StreamCodec {
     }
 }
 
+/// What the pictures are encoded as. The numbers are those of `encode.c`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VideoFormat {
+    #[default]
+    H264 = 0,
+    Hevc = 1,
+    Av1 = 2,
+}
+
+impl VideoFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::H264 => "h264",
+            Self::Hevc => "hevc",
+            Self::Av1 => "av1",
+        }
+    }
+}
+
 /// Wire format for IPC stream mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamFormat {
     /// Each frame is `[u32 BE len][u32 BE flags][u16 BE w][u16 BE h][u64 BE pts_us]` + payload.
     Framed,
-    /// Raw H.264 Annex-B byte stream.
+    /// The encoded stream alone: Annex-B, or OBUs for AV1.
     Raw,
 }
 
@@ -142,6 +169,10 @@ pub struct StreamOptions {
     pub max_size: Option<(u32, u32)>,
     /// Encoder backend preference.
     pub codec: StreamCodec,
+    /// What the client can decode, the best first (`video=`). H.264 alone unless it says.
+    pub video: Vec<VideoFormat>,
+    /// The client can show HDR: what is on an HDR monitor goes to it as that (`hdr=`).
+    pub hdr: bool,
     /// IPC binary stream or standalone RFC 6455 WebSocket server.
     pub mode: StreamMode,
     /// Shared secret for a WebSocket stream. Meaningless for IPC streams.
@@ -159,9 +190,22 @@ impl Default for StreamOptions {
             qp: None,
             max_size: None,
             codec: StreamCodec::Auto,
+            video: vec![VideoFormat::H264],
+            hdr: false,
             mode: StreamMode::Ipc(StreamFormat::Framed),
             ws_token: TokenSpec::None,
         }
+    }
+}
+
+impl StreamOptions {
+    /// Frames a second, kilobits a second (0 for none) and quantizer for an encoder.
+    fn rate(&self) -> (i32, i32, i32) {
+        (
+            if self.fps == 0 { 60 } else { self.fps as i32 },
+            self.bitrate_kbps.unwrap_or(0) as i32,
+            self.qp.unwrap_or(DEFAULT_QP) as i32,
+        )
     }
 }
 
@@ -204,6 +248,21 @@ pub fn parse_max_size(spec: &str) -> Result<(u32, u32), String> {
         _ => Err(format!("{s:?} is not a size from 2 to 8192")),
     };
     Ok((parse_side(w)?, parse_side(h)?))
+}
+
+/// `video=av1,hevc,h264`: what the client can decode, the best first.
+fn parse_video(spec: &str) -> Result<Vec<VideoFormat>, String> {
+    let mut formats = Vec::new();
+    for word in spec.split(',') {
+        let format = [VideoFormat::H264, VideoFormat::Hevc, VideoFormat::Av1]
+            .into_iter()
+            .find(|format| format.as_str() == word)
+            .ok_or_else(|| format!("{word:?} is not h264, hevc or av1"))?;
+        if !formats.contains(&format) {
+            formats.push(format);
+        }
+    }
+    Ok(formats)
 }
 
 /// Compute even output dimensions `>= 2` fitting inside `max_size` without enlarging.
@@ -318,6 +377,14 @@ fn parse_stream_rest(mut opts: StreamOptions, rest: &[&str]) -> Result<StreamOpt
                     _ => return Err(format!("{value:?} is not auto, vaapi or x264")),
                 };
             }
+            "video" => opts.video = parse_video(value)?,
+            "hdr" => {
+                opts.hdr = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("{value:?} is not on or off")),
+                };
+            }
             "format" => {
                 ipc_format = Some(match value {
                     "framed" => StreamFormat::Framed,
@@ -342,6 +409,9 @@ fn parse_stream_rest(mut opts: StreamOptions, rest: &[&str]) -> Result<StreamOpt
         }
     }
 
+    if opts.codec == StreamCodec::X264 && !opts.video.contains(&VideoFormat::H264) {
+        return Err("codec=x264 only makes h264".to_string());
+    }
     if saw_qp && !saw_bitrate {
         opts.bitrate_kbps = None;
     }
@@ -617,8 +687,46 @@ struct Picture {
     scale: f64,
     size: (i32, i32),
     clear: [f32; 4],
+    /// The elements are in the working space of this pass.
+    hdr: Option<PictureHdr>,
     /// The colors the elements were built for, until they are drawn.
     _frame: Option<OutputFrame>,
+}
+
+struct PictureHdr {
+    pass: FinalPass,
+    lights: Vec<(Id, ContentLight)>,
+}
+
+impl Picture {
+    /// `frame` is only used in HDR.
+    fn draw(
+        &self,
+        renderer: &mut GlesRenderer,
+        dmabuf: &mut Dmabuf,
+        frame: &mut StreamFrame,
+    ) -> Result<(), String> {
+        let Some(hdr) = &self.hdr else {
+            return render_to_dmabuf(
+                renderer,
+                dmabuf,
+                self.size,
+                self.scale,
+                &self.elements,
+                self.clear,
+            );
+        };
+        let element = frame.render(
+            renderer,
+            self.size.into(),
+            self.scale,
+            &self.elements,
+            self.clear,
+            &hdr.lights,
+            hdr.pass,
+        )?;
+        render_to_dmabuf(renderer, dmabuf, self.size, 1.0, &[element], [0.0; 4])
+    }
 }
 
 struct ActiveStream {
@@ -631,6 +739,9 @@ struct ActiveStream {
     out_size: (u16, u16),
     gpu: bool,
     encoder_name: String,
+    video: VideoFormat,
+    /// `Some` while the stream is HDR.
+    hdr: Option<StreamFrame>,
     ring: CaptureRing,
     slot_busy: Arc<[AtomicBool; RING_SLOTS]>,
     missed_while_busy: Arc<AtomicBool>,
@@ -691,7 +802,7 @@ impl ActiveStream {
             None => ("null".to_string(), "null".to_string(), "0".to_string()),
         };
         format!(
-            "{{\"stream_id\":{},\"window_id\":{},\"output\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{},\"encoder\":{},\"mode\":{},\"listen\":{ws_listen},\"port\":{ws_port},\"clients\":{ws_clients},\"frames\":{}}}",
+            "{{\"stream_id\":{},\"window_id\":{},\"output\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{},\"encoder\":{},\"video\":{},\"hdr\":{},\"mode\":{},\"listen\":{ws_listen},\"port\":{ws_port},\"clients\":{ws_clients},\"frames\":{}}}",
             self.stream_id,
             self.source
                 .window_id()
@@ -705,6 +816,8 @@ impl ActiveStream {
             self.opts.fps,
             self.gpu,
             json_str(&self.encoder_name),
+            json_str(self.video.as_str()),
+            self.hdr.is_some(),
             json_str(self.mode_label()),
             self.frames_sent.load(Ordering::Relaxed),
         )
@@ -857,11 +970,14 @@ fn allocate_cpu_ring() -> CaptureRing {
     }
 }
 
-fn pick_vaapi_format(
-    renderer: &smithay::backend::renderer::gles::GlesRenderer,
-) -> Option<(Fourcc, Vec<Modifier>)> {
+fn pick_vaapi_format(renderer: &GlesRenderer, hdr: bool) -> Option<(Fourcc, Vec<Modifier>)> {
     let render_formats = renderer.egl_context().dmabuf_render_formats();
-    for code in [Fourcc::Xrgb8888, Fourcc::Argb8888] {
+    // FFmpeg takes no other 10-bit one
+    let codes: &[Fourcc] = match hdr {
+        true => &[Fourcc::Xrgb2101010],
+        false => &[Fourcc::Xrgb8888, Fourcc::Argb8888],
+    };
+    for &code in codes {
         let modifiers: Vec<Modifier> = render_formats
             .iter()
             .filter(|fmt| fmt.code == code)
@@ -874,125 +990,148 @@ fn pick_vaapi_format(
     None
 }
 
+/// A stream that gave its first picture.
+struct Opened {
+    ring: CaptureRing,
+    enc: Encoder,
+    src_size: (i32, i32),
+    out_size: (u16, u16),
+    first_au: Option<Arc<EncodedAu>>,
+    /// `Some` for an HDR stream.
+    hdr: Option<StreamFrame>,
+}
+
+/// The first of the formats the client takes that this GPU can encode.
+fn open_and_probe_vaapi(
+    state: &mut JffState,
+    source: &Source,
+    opts: &StreamOptions,
+    hdr: bool,
+) -> Result<Opened, String> {
+    let picture = state.stream_picture(source, opts.cursor, hdr)?;
+    let src_size = picture.size;
+    let (out_w, out_h) = compute_output_size(src_size, opts.max_size);
+    let (fps_hint, bitrate, qp) = opts.rate();
+    let peak = picture.hdr.as_ref().map(|hdr| hdr.pass.peak as u32);
+
+    let Backend::Tty(tty) = &mut state.backend else {
+        return Err("VAAPI requires the TTY backend".to_string());
+    };
+    let node = tty.render_node().ok_or("no DRM render node available")?;
+    let dev_path = drm_render_node_path(node)?;
+    let (fourcc, modifiers) =
+        pick_vaapi_format(&tty.renderer, hdr).ok_or("the renderer offers no format for it")?;
+    let gbm = tty.primary_gbm().clone();
+
+    let mut why = "this GPU cannot encode it".to_string();
+    let mut frame = StreamFrame::default();
+    // every format on a picture as it is, then on a linear one
+    let tries = [false, true]
+        .into_iter()
+        .flat_map(|linear| opts.video.iter().map(move |video| (linear, *video)))
+        .filter(|(_, video)| !hdr || *video != VideoFormat::H264);
+    for (linear, video) in tries {
+        let mut ring = match allocate_gbm_ring(&gbm, src_size, fourcc, &modifiers, linear) {
+            Ok(ring) => ring,
+            Err(err) => {
+                why = err;
+                continue;
+            }
+        };
+        let CaptureRing::Gbm { slots, .. } = &mut ring else {
+            unreachable!();
+        };
+        let slot = &mut slots[0];
+        let mut cache = HeaderCache::new(video);
+        let mut first_au = None;
+        let probe = picture
+            .draw(state.backend.renderer(), &mut slot.dmabuf, &mut frame)
+            .and_then(|()| {
+                Encoder::open_vaapi(
+                    &dev_path,
+                    video,
+                    peak,
+                    src_size.0,
+                    src_size.1,
+                    out_w,
+                    out_h,
+                    fourcc as u32,
+                    fps_hint,
+                    bitrate,
+                    qp,
+                )
+            })
+            .and_then(|mut enc| {
+                cache.seed_extradata(enc.extradata());
+                enc.push_dmabuf(
+                    slot.fd.as_raw_fd(),
+                    slot.size,
+                    slot.nplanes,
+                    &slot.offsets,
+                    &slot.pitches,
+                    slot.fourcc,
+                    slot.modifier,
+                    0,
+                    true,
+                    &mut |data, is_key, pts| {
+                        let (norm, key) = cache.normalize(data, is_key);
+                        first_au = Some(Arc::new(EncodedAu {
+                            data: norm.into_owned(),
+                            is_key: key,
+                            width: out_w as u16,
+                            height: out_h as u16,
+                            pts_us: pts.max(0) as u64,
+                        }));
+                    },
+                )?;
+                Ok(enc)
+            });
+        match probe {
+            Ok(enc) if first_au.is_none() && video != VideoFormat::H264 => {
+                why = format!("{} holds pictures back", enc.codec_name());
+            }
+            Ok(enc) => {
+                return Ok(Opened {
+                    ring,
+                    enc,
+                    src_size,
+                    out_size: (out_w as u16, out_h as u16),
+                    first_au,
+                    hdr: hdr.then_some(frame),
+                });
+            }
+            Err(err) => why = err,
+        }
+    }
+    Err(why)
+}
+
 fn open_and_probe_encoder(
     state: &mut JffState,
     source: &Source,
     opts: &StreamOptions,
-) -> Result<
-    (
-        CaptureRing,
-        Encoder,
-        (i32, i32),
-        (u16, u16),
-        Option<Arc<EncodedAu>>,
-    ),
-    String,
-> {
+) -> Result<Opened, String> {
     let _private = source.window().map(|_| private::enter(state.private_now()));
-    let picture = state.stream_picture(source, opts.cursor)?;
-    let (elements, scale, src_size) = (&picture.elements, picture.scale, picture.size);
-    let (out_w, out_h) = compute_output_size(src_size, opts.max_size);
-    let fps_hint = if opts.fps == 0 { 60 } else { opts.fps as i32 };
-    let bitrate = opts.bitrate_kbps.unwrap_or(0) as i32;
-    let qp = opts.qp.unwrap_or(DEFAULT_QP) as i32;
-
     let mut vaapi_err: Option<String> = None;
-
     if opts.codec != StreamCodec::X264 {
-        if let Backend::Tty(tty) = &mut state.backend {
-            if let Some(node) = tty.render_node() {
-                if let Ok(dev_path) = drm_render_node_path(node) {
-                    if let Some((fourcc, modifiers)) = pick_vaapi_format(&tty.renderer) {
-                        let gbm = tty.primary_gbm().clone();
-                        for linear in [false, true] {
-                            let Ok(mut ring) =
-                                allocate_gbm_ring(&gbm, src_size, fourcc, &modifiers, linear)
-                            else {
-                                continue;
-                            };
-                            let CaptureRing::Gbm { slots, .. } = &mut ring else {
-                                unreachable!();
-                            };
-                            if let Err(err) = render_to_dmabuf(
-                                state.backend.renderer(),
-                                &mut slots[0].dmabuf,
-                                src_size,
-                                scale,
-                                elements,
-                                picture.clear,
-                            ) {
-                                vaapi_err = Some(err);
-                                continue;
-                            }
-                            let enc = Encoder::open_vaapi(
-                                &dev_path,
-                                src_size.0,
-                                src_size.1,
-                                out_w,
-                                out_h,
-                                fourcc as u32,
-                                fps_hint,
-                                bitrate,
-                                qp,
-                            );
-                            match enc {
-                                Ok(mut enc) => {
-                                    let mut cache = HeaderCache::default();
-                                    cache.seed_extradata(enc.extradata());
-                                    let mut first_au = None;
-                                    let s0 = &slots[0];
-                                    let probe = enc.push_dmabuf(
-                                        s0.fd.as_raw_fd(),
-                                        s0.size,
-                                        s0.nplanes,
-                                        &s0.offsets,
-                                        &s0.pitches,
-                                        s0.fourcc,
-                                        s0.modifier,
-                                        0,
-                                        true,
-                                        &mut |data, is_key, pts| {
-                                            let (norm, key) = cache.normalize(data, is_key);
-                                            first_au = Some(Arc::new(EncodedAu {
-                                                data: norm.into_owned(),
-                                                is_key: key,
-                                                width: out_w as u16,
-                                                height: out_h as u16,
-                                                pts_us: pts.max(0) as u64,
-                                            }));
-                                        },
-                                    );
-                                    match probe {
-                                        Ok(()) => {
-                                            return Ok((
-                                                ring,
-                                                enc,
-                                                src_size,
-                                                (out_w as u16, out_h as u16),
-                                                first_au,
-                                            ));
-                                        }
-                                        Err(err) => vaapi_err = Some(err),
-                                    }
-                                }
-                                Err(err) => vaapi_err = Some(err),
-                            }
-                        }
-                    } else {
-                        vaapi_err = Some("renderer offers no Argb8888/Xrgb8888 dmabuf".to_string());
-                    }
-                }
-            } else {
-                vaapi_err = Some("no DRM render node available".to_string());
+        let hdr = opts.hdr && state.stream_hdr(source).is_some();
+        for hdr in [true, false].into_iter().filter(|now| hdr || !now) {
+            match open_and_probe_vaapi(state, source, opts, hdr) {
+                Ok(opened) => return Ok(opened),
+                Err(err) if hdr => tracing::info!("stream: no HDR, it will be SDR: {err}"),
+                Err(err) => vaapi_err = Some(err),
             }
-        } else {
-            vaapi_err = Some("VAAPI requires the TTY backend".to_string());
         }
     }
 
-    if opts.codec == StreamCodec::Vaapi {
-        return Err(vaapi_err.unwrap_or_else(|| "VAAPI encoder unavailable".to_string()));
+    if opts.codec == StreamCodec::Vaapi || !opts.video.contains(&VideoFormat::H264) {
+        return Err(vaapi_err.unwrap_or_else(|| "this GPU cannot encode it".to_string()));
     }
+
+    let picture = state.stream_picture(source, opts.cursor, false)?;
+    let (elements, scale, src_size) = (&picture.elements, picture.scale, picture.size);
+    let (out_w, out_h) = compute_output_size(src_size, opts.max_size);
+    let (fps_hint, bitrate, qp) = opts.rate();
 
     // CPU fallback (libx264 ultrafast zerolatency)
     let mut ring = allocate_cpu_ring();
@@ -1031,31 +1170,85 @@ fn open_and_probe_encoder(
             }));
         })?;
     }
-    Ok((ring, enc, src_size, (out_w as u16, out_h as u16), first_au))
+    Ok(Opened {
+        ring,
+        enc,
+        src_size,
+        out_size: (out_w as u16, out_h as u16),
+        first_au,
+        hdr: None,
+    })
 }
 
 impl JffState {
+    /// How the monitor of `source` is drawn while it is HDR.
+    fn stream_hdr(&self, source: &Source) -> Option<(WorkingSpace, FinalPass)> {
+        match source {
+            Source::Window { window, .. } => self.hdr_capture(&self.window_monitor(window)?),
+            Source::Output(output) => self.hdr_capture(output),
+        }
+    }
+
     /// What a stream of `source` shows now.
-    fn stream_picture(&mut self, source: &Source, cursor: bool) -> Result<Picture, String> {
+    fn stream_picture(
+        &mut self,
+        source: &Source,
+        cursor: bool,
+        hdr: bool,
+    ) -> Result<Picture, String> {
+        if !hdr {
+            return self.stream_elements(source, cursor, None);
+        }
+        let (space, pass) = self
+            .stream_hdr(source)
+            .ok_or("the monitor is not shown as HDR")?;
+        let _collecting = gamut::collect_content_light(true);
+        let mut picture = self.stream_elements(source, cursor, Some(space))?;
+        let elements = std::mem::take(&mut picture.elements);
+        picture.elements = linearize(self.backend.renderer(), elements, space);
+        picture.clear = clear_color(space, picture.clear);
+        picture.hdr = Some(PictureHdr {
+            pass,
+            lights: gamut::take_content_light(),
+        });
+        Ok(picture)
+    }
+
+    fn stream_elements(
+        &mut self,
+        source: &Source,
+        cursor: bool,
+        hdr: Option<WorkingSpace>,
+    ) -> Result<Picture, String> {
         match source {
             Source::Window { window, .. } => {
                 let color = capture_color(&self.config);
+                let color = match hdr {
+                    Some(space) => Some(hdr_color(color, space)),
+                    None => color,
+                };
+                let _scope = hdr.map(|_| gamut::enter(color));
+                if let Some(toplevel) = window.toplevel().filter(|_| hdr.is_some()) {
+                    gamut::note_content_light(toplevel.wl_surface());
+                }
                 let (elements, scale, size) = self.window_surface_elements(window, color, 1.0)?;
                 Ok(Picture {
                     elements,
                     scale,
                     size: (size.w, size.h),
                     clear: [0.0, 0.0, 0.0, 1.0],
+                    hdr: None,
                     _frame: None,
                 })
             }
             Source::Output(output) => {
-                let mut frame = self.output_live_frame(output, cursor)?;
+                let mut frame = self.output_live_frame(output, cursor, hdr)?;
                 Ok(Picture {
                     elements: std::mem::take(&mut frame.elements),
                     scale: frame.scale,
                     size: frame.size,
                     clear: BACKGROUND,
+                    hdr: None,
                     _frame: Some(frame),
                 })
             }
@@ -1089,11 +1282,19 @@ impl JffState {
         };
         let subject = source.json();
 
-        let (ring, enc, src_size, out_size, initial_au) =
-            open_and_probe_encoder(self, &source, &opts)?;
+        let Opened {
+            ring,
+            enc,
+            src_size,
+            out_size,
+            first_au: initial_au,
+            hdr,
+        } = open_and_probe_encoder(self, &source, &opts)?;
 
         let gpu = enc.is_vaapi();
         let encoder_name = enc.codec_name().to_string();
+        let video = enc.video();
+        let video_json = format!("{},\"hdr\":{}", json_str(video.as_str()), hdr.is_some());
         let stream_id = self.window_streams.next_id;
         self.window_streams.next_id += 1;
 
@@ -1150,7 +1351,7 @@ impl JffState {
                     .as_deref()
                     .map_or_else(|| "null".to_string(), json_str);
                 let reply = format!(
-                    "{{\"ok\":true,\"stream\":\"websocket\",\"stream_id\":{stream_id},{subject},\"listen\":{},\"port\":{},\"url\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{gpu},\"encoder\":{},\"token\":{}}}\n",
+                    "{{\"ok\":true,\"stream\":\"websocket\",\"stream_id\":{stream_id},{subject},\"listen\":{},\"port\":{},\"url\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{gpu},\"encoder\":{},\"video\":{video_json},\"token\":{}}}\n",
                     json_str(&local.to_string()),
                     local.port(),
                     json_str(&url),
@@ -1178,7 +1379,7 @@ impl JffState {
                     Source::Output(_) => "output",
                 };
                 let reply = format!(
-                    "{{\"ok\":true,\"stream\":\"{kind}\",\"stream_id\":{stream_id},{subject},\"format\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{gpu},\"encoder\":{},\"live_bitrate\":{}}}\n",
+                    "{{\"ok\":true,\"stream\":\"{kind}\",\"stream_id\":{stream_id},{subject},\"format\":{},\"width\":{},\"height\":{},\"fps\":{},\"gpu\":{gpu},\"encoder\":{},\"video\":{video_json},\"live_bitrate\":{}}}\n",
                     json_str(fmt_str),
                     out_size.0,
                     out_size.1,
@@ -1187,7 +1388,7 @@ impl JffState {
                     opts.bitrate_kbps.is_some(),
                 );
                 // Write the initial JSON line synchronously BEFORE spawning the binary delivery
-                // thread so the JSON header strictly precedes any H.264 bytes.
+                // thread so the JSON header strictly precedes any video bytes.
                 let mut w = conn
                     .try_clone()
                     .map_err(|err| format!("cannot clone IPC socket: {err}"))?;
@@ -1252,7 +1453,7 @@ impl JffState {
             .name(format!("jff-enc-{stream_id}"))
             .spawn(move || {
                 let mut enc = enc;
-                let mut cache = HeaderCache::default();
+                let mut cache = HeaderCache::new(enc.video());
                 cache.seed_extradata(enc.extradata());
                 let mut emitter = Emitter {
                     cur_w: out_size.0,
@@ -1275,12 +1476,12 @@ impl JffState {
                             enc = *encoder;
                             emitter.cur_w = out_w;
                             emitter.cur_h = out_h;
-                            emitter.cache = HeaderCache::default();
+                            emitter.cache = HeaderCache::new(enc.video());
                             emitter.cache.seed_extradata(enc.extradata());
                         }
                         EncoderJob::Bitrate(kbps) => match enc.set_bitrate(kbps as i32) {
                             Ok(()) => {
-                                emitter.cache = HeaderCache::default();
+                                emitter.cache = HeaderCache::new(enc.video());
                                 emitter.cache.seed_extradata(enc.extradata());
                             }
                             Err(err) => {
@@ -1374,6 +1575,8 @@ impl JffState {
             out_size,
             gpu,
             encoder_name,
+            video,
+            hdr,
             ring,
             slot_busy,
             missed_while_busy,
@@ -1589,13 +1792,18 @@ impl JffState {
             .source
             .window()
             .map(|_| private::enter(self.private_now()));
-        let Ok(picture) = self.stream_picture(&s.source, s.opts.cursor) else {
+        // The decoder was set up for HDR, it can't go on in SDR.
+        if s.hdr.is_some() && self.stream_hdr(&s.source).is_none() {
+            return false;
+        }
+        let Ok(picture) = self.stream_picture(&s.source, s.opts.cursor, s.hdr.is_some()) else {
             // Session locked or window temporarily has no size: keep alive without capturing.
             return true;
         };
         let (elements, scale, new_src) = (&picture.elements, picture.scale, picture.size);
         if new_src != s.src_size {
-            if !self.reconfigure_window_stream(s, new_src) {
+            let peak = picture.hdr.as_ref().map(|hdr| hdr.pass.peak as u32);
+            if !self.reconfigure_window_stream(s, new_src, peak) {
                 return false;
             }
         }
@@ -1664,14 +1872,9 @@ impl JffState {
         let job = match &mut s.ring {
             CaptureRing::Gbm { slots, .. } => {
                 let slot = &mut slots[slot_idx];
-                if let Err(err) = render_to_dmabuf(
-                    self.backend.renderer(),
-                    &mut slot.dmabuf,
-                    new_src,
-                    scale,
-                    elements,
-                    picture.clear,
-                ) {
+                let mut unused = StreamFrame::default();
+                let frame = s.hdr.as_mut().unwrap_or(&mut unused);
+                if let Err(err) = picture.draw(self.backend.renderer(), &mut slot.dmabuf, frame) {
                     tracing::warn!("window-stream {} GPU render failed: {err}", s.stream_id);
                     s.damage.reset();
                     return true;
@@ -1759,15 +1962,14 @@ impl JffState {
         }
     }
 
-    fn reconfigure_window_stream(&mut self, s: &mut ActiveStream, new_src: (i32, i32)) -> bool {
+    fn reconfigure_window_stream(
+        &mut self,
+        s: &mut ActiveStream,
+        new_src: (i32, i32),
+        hdr_peak: Option<u32>,
+    ) -> bool {
         let (out_w, out_h) = compute_output_size(new_src, s.opts.max_size);
-        let fps_hint = if s.opts.fps == 0 {
-            60
-        } else {
-            s.opts.fps as i32
-        };
-        let bitrate = s.opts.bitrate_kbps.unwrap_or(0) as i32;
-        let qp = s.opts.qp.unwrap_or(DEFAULT_QP) as i32;
+        let (fps_hint, bitrate, qp) = s.opts.rate();
 
         match &s.ring {
             CaptureRing::Gbm {
@@ -1797,6 +1999,8 @@ impl JffState {
                                 ),
                                 Encoder::open_vaapi(
                                     &dev_path,
+                                    s.video,
+                                    hdr_peak,
                                     new_src.0,
                                     new_src.1,
                                     out_w,

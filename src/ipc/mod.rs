@@ -87,7 +87,7 @@
 //! status                     windows and workspace state in one reply (for panels)
 //! outputs                    every monitor: area, scanout, adaptive sync, colors and HDR
 //! output on|off|toggle MONITOR  take a monitor out of jff or bring it back: `off` is `output "NAME" { off }` of the config at runtime, the monitor goes dark and leaves the layout, its windows move to the others, and only `output on` lights it again (`dpms off` only powers a panel down and keeps its place, any input wakes it). MONITOR is an output name as `outputs` lists it, or a connected monitor that is off. It lasts until `reload-config`, which puts the config file's `off` back. Switching off the only lit monitor is refused. Reply `{"ok":true,"name":"DP-1","enabled":false}`. Only on a monitor jff drives directly
-//! output create [WxH]        make a virtual monitor (a transient output, 1920x1080 without a size) that stays until `output remove`, reply `{"ok":true,"output":"TRANSIENT-0","width":1920,"height":1080}`
+//! output create [WxH] [hdr[=PEAK]]  make a virtual monitor (a transient output, 1920x1080 without a size) that stays until `output remove`, reply `{"ok":true,"output":"TRANSIENT-0","width":1920,"height":1080,"hdr":false}`. With `hdr` apps are told it is an HDR monitor of PEAK cd/m² (1000 without one), for `output-stream` with `hdr=on`. `"hdr":false` in the reply: this GPU cannot draw it
 //! output remove NAME         remove a virtual monitor `output create` made, its windows move to the other monitors
 //! open-on MONITOR NAME=VALUE  the windows of every program with that in its environment open on MONITOR, until the monitor is gone or `open-on MONITOR off`, reply `{"ok":true}`. It comes before the window rules. Start a program with a mark of its own (`MARK=1 game`) and what it starts opens there too, X11 apps as well
 //! output-scale MONITOR [SCALE]  the scale of a monitor (0.25 to 10): read it, or set it, reply `{"ok":true,"output":"DP-1","scale":1.5}`. Only the picture is drawn again at the new scale: the monitor is not lit again (no blink, nothing leaves it) and windows and panels are fitted to the new size. It is the `scale` of `output "NAME" { }` at runtime, so it lasts until the config is reloaded (put it in the config to keep it)
@@ -122,10 +122,17 @@
 //!                            With `raw` the file is thumb-ID.rgba and `format` is `rgba`: the bare
 //!                            pixels (premultiplied RGBA, width * 4 bytes a row), which is much less
 //!                            work for a preview that is asked for many times a second
-//! window-stream ID|focused [fps=N] [bitrate=KBPS] [qp=N] [max=WxH] [codec=auto|vaapi|x264] [format=framed|raw] [ws=[HOST:]PORT] [token=auto|none|SECRET] [detach]
+//! window-stream ID|focused [fps=N] [bitrate=KBPS] [qp=N] [max=WxH] [codec=auto|vaapi|x264] [video=FORMAT,...] [hdr=on|off] [format=framed|raw] [ws=[HOST:]PORT] [token=auto|none|SECRET] [detach]
 //!                            stream a window as H.264 Annex-B Access Units (SPS/PPS + IDR on keyframes,
 //!                            zero B-frames) using GPU VAAPI dmabuf encoding when available (with CPU
-//!                            libx264 fallback). Without `ws=`, replies with one JSON line and then
+//!                            libx264 fallback). `video=av1,hevc,h264` names what the client can decode,
+//!                            the best first: it gets the first of them the GPU can encode (H.265 with
+//!                            VPS/SPS/PPS on keyframes, AV1 as OBUs with its sequence header), H.264 is
+//!                            also there without one, and the reply says which in `video`.
+//!                            `hdr=on`: the client can show HDR, so what is on an HDR monitor comes as
+//!                            10-bit PQ in BT.2020 when the GPU can encode that in H.265 or AV1, and
+//!                            the reply has `"hdr":true`. Such a stream ends when the monitor leaves HDR.
+//!                            Without `ws=`, replies with one JSON line and then
 //!                            switches the IPC connection to a binary stream (`format=framed` prefixes
 //!                            each AU with 20 bytes: `[u32 BE len][u32 BE flags][u16 BE w][u16 BE h][u64 BE pts_us]`,
 //!                            `format=raw` writes raw Annex-B bytes). An `idr` line from the client
@@ -897,9 +904,9 @@ pub enum Request {
     HdrGet(String),
     /// `hdr-reset MONITOR`: the HDR settings of a monitor back to the config file's, without reloading the rest.
     HdrReset(String),
-    /// `output create [WxH]`: make a transient output (a virtual monitor, for `wayvnc --output`
+    /// `output create [WxH] [hdr[=PEAK]]`: make a transient output (a virtual monitor, for `wayvnc --output`
     /// and the like) that stays until `output remove`.
-    OutputCreate(Option<(i32, i32)>),
+    OutputCreate(Option<(i32, i32)>, Option<u32>),
     /// `output remove NAME`: end a transient output `output create` made.
     OutputRemove(String),
     /// `open-on MONITOR NAME=VALUE|off`: where the windows of the programs with that in their
@@ -1223,6 +1230,24 @@ fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
     Ok((side(width)?, side(height)?))
 }
 
+/// `hdr` or `hdr=PEAK` of `output create`, in cd/m².
+fn parse_hdr_peak(word: &str) -> Result<u32, String> {
+    use crate::primitives::hdr_output::{HDR_PEAK_RANGE, HDR_VIRTUAL_PEAK};
+    if word == "hdr" {
+        return Ok(HDR_VIRTUAL_PEAK);
+    }
+    word.strip_prefix("hdr=")
+        .and_then(|peak| peak.parse().ok())
+        .filter(|peak| HDR_PEAK_RANGE.contains(peak))
+        .ok_or_else(|| {
+            format!(
+                "{word:?} is not hdr or hdr=PEAK, {} to {} cd/m²",
+                HDR_PEAK_RANGE.start(),
+                HDR_PEAK_RANGE.end()
+            )
+        })
+}
+
 /// The words after `brightness`: nothing or `get` only reads, `up`/`down` take an optional step
 /// in percent, `set` a level in percent. A last word that is not a number names the monitor
 /// (`brightness up 10 card1-DP-1`, `brightness get DP-1`), only used when the monitor is driven
@@ -1486,9 +1511,16 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         }
         ("status", []) => return Ok(Request::Status),
         ("status", _) => return Err("status takes no arguments".to_string()),
-        ("output", ["create"]) => return Ok(Request::OutputCreate(None)),
-        ("output", ["create", size @ ..]) if size.len() <= 2 => {
-            return Ok(Request::OutputCreate(Some(parse_output_size(size)?)));
+        ("output", ["create", rest @ ..]) => {
+            let (size, hdr) = match rest.split_last() {
+                Some((last, size)) if last.starts_with("hdr") => (size, Some(parse_hdr_peak(last)?)),
+                _ => (rest, None),
+            };
+            let size = match size {
+                [] => None,
+                size => Some(parse_output_size(size)?),
+            };
+            return Ok(Request::OutputCreate(size, hdr));
         }
         ("output", ["remove", name]) => return Ok(Request::OutputRemove(name.to_string())),
         ("open-on", [monitor, "off"]) => return Ok(Request::OpenOn(monitor.to_string(), None)),
@@ -2504,12 +2536,13 @@ impl JffState {
                 let report = self.reset_hdr(&output)?;
                 Ok(hdr_report_json(&report))
             }
-            Request::OutputCreate(size) => {
-                let output = self.create_manual_transient_output(size)?;
+            Request::OutputCreate(size, hdr) => {
+                let output = self.create_manual_transient_output(size, hdr)?;
                 let (_, _, width, height) = output_rect(&output);
                 Ok(format!(
-                    "{{\"ok\":true,\"output\":{},\"width\":{width},\"height\":{height}}}\n",
-                    json_str(&output.name())
+                    "{{\"ok\":true,\"output\":{},\"width\":{width},\"height\":{height},\"hdr\":{}}}\n",
+                    json_str(&output.name()),
+                    self.transient_outputs.hdr_peak(&output).is_some(),
                 ))
             }
             Request::OutputEnable(op, name) => {
@@ -3146,9 +3179,10 @@ impl JffState {
                     powered: self.output_powered(output),
                     idle_held: self.output_power.is_held(&output.name()),
                     color: self.output_color(&output.name()),
-                    hdr: match &self.backend {
-                        Backend::Tty(tty) => tty.output_hdr(output, &self.config),
-                        Backend::Winit(_) => self.winit_output_hdr(output),
+                    hdr: match (self.transient_outputs.hdr_peak(output), &self.backend) {
+                        (Some(peak), _) => events::OutputHdr::virtual_monitor(peak),
+                        (None, Backend::Tty(tty)) => tty.output_hdr(output, &self.config),
+                        (None, Backend::Winit(_)) => self.winit_output_hdr(output),
                     },
                 }
             })
@@ -4304,7 +4338,7 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("move-to-workspace N [ID]", "send a window to workspace N"),
             ("outputs", "list the monitors"),
             (
-                "output create [WxH]",
+                "output create [WxH] [hdr[=PEAK]]",
                 "make a virtual monitor (transient output)",
             ),
             ("output remove NAME", "remove a virtual monitor"),

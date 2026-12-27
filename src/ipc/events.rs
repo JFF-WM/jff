@@ -419,6 +419,21 @@ pub struct OutputHdr {
     pub scanout_reason: Option<String>,
 }
 
+impl OutputHdr {
+    /// A virtual monitor made with `hdr`.
+    pub fn virtual_monitor(peak: u32) -> Self {
+        Self {
+            requested: true,
+            active: true,
+            eotf: Some("PQ".to_string()),
+            peak: Some(peak),
+            peak_source: Some("hdr-peak".to_string()),
+            bits: Some(10),
+            ..Self::default()
+        }
+    }
+}
+
 /// An SDR monitor with nothing asked for.
 impl Default for OutputHdr {
     fn default() -> Self {

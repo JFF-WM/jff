@@ -1,8 +1,10 @@
-//! H.264 Annex-B Access Unit helpers: ensures every keyframe starts with SPS + PPS + IDR so
-//! `MediaCodec` (`video/avc`) can decode immediately from the first keyframe, and encodes the
-//! 20-byte IPC packet header for framed streams.
+//! Makes every keyframe start with what a decoder needs first, so it can begin at any of them:
+//! SPS + PPS for H.264, VPS + SPS + PPS for H.265 (both Annex-B), the sequence header for AV1.
+//! Also the 20-byte IPC packet header for framed streams.
 
 use std::borrow::Cow;
+
+use super::VideoFormat;
 
 pub const NAL_IDR: u8 = 5;
 pub const NAL_SPS: u8 = 7;
@@ -38,8 +40,15 @@ fn find_start_code(data: &[u8], from: usize) -> Option<(usize, usize)> {
     None
 }
 
-/// Iterate over `(nal_type, nal_with_start_code)` slices in an Annex-B byte stream.
+/// Iterate over `(nal_type, nal_with_start_code)` slices in an H.264 Annex-B byte stream.
 pub fn annexb_nals(data: &[u8]) -> Vec<(u8, &[u8])> {
+    let mut nals = split_annexb(data);
+    nals.iter_mut().for_each(|(first, _)| *first &= 0x1F);
+    nals
+}
+
+/// The NAL units of an Annex-B byte stream with their first byte.
+fn split_annexb(data: &[u8]) -> Vec<(u8, &[u8])> {
     let mut out = Vec::new();
     let Some((mut pos, mut sc_len)) = find_start_code(data, 0) else {
         return out;
@@ -49,8 +58,7 @@ pub fn annexb_nals(data: &[u8]) -> Vec<(u8, &[u8])> {
         let next = find_start_code(data, body_start);
         let end = next.map_or(data.len(), |(n_pos, _)| n_pos);
         if body_start < end {
-            let nal_type = data[body_start] & 0x1F;
-            out.push((nal_type, &data[pos..end]));
+            out.push((data[body_start], &data[pos..end]));
         }
         match next {
             Some((n_pos, n_sc)) => {
@@ -63,130 +71,163 @@ pub fn annexb_nals(data: &[u8]) -> Vec<(u8, &[u8])> {
     out
 }
 
-/// Caches SPS and PPS NAL units (with 4-byte Annex-B start codes) so every keyframe Access Unit is
-/// guaranteed to carry SPS + PPS + IDR.
+const OBU_SEQUENCE_HEADER: u8 = 1;
+const OBU_TEMPORAL_DELIMITER: u8 = 2;
+
+/// `(type, whole unit)` of the OBUs in a low-overhead AV1 stream. Stops at anything malformed.
+fn split_obus(data: &[u8]) -> Vec<(u8, &[u8])> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(&head) = data.get(at) {
+        let mut body = at + 1 + usize::from(head & 0x04 != 0);
+        let mut len = data.len().saturating_sub(body);
+        if head & 0x02 != 0 {
+            len = 0;
+            for shift in (0..).step_by(7).take(5) {
+                let Some(&byte) = data.get(body) else {
+                    return out;
+                };
+                body += 1;
+                len |= usize::from(byte & 0x7F) << shift;
+                if byte & 0x80 == 0 {
+                    break;
+                }
+            }
+        }
+        let Some(unit) = data.get(at..body.saturating_add(len)) else {
+            return out;
+        };
+        out.push((head >> 3 & 0x0F, unit));
+        at = body + len;
+    }
+    out
+}
+
+/// Remembers the headers of a stream (Annex-B ones with a 4-byte start code), to put them before
+/// a keyframe that came without.
 #[derive(Default)]
 pub struct HeaderCache {
-    sps: Option<Vec<u8>>,
-    pps: Option<Vec<u8>>,
+    video: VideoFormat,
+    /// By type, in the order they go out.
+    headers: Vec<(u8, Vec<u8>)>,
 }
 
 impl HeaderCache {
-    /// Seed from codec `extradata` (Annex-B or AVCC `avcC`).
-    pub fn seed_extradata(&mut self, extra: &[u8]) {
-        if extra.is_empty() {
-            return;
+    pub fn new(video: VideoFormat) -> Self {
+        Self {
+            video,
+            headers: Vec::new(),
         }
-        if !annexb_nals(extra).is_empty() {
-            self.ingest_annexb(extra);
+    }
+
+    /// The types of the units a decoder needs first, in order.
+    fn needed(&self) -> &'static [u8] {
+        match self.video {
+            VideoFormat::H264 => &[NAL_SPS, NAL_PPS],
+            VideoFormat::Hevc => &[32, 33, 34],
+            VideoFormat::Av1 => &[OBU_SEQUENCE_HEADER],
+        }
+    }
+
+    fn units<'a>(&self, data: &'a [u8]) -> Vec<(u8, &'a [u8])> {
+        match self.video {
+            VideoFormat::H264 => annexb_nals(data),
+            VideoFormat::Hevc => {
+                let mut nals = split_annexb(data);
+                nals.iter_mut()
+                    .for_each(|(first, _)| *first = *first >> 1 & 0x3F);
+                nals
+            }
+            VideoFormat::Av1 => split_obus(data),
+        }
+    }
+
+    fn keep(&mut self, kind: u8, unit: &[u8]) {
+        let mut owned = Vec::with_capacity(1 + unit.len());
+        if self.video != VideoFormat::Av1 && unit.starts_with(&[0, 0, 1]) {
+            owned.push(0);
+        }
+        owned.extend_from_slice(unit);
+        self.headers.retain(|(old, _)| *old != kind);
+        self.headers.push((kind, owned));
+        self.headers.sort_by_key(|(kind, _)| *kind);
+    }
+
+    /// Seed from codec `extradata` (Annex-B or AVCC `avcC`, for AV1 OBUs or `av1C`).
+    pub fn seed_extradata(&mut self, extra: &[u8]) {
+        let extra = match self.video {
+            VideoFormat::Av1 if extra.first() == Some(&0x81) => extra.get(4..).unwrap_or_default(),
+            _ => extra,
+        };
+        if !self.units(extra).is_empty() {
+            self.ingest(extra);
             return;
         }
         // AVCC (`avcC`) starts with version == 1.
-        if extra.len() >= 7 && extra[0] == 1 {
-            let num_sps = (extra[5] & 0x1F) as usize;
-            let mut cursor = 6usize;
-            for _ in 0..num_sps {
-                if cursor + 2 > extra.len() {
-                    return;
-                }
-                let len = u16::from_be_bytes([extra[cursor], extra[cursor + 1]]) as usize;
-                cursor += 2;
-                if cursor + len > extra.len() {
-                    return;
-                }
-                let mut nal = Vec::with_capacity(4 + len);
-                nal.extend_from_slice(&[0, 0, 0, 1]);
-                nal.extend_from_slice(&extra[cursor..cursor + len]);
-                self.sps = Some(nal);
-                cursor += len;
-            }
-            if cursor >= extra.len() {
-                return;
-            }
-            let num_pps = extra[cursor] as usize;
-            cursor += 1;
-            for _ in 0..num_pps {
-                if cursor + 2 > extra.len() {
-                    return;
-                }
-                let len = u16::from_be_bytes([extra[cursor], extra[cursor + 1]]) as usize;
-                cursor += 2;
-                if cursor + len > extra.len() {
-                    return;
-                }
-                let mut nal = Vec::with_capacity(4 + len);
-                nal.extend_from_slice(&[0, 0, 0, 1]);
-                nal.extend_from_slice(&extra[cursor..cursor + len]);
-                self.pps = Some(nal);
-                cursor += len;
+        if self.video != VideoFormat::H264 || extra.len() < 7 || extra[0] != 1 {
+            return;
+        }
+        if let Some(rest) = self.keep_avcc(NAL_SPS, extra[5] & 0x1F, &extra[6..]) {
+            if let Some((&count, rest)) = rest.split_first() {
+                self.keep_avcc(NAL_PPS, count, rest);
             }
         }
     }
 
-    fn ingest_annexb(&mut self, data: &[u8]) -> (bool, bool, bool) {
-        let mut has_sps = false;
-        let mut has_pps = false;
-        let mut has_idr = false;
-        for (nal_type, slice) in annexb_nals(data) {
-            match nal_type {
-                NAL_SPS => {
-                    has_sps = true;
-                    let mut owned = Vec::with_capacity(4 + slice.len());
-                    if slice.starts_with(&[0, 0, 0, 1]) {
-                        owned.extend_from_slice(slice);
-                    } else if slice.starts_with(&[0, 0, 1]) {
-                        owned.push(0);
-                        owned.extend_from_slice(slice);
-                    } else {
-                        owned.extend_from_slice(&[0, 0, 0, 1]);
-                        owned.extend_from_slice(slice);
-                    }
-                    self.sps = Some(owned);
-                }
-                NAL_PPS => {
-                    has_pps = true;
-                    let mut owned = Vec::with_capacity(4 + slice.len());
-                    if slice.starts_with(&[0, 0, 0, 1]) {
-                        owned.extend_from_slice(slice);
-                    } else if slice.starts_with(&[0, 0, 1]) {
-                        owned.push(0);
-                        owned.extend_from_slice(slice);
-                    } else {
-                        owned.extend_from_slice(&[0, 0, 0, 1]);
-                        owned.extend_from_slice(slice);
-                    }
-                    self.pps = Some(owned);
-                }
-                NAL_IDR => has_idr = true,
-                _ => {}
-            }
+    /// Keep `count` units, each after its length in two bytes. Returns what follows them.
+    fn keep_avcc<'a>(&mut self, kind: u8, count: u8, mut data: &'a [u8]) -> Option<&'a [u8]> {
+        for _ in 0..count {
+            let len = usize::from(u16::from_be_bytes([*data.first()?, *data.get(1)?]));
+            self.keep(kind, &[&[0, 0, 0, 1], data.get(2..2 + len)?].concat());
+            data = &data[2 + len..];
         }
-        (has_sps, has_pps, has_idr)
+        Some(data)
     }
 
-    /// Normalize an Annex-B Access Unit, returning `(bytes, is_keyframe)` and ensuring keyframes
-    /// start with SPS + PPS when cached.
+    /// Remember the headers in `data`. Returns their types, and whether it holds a keyframe as far
+    /// as its unit types tell.
+    fn ingest(&mut self, data: &[u8]) -> (Vec<u8>, bool) {
+        let mut seen = Vec::new();
+        let mut key = false;
+        for (kind, unit) in self.units(data) {
+            if self.needed().contains(&kind) {
+                self.keep(kind, unit);
+                seen.push(kind);
+            }
+            key |= match self.video {
+                VideoFormat::H264 => kind == NAL_IDR,
+                VideoFormat::Hevc => (16..=21).contains(&kind),
+                VideoFormat::Av1 => false,
+            };
+        }
+        (seen, key)
+    }
+
+    /// The access unit as `(bytes, is_keyframe)`: a keyframe gets the headers it lacks.
     pub fn normalize<'a>(&mut self, data: &'a [u8], is_key_hint: bool) -> (Cow<'a, [u8]>, bool) {
-        let (has_sps, has_pps, has_idr) = self.ingest_annexb(data);
-        let is_key = is_key_hint || has_idr;
-        if is_key && (!has_sps || !has_pps) {
-            if let (Some(sps), Some(pps)) = (&self.sps, &self.pps) {
-                let mut out = Vec::with_capacity(sps.len() + pps.len() + data.len());
-                if !has_sps {
-                    out.extend_from_slice(sps);
-                }
-                if !has_pps {
-                    out.extend_from_slice(pps);
-                }
-                out.extend_from_slice(data);
-                return (Cow::Owned(out), true);
+        let (seen, has_key) = self.ingest(data);
+        let is_key = is_key_hint || has_key;
+        let complete = seen.len() >= self.needed().len();
+        if !is_key || complete || self.headers.len() < self.needed().len() {
+            return (Cow::Borrowed(data), is_key);
+        }
+        // a temporal delimiter stays the first of its unit
+        let start = match self.units(data).first() {
+            Some((OBU_TEMPORAL_DELIMITER, unit)) if self.video == VideoFormat::Av1 => unit.len(),
+            _ => 0,
+        };
+        let mut out = data[..start].to_vec();
+        for (kind, header) in &self.headers {
+            if !seen.contains(kind) {
+                out.extend_from_slice(header);
             }
         }
-        (Cow::Borrowed(data), is_key)
+        out.extend_from_slice(&data[start..]);
+        (Cow::Owned(out), true)
     }
 }
 
-/// A single encoded H.264 Annex-B Access Unit ready for WebSocket or IPC delivery.
+/// A single encoded Access Unit ready for WebSocket or IPC delivery.
 pub struct EncodedAu {
     pub data: Vec<u8>,
     pub is_key: bool,

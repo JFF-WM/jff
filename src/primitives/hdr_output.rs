@@ -68,6 +68,9 @@ impl HdrChange {
 /// Smallest and largest `hdr-peak` accepted, in cd/m².
 pub const HDR_PEAK_RANGE: std::ops::RangeInclusive<u32> = 100..=10_000;
 
+/// Peak of a virtual HDR monitor that is made without one, in cd/m².
+pub const HDR_VIRTUAL_PEAK: u32 = 1000;
+
 /// Smallest and largest `hdr-contrast` accepted, 1.0 leaves the picture as it is.
 pub const CONTRAST_RANGE: std::ops::RangeInclusive<f32> = 0.5..=2.0;
 

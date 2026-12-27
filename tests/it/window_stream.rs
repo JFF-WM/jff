@@ -17,7 +17,7 @@ use jff_wm::feature::window_stream::ws::{
 };
 use jff_wm::feature::window_stream::{
     compute_output_size, parse_output_stream_options, parse_stream_options, parse_stream_word,
-    StreamCodec, StreamFormat, StreamMode, StreamOptions, StreamWord, TokenSpec,
+    StreamCodec, StreamFormat, StreamMode, StreamOptions, StreamWord, TokenSpec, VideoFormat,
 };
 
 #[test]
@@ -44,6 +44,8 @@ fn stream_options_parse_defaults_and_variants() {
             qp: None,
             max_size: None,
             codec: StreamCodec::Auto,
+            video: vec![VideoFormat::H264],
+            hdr: false,
             mode: StreamMode::Ipc(StreamFormat::Framed),
             ws_token: TokenSpec::None,
         })
@@ -68,6 +70,8 @@ fn stream_options_parse_defaults_and_variants() {
             qp: Some(20),
             max_size: Some((1920, 1080)),
             codec: StreamCodec::Vaapi,
+            video: vec![VideoFormat::H264],
+            hdr: false,
             mode: StreamMode::WebSocket {
                 bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9001),
                 detach: true,
@@ -87,6 +91,8 @@ fn stream_options_parse_defaults_and_variants() {
             qp: None,
             max_size: None,
             codec: StreamCodec::X264,
+            video: vec![VideoFormat::H264],
+            hdr: false,
             mode: StreamMode::Ipc(StreamFormat::Raw),
             ws_token: TokenSpec::None,
         })
@@ -991,4 +997,60 @@ fn a_running_encoder_takes_another_bitrate() {
     assert!(after * 2 < before, "{after} bytes after {before}");
     assert_eq!(keys, 0, "the picture goes on without a keyframe");
     assert!(enc.set_bitrate(0).is_err());
+}
+
+#[test]
+fn the_client_names_what_it_decodes() {
+    let video = |words: &[&str]| parse_stream_options(words).map(|opts| opts.video);
+    assert_eq!(video(&["1"]), Ok(vec![VideoFormat::H264]));
+    assert_eq!(
+        video(&["1", "video=av1,hevc,av1,h264"]),
+        Ok(vec![VideoFormat::Av1, VideoFormat::Hevc, VideoFormat::H264])
+    );
+    for wrong in ["video=", "video=vp9", "video=hevc,"] {
+        assert!(video(&["1", wrong]).is_err(), "{wrong}");
+    }
+    assert!(video(&["1", "video=hevc", "codec=x264"]).is_err());
+    let hdr = |word: &str| parse_stream_options(&["1", word]).map(|opts| opts.hdr);
+    assert_eq!(hdr("fps=60"), Ok(false));
+    assert_eq!(hdr("hdr=on"), Ok(true));
+    assert_eq!(hdr("hdr=off"), Ok(false));
+    assert!(hdr("hdr=10").is_err());
+}
+
+#[test]
+fn hevc_keyframes_carry_their_headers() {
+    let nal = |kind: u8, body: &[u8]| [&[0, 0, 0, 1, kind << 1, 1], body].concat();
+    let (vps, sps, pps) = (nal(32, &[7]), nal(33, &[8]), nal(34, &[9]));
+    let (idr, delta) = (nal(19, &[1, 2]), nal(1, &[3]));
+    let mut cache = HeaderCache::new(VideoFormat::Hevc);
+
+    let whole = [&vps[..], &sps, &pps, &idr].concat();
+    assert_eq!(cache.normalize(&whole, false), (whole.clone().into(), true));
+    assert_eq!(
+        cache.normalize(&delta, false),
+        (delta.clone().into(), false)
+    );
+    // What is missing comes back, in order.
+    assert_eq!(cache.normalize(&idr, false), (whole.clone().into(), true));
+}
+
+#[test]
+fn av1_keyframes_carry_their_sequence_header() {
+    let obu = |kind: u8, body: &[u8]| [&[kind << 3 | 2, body.len() as u8], body].concat();
+    let (delimiter, sequence, frame) = (obu(2, &[]), obu(1, &[5, 6]), obu(6, &[1, 2, 3]));
+    let mut cache = HeaderCache::new(VideoFormat::Av1);
+
+    let whole = [&delimiter[..], &sequence, &frame].concat();
+    assert_eq!(cache.normalize(&whole, true), (whole.clone().into(), true));
+    let bare = [&delimiter[..], &frame].concat();
+    assert_eq!(cache.normalize(&bare, false), (bare.clone().into(), false));
+    assert_eq!(cache.normalize(&bare, true), (whole.into(), true));
+    // Cut short: passed on as it is.
+    assert_eq!(cache.normalize(&[0x32, 0x90], false).0, vec![0x32, 0x90]);
+
+    let mut seeded = HeaderCache::new(VideoFormat::Av1);
+    seeded.seed_extradata(&[&[0x81, 0, 0, 0], &sequence[..]].concat());
+    let first = [&sequence[..], &frame].concat();
+    assert_eq!(seeded.normalize(&frame, true), (first.into(), true));
 }

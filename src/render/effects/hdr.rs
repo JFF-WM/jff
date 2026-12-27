@@ -348,6 +348,58 @@ impl HdrFrame {
     }
 }
 
+/// The float texture the pictures of an HDR stream are composited in, kept from one to the next.
+#[derive(Default)]
+pub struct StreamFrame(Option<(Size<i32, Physical>, GlesTexture)>);
+
+impl StreamFrame {
+    /// Composite `elements` (already in the working space) and give back the element that draws
+    /// the result as PQ. `lights` as in [`HdrFrame::render`].
+    pub fn render(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        size: Size<i32, Physical>,
+        scale: f64,
+        elements: &[JffElement],
+        clear: [f32; 4],
+        lights: &[(Id, ContentLight)],
+        pass: FinalPass,
+    ) -> Result<HdrFrameElement, String> {
+        crate::zone!("hdr_stream_render");
+        if self.0.as_ref().is_none_or(|(old, _)| *old != size) {
+            let texture = renderer
+                .create_buffer(WORKING_FORMAT, (size.w, size.h).into())
+                .map_err(|err| format!("no float render target: {err:?}"))?;
+            self.0 = Some((size, texture));
+        }
+        let Some((_, texture)) = &mut self.0 else {
+            return Err("no float render target".to_string());
+        };
+        let states = {
+            let _drawing = super::gamut::begin_hdr_draw();
+            let mut target = renderer
+                .bind(texture)
+                .map_err(|err| format!("could not draw into the float buffer: {err:?}"))?;
+            OutputDamageTracker::new(size, scale, Transform::Normal)
+                .render_output(renderer, &mut target, 0, elements, clear)
+                .map_err(|err| format!("could not render the picture: {err:?}"))?
+                .states
+        };
+        let content_peak = frame_content_peak(
+            pass.peak,
+            lights
+                .iter()
+                .filter(|(id, _)| drawn(&states, id))
+                .map(|(_, light)| *light),
+        );
+        let pass = pass
+            .with_eotf(OutputEotf::Pq)
+            .with_dither(None)
+            .with_content_peak(content_peak);
+        HdrFrameElement::for_capture(renderer, texture.clone(), size, pass)
+    }
+}
+
 /// The working-space texture drawn through the final pass: the one element the output's own compositor sees.
 #[derive(Debug)]
 pub struct HdrFrameElement {
