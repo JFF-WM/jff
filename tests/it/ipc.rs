@@ -97,6 +97,16 @@ fn requests_are_parsed() {
         assert!(parse_request(&format!("output create {wrong}")).is_err());
     }
     assert!(parse_request("output create 1920").is_err());
+    assert_eq!(
+        parse_request("cursor-image"),
+        Ok(Request::CursorImage(None))
+    );
+    assert_eq!(
+        parse_request("cursor-image 7"),
+        Ok(Request::CursorImage(Some(7)))
+    );
+    assert!(parse_request("cursor-image x").is_err());
+    assert!(parse_request("cursor-image 7 8").is_err());
     assert!(parse_request("output create 0x1080").is_err());
     assert!(parse_request("output create -5x10").is_err());
     assert!(parse_request("output create axb").is_err());

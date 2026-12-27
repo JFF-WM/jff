@@ -211,6 +211,8 @@ pub struct CursorManager {
     /// A finger is the input device in use: there is no cursor to look at (see `input/touch.rs`).
     hidden_for_touch: bool,
     cache: HashMap<CursorIcon, Rc<Cursor>>,
+    /// What `cursor-image` answered last, and the number of it.
+    told: (u64, Option<CursorLook>),
     fallback: Rc<Cursor>,
 }
 
@@ -242,6 +244,7 @@ impl CursorManager {
             status: CursorImageStatus::default_named(),
             hidden_for_touch: false,
             cache: HashMap::new(),
+            told: (0, None),
             fallback: Rc::new(builtin_arrow()),
         }
     }
@@ -362,6 +365,11 @@ impl CursorManager {
         if self.hidden_for_touch || self.is_hidden() {
             return RenderCursor::Hidden;
         }
+        self.client_cursor()
+    }
+
+    /// The cursor the client under the pointer wants, also while jff itself hides it.
+    pub fn client_cursor(&mut self) -> RenderCursor {
         // A client that set a cursor surface and then went away leaves a dead surface behind.
         if let CursorImageStatus::Surface(surface) = &self.status {
             if !surface.alive() {
@@ -383,6 +391,30 @@ impl CursorManager {
             }
             CursorImageStatus::Named(icon) => RenderCursor::Named(self.named(icon)),
         }
+    }
+
+    /// The number of the cursor `look`, another one whenever it changes.
+    pub fn number(&mut self, look: &Option<CursorLook>) -> u64 {
+        if self.told.0 == 0 || self.told.1 != *look {
+            self.told = (self.told.0 + 1, look.clone());
+        }
+        self.told.0
+    }
+
+    /// The picture of the themed cursor in use, `times` as large where the theme has it, and how
+    /// much larger it is. `None` when a client drew the cursor.
+    pub fn themed_picture(&mut self, times: i32) -> Option<(Rc<Cursor>, f64)> {
+        let CursorImageStatus::Named(icon) = self.status else {
+            return None;
+        };
+        let small = self.named(icon);
+        let width = f64::from(small.frame(0).size.0);
+        let large = std::iter::once(icon.name())
+            .chain(icon.alt_names().iter().copied())
+            .find_map(|name| load_cursor(&self.theme, name, self.size * times).ok())
+            .map_or(small, Rc::new);
+        let scale = f64::from(large.frame(0).size.0) / width;
+        Some((large, scale))
     }
 
     /// The themed cursor for `icon`, whatever the status is now. For a size to offer while there

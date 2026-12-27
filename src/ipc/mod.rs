@@ -50,6 +50,7 @@
 //! move-cursor X Y            put the pointer at X, Y (pixels in the shared space, like events)
 //! move-cursor-rel DX DY      move the pointer by DX, DY pixels from where it is now (negative is left/up), clamped to the monitors, reply `{"ok":true,"x":960,"y":540}` with where it ended up
 //! cursor-position            where the pointer is now, reply `{"ok":true,"x":960,"y":540}`, nothing is moved
+//! cursor-image [NUMBER]      the cursor as the client under the pointer wants it, for a remote screen that draws it itself: `{"ok":true,"number":7,"same":false,"hidden":false,"width":72,"height":72,"hot_x":12,"hot_y":6,"scale":3.000,"rgba":"..."}`, the pixels premultiplied and in base64, `scale` of them for one of the screen. `"hidden":true` and no picture when the client shows none. `number` changes with the cursor: give the last one and the reply is `{"ok":true,"number":7,"same":true}` until it does
 //! ping                      answer at once and touch nothing, reply `{"ok":true,"pong":true}`: for testing that the connection works and how long a round trip takes. On a `pointer-stream` it is answered after every move sent before it, like `cursor-position`, and it does not queue a redraw
 //! pointer-stream             keep the connection open and send many requests on it, one per line, for a remote mouse. The reply is one line, `{"ok":true,"stream":"pointer"}`, then `move-cursor` and `move-cursor-rel` get no reply when they work (an error still does), every other request is answered as usual, in order, so `cursor-position` on the stream is also a barrier: its answer comes after every move sent before it. `move-cursor-rel` lines that arrive together are added up and applied as one move, any other request (`click`, `scroll`, `move-cursor`...) is run in order after the moves before it. `watch` and `pointer-stream` are errors inside the stream. Closing the connection ends it
 //! dpms [on|off|toggle|get] [MONITOR]  switch monitors off and on (their power, as `wlopm` does): one monitor (an output name as `outputs` lists it), every monitor without MONITOR. `toggle` switches everything off when any monitor of the choice is on, else on. `get` (also without arguments) only reads. Reply `{"ok":true,"outputs":[{"name":"DP-1","powered":false}],"failed":[]}`, `failed` names the monitors that could not be switched (it is an error when none could: jff does not drive the monitor directly, another VT is in front or it has no DPMS property). A monitor `dpms off` switched off comes back on with the next key press, button, scroll, pointer motion or touch (not within half a second of the command, so the release of the key bound to it does not wake it), or with `dpms on`. A monitor a client switched off over wlr-output-power-management is left to that client
@@ -880,6 +881,8 @@ pub enum Request {
     MoveCursorRel(i32, i32),
     /// `cursor-position`: where the pointer is now.
     CursorPosition,
+    /// `cursor-image [NUMBER]`: the cursor as pixels, unless it is the one with that number.
+    CursorImage(Option<u64>),
     /// `ping`: answer `pong`, change nothing (and draw nothing).
     Ping,
     /// `pointer-stream`: keep the connection and take one request per line from it, without a
@@ -963,6 +966,7 @@ impl Request {
         matches!(
             self,
             Request::Ping
+                | Request::CursorImage(_)
                 | Request::Windows
                 | Request::Status
                 | Request::Outputs
@@ -1213,7 +1217,7 @@ pub(crate) fn parse_window_fps(words: &[&str]) -> Result<Request, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, open-on, minimize, unminimize, show-desktop, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, move-to-container, container-with, leave-container, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, output-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, type-key-only, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, pick-list, pick-list-step, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, toggle-damage-view, hwga, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, output-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, cursor-image, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, type-key-only, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, pick-list, pick-list-step, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, toggle-damage-view, hwga, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -1712,6 +1716,14 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         }
         ("cursor-position", []) => return Ok(Request::CursorPosition),
         ("cursor-position", _) => return Err("cursor-position takes no arguments".to_string()),
+        ("cursor-image", []) => return Ok(Request::CursorImage(None)),
+        ("cursor-image", [number]) => {
+            let number = number
+                .parse()
+                .map_err(|_| format!("{number:?} is not a number of `cursor-image`"))?;
+            return Ok(Request::CursorImage(Some(number)));
+        }
+        ("cursor-image", _) => return Err("cursor-image takes one number".to_string()),
         ("ping", []) => return Ok(Request::Ping),
         ("ping", _) => return Err("ping takes no arguments".to_string()),
         ("pointer-stream", []) => return Ok(Request::PointerStream),
@@ -2753,6 +2765,7 @@ impl JffState {
                 let (x, y) = self.move_cursor_rel(0.0, 0.0);
                 Ok(format!("{{\"ok\":true,\"x\":{x},\"y\":{y}}}\n"))
             }
+            Request::CursorImage(known) => self.cursor_image_json(known),
             Request::Click(button) => {
                 let (code, name) = match button {
                     ClickButton::Left => (BTN_LEFT, "left"),
@@ -4435,6 +4448,7 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
                 "move the pointer relative to where it is",
             ),
             ("cursor-position", "where the pointer is"),
+            ("cursor-image [NUMBER]", "the cursor as pixels"),
             ("ping", "answer at once, to test the connection"),
             (
                 "pointer-stream",
