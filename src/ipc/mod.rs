@@ -87,7 +87,7 @@
 //! status                     windows and workspace state in one reply (for panels)
 //! outputs                    every monitor: area, scanout, adaptive sync, colors and HDR
 //! output on|off|toggle MONITOR  take a monitor out of jff or bring it back: `off` is `output "NAME" { off }` of the config at runtime, the monitor goes dark and leaves the layout, its windows move to the others, and only `output on` lights it again (`dpms off` only powers a panel down and keeps its place, any input wakes it). MONITOR is an output name as `outputs` lists it, or a connected monitor that is off. It lasts until `reload-config`, which puts the config file's `off` back. Switching off the only lit monitor is refused. Reply `{"ok":true,"name":"DP-1","enabled":false}`. Only on a monitor jff drives directly
-//! output create [WxH] [hdr[=PEAK]]  make a virtual monitor (a transient output, 1920x1080 without a size) that stays until `output remove`, reply `{"ok":true,"output":"TRANSIENT-0","width":1920,"height":1080,"hdr":false}`. With `hdr` apps are told it is an HDR monitor of PEAK cd/m² (1000 without one), for `output-stream` with `hdr=on`. `"hdr":false` in the reply: this GPU cannot draw it
+//! output create [WxH] [fps=N] [hdr[=PEAK]]  make a virtual monitor (a transient output, 1920x1080 without a size) that stays until `output remove`, reply `{"ok":true,"output":"TRANSIENT-0","width":1920,"height":1080,"fps":60,"hdr":false}`. `fps=N` (24 to 240) is its refresh rate, 60 without one. With `hdr` apps are told it is an HDR monitor of PEAK cd/m² (1000 without one), for `output-stream` with `hdr=on`. `"hdr":false` in the reply: this GPU cannot draw it
 //! output remove NAME         remove a virtual monitor `output create` made, its windows move to the other monitors
 //! open-on MONITOR NAME=VALUE  the windows of every program with that in its environment open on MONITOR, until the monitor is gone or `open-on MONITOR off`, reply `{"ok":true}`. It comes before the window rules. Start a program with a mark of its own (`MARK=1 game`) and what it starts opens there too, X11 apps as well
 //! output-scale MONITOR [SCALE]  the scale of a monitor (0.25 to 10): read it, or set it, reply `{"ok":true,"output":"DP-1","scale":1.5}`. Only the picture is drawn again at the new scale: the monitor is not lit again (no blink, nothing leaves it) and windows and panels are fitted to the new size. It is the `scale` of `output "NAME" { }` at runtime, so it lasts until the config is reloaded (put it in the config to keep it)
@@ -904,9 +904,9 @@ pub enum Request {
     HdrGet(String),
     /// `hdr-reset MONITOR`: the HDR settings of a monitor back to the config file's, without reloading the rest.
     HdrReset(String),
-    /// `output create [WxH] [hdr[=PEAK]]`: make a transient output (a virtual monitor, for `wayvnc --output`
+    /// `output create [WxH] [fps=N] [hdr[=PEAK]]`: make a transient output (a virtual monitor, for `wayvnc --output`
     /// and the like) that stays until `output remove`.
-    OutputCreate(Option<(i32, i32)>, Option<u32>),
+    OutputCreate(Option<(i32, i32)>, Option<u32>, Option<u32>),
     /// `output remove NAME`: end a transient output `output create` made.
     OutputRemove(String),
     /// `open-on MONITOR NAME=VALUE|off`: where the windows of the programs with that in their
@@ -1230,6 +1230,21 @@ fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
     Ok((side(width)?, side(height)?))
 }
 
+/// `fps=N` of `output create`.
+fn parse_output_fps(word: &str) -> Result<u32, String> {
+    use crate::protocol::ext_transient_output::FPS_RANGE;
+    word.strip_prefix("fps=")
+        .and_then(|fps| fps.parse().ok())
+        .filter(|fps| FPS_RANGE.contains(fps))
+        .ok_or_else(|| {
+            format!(
+                "{word:?} is not fps=N, {} to {}",
+                FPS_RANGE.start(),
+                FPS_RANGE.end()
+            )
+        })
+}
+
 /// `hdr` or `hdr=PEAK` of `output create`, in cd/m².
 fn parse_hdr_peak(word: &str) -> Result<u32, String> {
     use crate::primitives::hdr_output::{HDR_PEAK_RANGE, HDR_VIRTUAL_PEAK};
@@ -1512,15 +1527,19 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("status", []) => return Ok(Request::Status),
         ("status", _) => return Err("status takes no arguments".to_string()),
         ("output", ["create", rest @ ..]) => {
-            let (size, hdr) = match rest.split_last() {
-                Some((last, size)) if last.starts_with("hdr") => (size, Some(parse_hdr_peak(last)?)),
+            let (rest, hdr) = match rest.split_last() {
+                Some((last, rest)) if last.starts_with("hdr") => (rest, Some(parse_hdr_peak(last)?)),
+                _ => (rest, None),
+            };
+            let (size, fps) = match rest.split_last() {
+                Some((last, size)) if last.starts_with("fps") => (size, Some(parse_output_fps(last)?)),
                 _ => (rest, None),
             };
             let size = match size {
                 [] => None,
                 size => Some(parse_output_size(size)?),
             };
-            return Ok(Request::OutputCreate(size, hdr));
+            return Ok(Request::OutputCreate(size, fps, hdr));
         }
         ("output", ["remove", name]) => return Ok(Request::OutputRemove(name.to_string())),
         ("open-on", [monitor, "off"]) => return Ok(Request::OpenOn(monitor.to_string(), None)),
@@ -2536,12 +2555,13 @@ impl JffState {
                 let report = self.reset_hdr(&output)?;
                 Ok(hdr_report_json(&report))
             }
-            Request::OutputCreate(size, hdr) => {
-                let output = self.create_manual_transient_output(size, hdr)?;
+            Request::OutputCreate(size, fps, hdr) => {
+                let output = self.create_manual_transient_output(size, fps, hdr)?;
                 let (_, _, width, height) = output_rect(&output);
                 Ok(format!(
-                    "{{\"ok\":true,\"output\":{},\"width\":{width},\"height\":{height},\"hdr\":{}}}\n",
+                    "{{\"ok\":true,\"output\":{},\"width\":{width},\"height\":{height},\"fps\":{},\"hdr\":{}}}\n",
                     json_str(&output.name()),
+                    output.current_mode().map_or(0, |mode| mode.refresh / 1000),
                     self.transient_outputs.hdr_peak(&output).is_some(),
                 ))
             }
@@ -4338,7 +4358,7 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("move-to-workspace N [ID]", "send a window to workspace N"),
             ("outputs", "list the monitors"),
             (
-                "output create [WxH] [hdr[=PEAK]]",
+                "output create [WxH] [fps=N] [hdr[=PEAK]]",
                 "make a virtual monitor (transient output)",
             ),
             ("output remove NAME", "remove a virtual monitor"),

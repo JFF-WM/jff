@@ -4,15 +4,15 @@
 //!
 //! A transient output is an ordinary jff output with no scanout: windows are placed on it and
 //! it is laid out beside the others, captures draw it offscreen. Without a vblank to wait for,
-//! a timer stands in for one: it starts a frame cycle, sends frame callbacks and tells
-//! screen capture that the output was drawn. It only runs while a transient output exists.
+//! a timer stands in for one, at the output's refresh rate: it starts a frame cycle, sends
+//! frame callbacks and tells screen capture that the output was drawn.
 //!
 //! The global is hidden from sandboxed clients: a client that can make monitors can see
 //! everything on them.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
@@ -41,10 +41,10 @@ const MAX_TRANSIENT_OUTPUTS: usize = 16;
 pub const DEFAULT_SIZE: (i32, i32) = (1920, 1080);
 /// Largest side of a buffer accepted.
 pub const MAX_SIDE: i32 = 16384;
-/// Refresh rate of a transient output, in mHz.
-const REFRESH_MHZ: i32 = 60_000;
-/// Time between the frame cycles.
-const FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
+/// Frames a second of a transient output that is made without them.
+const DEFAULT_FPS: u32 = 60;
+/// The ones `output create` takes.
+pub const FPS_RANGE: std::ops::RangeInclusive<u32> = 24..=240;
 
 pub struct TransientOutputs {
     _global: GlobalId,
@@ -59,8 +59,6 @@ pub struct TransientOutputs {
     hdr: HashMap<String, u32>,
     /// Requests waiting for the registry name of their output, by output name.
     pending: HashMap<String, ExtTransientOutputV1>,
-    /// The stand-in for the vblank is running.
-    timer_armed: bool,
 }
 
 impl TransientOutputs {
@@ -98,7 +96,6 @@ impl TransientOutputs {
             manual: Vec::new(),
             hdr: HashMap::new(),
             pending: HashMap::new(),
-            timer_armed: false,
         }
     }
 }
@@ -123,33 +120,34 @@ struct Inner {
 }
 
 impl JffState {
-    /// Run the frame cycles of transient outputs, as long as there are any.
-    fn arm_transient_output_timer(&mut self) {
-        if self.transient_outputs.timer_armed {
-            return;
-        }
-        self.transient_outputs.timer_armed = true;
-        let armed =
+    /// Run the frame cycles of `output` until it is gone.
+    fn start_frame_cycles(&mut self, output: Output, fps: u32) {
+        let interval = Duration::from_secs(1) / fps;
+        let mut next = Instant::now() + interval;
+        let started =
             self.loop_handle
-                .insert_source(Timer::from_duration(FRAME_INTERVAL), |_, _, state| {
-                    if state.transient_outputs.outputs.is_empty() {
-                        state.transient_outputs.timer_armed = false;
+                .insert_source(Timer::from_deadline(next), move |_, _, state| {
+                    if !state.transient_outputs.contains(&output) {
                         return TimeoutAction::Drop;
                     }
-                    for output in state.transient_outputs.outputs.clone() {
-                        crate::app::pacing::advance_frame_sequence(&output);
-                        state.send_frame_callbacks(&output);
-                        state.image_copy.output_drawn(&output);
-                        state.wlr_screencopy.output_drawn(&output);
-                        state.window_streams.output_drawn(&output);
-                    }
-                    if !state.transient_outputs.hdr.is_empty() {
+                    crate::app::pacing::advance_frame_sequence(&output);
+                    state.send_frame_callbacks(&output);
+                    state.image_copy.output_drawn(&output);
+                    state.wlr_screencopy.output_drawn(&output);
+                    state.window_streams.output_drawn(&output);
+                    if state.transient_outputs.hdr_peak(&output).is_some() {
                         refresh_feedbacks(state);
                     }
-                    TimeoutAction::ToDuration(FRAME_INTERVAL)
+                    // from the last one, not from now, or it would always be a little slower
+                    next += interval;
+                    let now = Instant::now();
+                    if next <= now {
+                        next = now + interval;
+                    }
+                    TimeoutAction::ToInstant(next)
                 });
-        if armed.is_err() {
-            self.transient_outputs.timer_armed = false;
+        if let Err(err) = started {
+            tracing::warn!("no frames for a transient output: {err}");
         }
     }
 
@@ -162,6 +160,7 @@ impl JffState {
         size: (i32, i32),
         model: String,
         serial: String,
+        fps: u32,
         hdr_peak: Option<u32>,
     ) -> Result<Output, String> {
         if self.transient_outputs.outputs.len() >= MAX_TRANSIENT_OUTPUTS {
@@ -181,7 +180,7 @@ impl JffState {
                 serial_number: serial,
             },
         );
-        let mode = mode_of(size);
+        let mode = mode_of(size, fps);
         output.change_current_state(
             Some(mode),
             Some(Transform::Normal),
@@ -198,7 +197,7 @@ impl JffState {
         if hdr_peak.is_some() {
             sync_output_color(self);
         }
-        self.arm_transient_output_timer();
+        self.start_frame_cycles(output.clone(), fps);
         Ok(output)
     }
 
@@ -255,11 +254,12 @@ impl JffState {
         self.destroy_transient_output(&output);
     }
 
-    /// `jff msg output create [WxH] [hdr]`: a transient output that stays until `output remove`.
+    /// `jff msg output create [WxH] [fps=N] [hdr]`: a transient output that stays until `output remove`.
     /// With a peak it is HDR, where the GPU can draw that.
     pub fn create_manual_transient_output(
         &mut self,
         size: Option<(i32, i32)>,
+        fps: Option<u32>,
         hdr_peak: Option<u32>,
     ) -> Result<Output, String> {
         let size = size.unwrap_or(DEFAULT_SIZE);
@@ -273,8 +273,13 @@ impl JffState {
             !self.config.color_management().off
                 && crate::render::effects::hdr::supported(self.backend.renderer())
         });
-        let output =
-            self.create_transient_output(size, "transient".into(), "Unknown".into(), hdr_peak)?;
+        let output = self.create_transient_output(
+            size,
+            "transient".into(),
+            "Unknown".into(),
+            fps.unwrap_or(DEFAULT_FPS),
+            hdr_peak,
+        )?;
         self.transient_outputs.manual.push(output.clone());
         Ok(output)
     }
@@ -309,10 +314,10 @@ fn hdr_of(peak: u32) -> (WorkingSpace, FinalPass) {
     )
 }
 
-fn mode_of(size: (i32, i32)) -> Mode {
+fn mode_of(size: (i32, i32), fps: u32) -> Mode {
     Mode {
         size: size.into(),
-        refresh: REFRESH_MHZ,
+        refresh: fps as i32 * 1000,
     }
 }
 
@@ -436,7 +441,7 @@ fn commit_first(state: &mut JffState, resource: &ExtTransientOutputV1, data: &Tr
             serial_number: sink_tag.unwrap_or_else(|| "Unknown".into()),
         },
     );
-    let mode = mode_of(size);
+    let mode = mode_of(size, DEFAULT_FPS);
     output.change_current_state(
         Some(mode),
         Some(Transform::Normal),
@@ -448,8 +453,8 @@ fn commit_first(state: &mut JffState, resource: &ExtTransientOutputV1, data: &Tr
     state.add_output(output.clone());
 
     state.transient_outputs.outputs.push(output.clone());
-    data.inner.lock().unwrap().output = Some(output);
-    state.arm_transient_output_timer();
+    data.inner.lock().unwrap().output = Some(output.clone());
+    state.start_frame_cycles(output, DEFAULT_FPS);
     // `created` carries the registry name of the new wl_output, which jff's own client finds
     // (`protocol/transient_seat.rs`).
     state
@@ -469,7 +474,7 @@ fn commit_again(state: &mut JffState, data: &TransientOutputData) {
         (output, inner.size)
     };
     if let Some(size) = size {
-        let mode = mode_of(size);
+        let mode = mode_of(size, DEFAULT_FPS);
         if output.current_mode() != Some(mode) {
             output.change_current_state(Some(mode), None, None, None);
             output.set_preferred(mode);

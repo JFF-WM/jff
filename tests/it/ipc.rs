@@ -48,19 +48,19 @@ fn requests_are_parsed() {
     assert_eq!(parse_request("outputs"), Ok(Request::Outputs));
     assert_eq!(
         parse_request("output create"),
-        Ok(Request::OutputCreate(None, None))
+        Ok(Request::OutputCreate(None, None, None))
     );
     assert_eq!(
         parse_request("output create 1920x1080"),
-        Ok(Request::OutputCreate(Some((1920, 1080)), None))
+        Ok(Request::OutputCreate(Some((1920, 1080)), None, None))
     );
     assert_eq!(
         parse_request("output create 1280X720"),
-        Ok(Request::OutputCreate(Some((1280, 720)), None))
+        Ok(Request::OutputCreate(Some((1280, 720)), None, None))
     );
     assert_eq!(
         parse_request("output create 800 600"),
-        Ok(Request::OutputCreate(Some((800, 600)), None))
+        Ok(Request::OutputCreate(Some((800, 600)), None, None))
     );
     assert_eq!(
         parse_request("output remove TRANSIENT-0"),
@@ -69,13 +69,31 @@ fn requests_are_parsed() {
     assert!(parse_request("output").is_err());
     assert_eq!(
         parse_request("output create hdr"),
-        Ok(Request::OutputCreate(None, Some(1000)))
+        Ok(Request::OutputCreate(None, None, Some(1000)))
     );
     assert_eq!(
         parse_request("output create 1920x1080 hdr=650"),
-        Ok(Request::OutputCreate(Some((1920, 1080)), Some(650)))
+        Ok(Request::OutputCreate(Some((1920, 1080)), None, Some(650)))
     );
-    for wrong in ["hdr=", "hdr=50", "hdr=99999", "hdrx", "hdr 1920x1080"] {
+    assert_eq!(
+        parse_request("output create 1920x1080 fps=120"),
+        Ok(Request::OutputCreate(Some((1920, 1080)), Some(120), None))
+    );
+    assert_eq!(
+        parse_request("output create fps=90 hdr"),
+        Ok(Request::OutputCreate(None, Some(90), Some(1000)))
+    );
+    for wrong in [
+        "fps=",
+        "fps=0",
+        "fps=500",
+        "hdr fps=60",
+        "hdr=",
+        "hdr=50",
+        "hdr=99999",
+        "hdrx",
+        "hdr 1920x1080",
+    ] {
         assert!(parse_request(&format!("output create {wrong}")).is_err());
     }
     assert!(parse_request("output create 1920").is_err());
