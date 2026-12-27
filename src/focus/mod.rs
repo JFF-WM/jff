@@ -22,7 +22,7 @@ use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{IsAlive, Logical, Point, Serial, SERIAL_COUNTER};
-use smithay::wayland::pointer_constraints::with_pointer_constraint;
+use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint};
 use smithay::wayland::shell::wlr_layer::KeyboardInteractivity;
 
 use crate::desk::WindowMode;
@@ -104,6 +104,15 @@ pub fn popup_grab_outlived(
     // no surface, so "elsewhere" is always true there and says nothing about the menu.
     let modal = matches!(focus, KeyboardFocus::Overview | KeyboardFocus::Screenshot);
     (focus_changed && modal) || (elsewhere && !modal && panel_takes_keys())
+}
+
+/// The surface a window or a panel is made of, `surface` being it or a part of it.
+fn surface_root(surface: &WlSurface) -> WlSurface {
+    let mut root = surface.clone();
+    while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+        root = parent;
+    }
+    root
 }
 
 impl JffState {
@@ -628,17 +637,27 @@ impl JffState {
 
     /// Whether `surface`, or the window it is a part of, is the one that has the keyboard.
     pub(crate) fn surface_has_keyboard(&self, surface: &WlSurface) -> bool {
-        fn root(surface: &WlSurface) -> WlSurface {
-            let mut root = surface.clone();
-            while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
-                root = parent;
-            }
-            root
-        }
         self.seat
             .get_keyboard()
             .and_then(|keyboard| keyboard.current_focus())
-            .is_some_and(|focus| root(&focus) == root(surface))
+            .is_some_and(|focus| surface_root(&focus) == surface_root(surface))
+    }
+
+    /// Whether `window` holds the pointer in place now.
+    pub(crate) fn window_locks_pointer(&self, window: &Window) -> bool {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return false;
+        };
+        let Some(surface) = pointer.current_focus() else {
+            return false;
+        };
+        let locked = with_pointer_constraint(&surface, &pointer, |constraint| {
+            constraint.is_some_and(|c| c.is_active() && matches!(&*c, PointerConstraint::Locked(_)))
+        });
+        locked
+            && window
+                .toplevel()
+                .is_some_and(|toplevel| *toplevel.wl_surface() == surface_root(&surface))
     }
 
     /// A pointer lock or confine only holds while its window has the keyboard. Called when the

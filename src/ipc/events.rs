@@ -132,6 +132,9 @@ pub struct WindowInfo {
     pub tag: Option<String>,
     /// The icon the app gave the window itself (xdg-toplevel-icon), `None` when it gave none.
     pub icon: Option<IconRef>,
+    /// The window holds the pointer in place and is told how the mouse moves (a game that turns
+    /// its camera with it).
+    pub pointer_locked: bool,
 }
 
 /// The icon an app set for its window: by theme name, and as a file a script can open.
@@ -225,7 +228,7 @@ impl WindowInfo {
     fn members(&self) -> String {
         format!(
             "\"id\":{},\"app_id\":{},\"title\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{},\
-             \"maximized\":{},\"minimized\":{},\"fullscreen\":{},\"focused\":{},\"urgent\":{},\"always_on_top\":{},\"sticky\":{},\"scratchpad\":{},\"hidden\":{},\"frozen\":{},\"output\":{},\"workspace\":{},\"pid\":{},\"container\":{},\"tag\":{},\"icon\":{}",
+             \"maximized\":{},\"minimized\":{},\"fullscreen\":{},\"focused\":{},\"urgent\":{},\"always_on_top\":{},\"sticky\":{},\"scratchpad\":{},\"hidden\":{},\"frozen\":{},\"output\":{},\"workspace\":{},\"pid\":{},\"container\":{},\"tag\":{},\"icon\":{},\"pointer_locked\":{}",
             self.id,
             json_opt(self.app_id.as_deref()),
             json_opt(self.title.as_deref()),
@@ -251,6 +254,7 @@ impl WindowInfo {
             self.icon
                 .as_ref()
                 .map_or_else(|| "null".to_string(), IconRef::to_json),
+            self.pointer_locked,
         )
     }
 

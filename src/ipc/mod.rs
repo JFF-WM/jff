@@ -204,7 +204,9 @@
 //! A window is
 //! `{"id":1,"app_id":"foot","title":"~","x":40,"y":40,"width":800,"height":600,
 //!   "maximized":false,"fullscreen":false,"focused":true,"urgent":false,"output":"DP-1",
-//!   "workspace":1,"pid":4242,"container":null,"tag":null,"icon":null}`.
+//!   "workspace":1,"pid":4242,"container":null,"tag":null,"icon":null,
+//!   "pointer_locked":false}`. `pointer_locked` is true while the window holds the pointer in place
+//! and is told how the mouse moves (a game that turns its camera with it).
 //! `id` is assigned when the window appears and never reused while jff runs. `urgent` is true
 //! while the window asked for attention (an xdg-activation token without input, a terminal's
 //! bell or a finished download) and hasn't had the keyboard since, the `urgent` event tells when it
@@ -3110,6 +3112,7 @@ impl JffState {
             container: entry.and_then(|e| self.container_ref(e)),
             tag,
             icon,
+            pointer_locked: focused && self.window_locks_pointer(window),
         }
     }
 

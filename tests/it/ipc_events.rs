@@ -31,6 +31,7 @@ fn window(id: u64) -> WindowInfo {
         container: None,
         tag: None,
         icon: None,
+        pointer_locked: false,
     }
 }
 
@@ -263,9 +264,9 @@ fn a_window_tag_appears_changes_and_goes() {
     );
     assert!(diff(&tagged, &tagged).is_empty());
     assert_eq!(diff(&tagged, &old), vec![Event::Tag { id: 1, tag: None }]);
-    assert!(tagged.windows[0]
-        .to_json()
-        .ends_with("\"container\":null,\"tag\":\"browser\",\"icon\":null}"));
+    assert!(tagged.windows[0].to_json().ends_with(
+        "\"container\":null,\"tag\":\"browser\",\"icon\":null,\"pointer_locked\":false}"
+    ));
 }
 
 #[test]
@@ -316,7 +317,7 @@ fn an_icon_is_written_as_name_and_path() {
     let mut v = window(1);
     v.icon = Some(themed.clone());
     assert!(v.to_json().ends_with(
-        "\"tag\":null,\"icon\":{\"name\":\"foot\",\"path\":\"/usr/share/icons/foot.png\"}}"
+        "\"icon\":{\"name\":\"foot\",\"path\":\"/usr/share/icons/foot.png\"},\"pointer_locked\":false}"
     ));
     assert_eq!(
         Event::Icon {
@@ -871,7 +872,7 @@ fn a_window_is_written_like_the_documented_example() {
         v.to_json(),
         "{\"id\":1,\"app_id\":\"foot\",\"title\":\"~\",\"x\":40,\"y\":40,\"width\":800,\
              \"height\":600,\"maximized\":false,\"minimized\":false,\"fullscreen\":false,\"focused\":true,\"urgent\":false,\"always_on_top\":false,\"sticky\":false,\
-             \"scratchpad\":false,\"hidden\":false,\"frozen\":false,\"output\":\"DP-1\",\"workspace\":1,\"pid\":4242,\"container\":null,\"tag\":null,\"icon\":null}"
+             \"scratchpad\":false,\"hidden\":false,\"frozen\":false,\"output\":\"DP-1\",\"workspace\":1,\"pid\":4242,\"container\":null,\"tag\":null,\"icon\":null,\"pointer_locked\":false}"
     );
     v.app_id = None;
     v.title = None;
@@ -879,9 +880,9 @@ fn a_window_is_written_like_the_documented_example() {
     assert!(v.to_json().contains("\"app_id\":null,\"title\":null"));
     assert!(v.to_json().contains("\"output\":null"));
     v.pid = None;
-    assert!(v
-        .to_json()
-        .contains("\"pid\":null,\"container\":null,\"tag\":null,\"icon\":null}"));
+    assert!(v.to_json().contains(
+        "\"pid\":null,\"container\":null,\"tag\":null,\"icon\":null,\"pointer_locked\":false}"
+    ));
 }
 
 #[test]
@@ -892,16 +893,16 @@ fn a_window_in_a_container_names_it() {
         name: Some("Terminals".to_string()),
     });
     assert!(v.to_json().ends_with(
-        "\"pid\":4242,\"container\":{\"id\":3,\"name\":\"Terminals\"},\"tag\":null,\"icon\":null}"
+        "\"pid\":4242,\"container\":{\"id\":3,\"name\":\"Terminals\"},\"tag\":null,\"icon\":null,\"pointer_locked\":false}"
     ));
     v.container = Some(ContainerRef { id: 4, name: None });
     assert!(v
         .to_json()
-        .ends_with("\"container\":{\"id\":4,\"name\":null},\"tag\":null,\"icon\":null}"));
+        .ends_with("\"container\":{\"id\":4,\"name\":null},\"tag\":null,\"icon\":null,\"pointer_locked\":false}"));
     // it is spliced flat into window-opened as well
     assert!(Event::WindowOpened(v)
         .to_json()
-        .ends_with("\"container\":{\"id\":4,\"name\":null},\"tag\":null,\"icon\":null}"));
+        .ends_with("\"container\":{\"id\":4,\"name\":null},\"tag\":null,\"icon\":null,\"pointer_locked\":false}"));
 }
 
 #[test]
@@ -993,7 +994,7 @@ fn events_are_written_as_one_json_line_each() {
             "{\"event\":\"window-opened\",\"id\":5,\"app_id\":\"foot\",\"title\":\"~\",\
                  \"x\":40,\"y\":40,\"width\":800,\"height\":600,\"maximized\":false,\
                  \"minimized\":false,\"fullscreen\":false,\"focused\":false,\"urgent\":false,\"always_on_top\":false,\"sticky\":false,\"scratchpad\":false,\"hidden\":false,\"frozen\":false,\"output\":\"DP-1\",\"workspace\":1,\"pid\":4242,\
-                 \"container\":null,\"tag\":null,\"icon\":null}",
+                 \"container\":null,\"tag\":null,\"icon\":null,\"pointer_locked\":false}",
         ),
         (
             Event::WindowClosed { id: 5 },
