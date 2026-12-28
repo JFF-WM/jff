@@ -90,7 +90,7 @@
 //! output on|off|toggle MONITOR  take a monitor out of jff or bring it back: `off` is `output "NAME" { off }` of the config at runtime, the monitor goes dark and leaves the layout, its windows move to the others, and only `output on` lights it again (`dpms off` only powers a panel down and keeps its place, any input wakes it). MONITOR is an output name as `outputs` lists it, or a connected monitor that is off. It lasts until `reload-config`, which puts the config file's `off` back. Switching off the only lit monitor is refused. Reply `{"ok":true,"name":"DP-1","enabled":false}`. Only on a monitor jff drives directly
 //! output create [WxH] [fps=N] [hdr[=PEAK]]  make a virtual monitor (a transient output, 1920x1080 without a size) that stays until `output remove`, reply `{"ok":true,"output":"TRANSIENT-0","width":1920,"height":1080,"fps":60,"hdr":false}`. `fps=N` (24 to 240) is its refresh rate, 60 without one. With `hdr` apps are told it is an HDR monitor of PEAK cd/m² (1000 without one), for `output-stream` with `hdr=on`. `"hdr":false` in the reply: this GPU cannot draw it
 //! output remove NAME         remove a virtual monitor `output create` made, its windows move to the other monitors
-//! open-on MONITOR NAME=VALUE  the windows of every program with that in its environment open on MONITOR, until the monitor is gone or `open-on MONITOR off`, reply `{"ok":true}`. It comes before the window rules. Start a program with a mark of its own (`MARK=1 game`) and what it starts opens there too, X11 apps as well
+//! open-on MONITOR NAME=VALUE  the windows of every program with that in its environment open on MONITOR, until the monitor is gone or `open-on MONITOR off`, reply `{"ok":true}`. It comes before the window rules. Start a program with a mark of its own (`MARK=1 game`) and what it starts opens there too, X11 apps as well. With `seat=NAME` after it they are also on that seat (see `run-on-seat`): Wayland programs by themselves, X11 ones that were started with `run-on-seat auto`
 //! output-scale MONITOR [SCALE]  the scale of a monitor (0.25 to 10): read it, or set it, reply `{"ok":true,"output":"DP-1","scale":1.5}`. Only the picture is drawn again at the new scale: the monitor is not lit again (no blink, nothing leaves it) and windows and panels are fitted to the new size. It is the `scale` of `output "NAME" { }` at runtime, so it lasts until the config is reloaded (put it in the config to keep it)
 //! theme                      the colours of the `theme` block of the config, for programs that draw like jff
 //! hotkeys                    the global hotkeys clients bound (xx-hotkey-v1): who, which trigger, whether it is held
@@ -178,7 +178,13 @@
 //!                            run PROG on an Xwayland of its own whose only mode is WxH
 //! run-on-seat NAME [--] PROG [ARG...]
 //!                            run PROG with a pointer and keyboard focus of its own, the seat NAME (player1 to
-//!                            player8): the PC's mouse and keyboard do not reach it, `seat` does. For a Wayland program, X11 needs `run-on-seat NAME nested-x WxH [...] -- PROG`
+//!                            player8): the PC's mouse and keyboard do not reach it, `seat` does. X11 programs
+//!                            have an X server of that seat. `run-on-seat NAME nested-x WxH [...] -- PROG` as well
+//! run-on-seat auto [--] PROG [ARG...]
+//!                            run PROG on the seat an `open-on` has for it, or as usual when there is none, for a
+//!                            Steam launch option: `jff msg run-on-seat auto %command%`. Only as `jff msg`
+//! seat NAME x11              the `DISPLAY` of its X server, started when there is none: `{"ok":true,"seat":"player1","display":":3"}`
+//! seat auto PID              the seat an `open-on` or JFF_SEAT has for a process: `{"ok":true,"seat":null}`
 //! seat NAME                  where the pointer of a seat is, and the window it has
 //! seat NAME move X Y | move-rel DX DY | click|press|release BUTTON | scroll DIRECTION [N] | type-key|hold-key|release-key KEY
 //!                            use its mouse and keyboard
@@ -930,6 +936,10 @@ pub enum Request {
     /// `open-on MONITOR NAME=VALUE|off`: where the windows of the programs with that in their
     /// environment open.
     OpenOn(String, Option<String>),
+    /// `open-on MONITOR NAME=VALUE seat=SEAT`: and on that seat.
+    OpenOnSeat(String, String, String),
+    /// `seat auto PID`: the seat for what that process starts.
+    SeatAuto(u32),
     /// `output-scale MONITOR [SCALE]`: read or set the scale of a lit monitor, without lighting it again.
     /// The scale is in 1/120, as the config keeps it (an `f64` is no `Eq`).
     OutputScale(String, Option<u32>),
@@ -1404,12 +1414,21 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         }
         "seat" => {
             let rest: Vec<&str> = words.collect();
+            if let ["auto", pid] = rest[..] {
+                let pid = pid
+                    .parse()
+                    .map_err(|_| format!("{pid:?} is not a process"))?;
+                return Ok(Request::SeatAuto(pid));
+            }
             return crate::input::player_seat::parse(&rest)
                 .map(|(name, op)| Request::Seat(name, op));
         }
         "run-on-seat" => {
             let rest: Vec<String> = words.map(str::to_owned).collect();
             let (name, program) = split_run_on_seat(&rest)?;
+            if name == "auto" {
+                return Err("`run-on-seat auto` is for `jff msg`, it runs the program".to_string());
+            }
             if program.first().is_some_and(|word| word == "nested-x") {
                 let nested = nested_on_seat(name, program);
                 return crate::feature::nested_x::parse(&nested[1..]).map(Request::NestedX);
@@ -1579,8 +1598,19 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("open-on", [monitor, mark]) if crate::feature::open_on::is_mark(mark) => {
             return Ok(Request::OpenOn(monitor.to_string(), Some(mark.to_string())));
         }
+        ("open-on", [monitor, mark, seat])
+            if crate::feature::open_on::is_mark(mark) && seat.starts_with("seat=") =>
+        {
+            let name = &seat["seat=".len()..];
+            crate::input::player_seat::check_name(name)?;
+            return Ok(Request::OpenOnSeat(
+                monitor.to_string(),
+                mark.to_string(),
+                name.to_string(),
+            ));
+        }
         ("open-on", _) => {
-            return Err("open-on takes MONITOR and NAME=VALUE or off".to_string());
+            return Err("open-on takes MONITOR and NAME=VALUE [seat=SEAT] or off".to_string());
         }
         ("output", [op @ ("on" | "off" | "toggle"), monitor]) => {
             let op = match *op {
@@ -2504,10 +2534,11 @@ impl JffState {
             }
             Request::RunOnSeat(name, argv) => {
                 self.ready_player_seat(&name)?;
-                let seat = format!("{}={name}", crate::input::player_seat::SEAT_VAR);
-                let argv: Vec<String> = ["env".to_string(), seat].into_iter().chain(argv).collect();
+                let program = argv[0].clone();
+                let display = self.seat_x_display(&name);
+                let argv = on_seat_command(&name, display.as_deref(), argv);
                 let pid = crate::feature::app_index::spawn_detached_pid(&argv, None)
-                    .map_err(|err| format!("could not start {}: {err}", argv[2]))?;
+                    .map_err(|err| format!("could not start {program}: {err}"))?;
                 Ok(format!("{{\"ok\":true,\"pid\":{pid}}}\n"))
             }
             Request::Seat(name, op) => self.seat_request(&name, op),
@@ -2633,12 +2664,20 @@ impl JffState {
                     json_str(&name),
                 ))
             }
+            Request::OpenOnSeat(monitor, mark, seat) => {
+                if self.outputs.iter().all(|output| output.name() != monitor) {
+                    return Err(format!("no monitor {monitor:?}"));
+                }
+                self.open_on.add(&monitor, &mark, Some(&seat))?;
+                Ok("{\"ok\":true}\n".to_string())
+            }
+            Request::SeatAuto(pid) => Ok(self.seat_auto(pid)),
             Request::OpenOn(monitor, mark) => {
                 if self.outputs.iter().all(|output| output.name() != monitor) {
                     return Err(format!("no monitor {monitor:?}"));
                 }
                 match mark {
-                    Some(mark) => self.open_on.add(&monitor, &mark)?,
+                    Some(mark) => self.open_on.add(&monitor, &mark, None)?,
                     None => self.open_on.forget(&monitor),
                 }
                 Ok("{\"ok\":true}\n".to_string())
@@ -4682,7 +4721,9 @@ pub fn client(args: &[String]) -> anyhow::Result<i32> {
 fn split_run_on_seat(words: &[String]) -> Result<(&str, &[String]), String> {
     const USAGE: &str = "usage: run-on-seat NAME [--] PROG [ARG...], or run-on-seat NAME nested-x WxH [...] -- PROG [ARG...]";
     let (name, program) = words.split_first().ok_or(USAGE)?;
-    crate::input::player_seat::check_name(name)?;
+    if name != "auto" {
+        crate::input::player_seat::check_name(name)?;
+    }
     let program = match program {
         [dashes, rest @ ..] if dashes == "--" => rest,
         all => all,
@@ -4702,9 +4743,43 @@ fn nested_on_seat(name: &str, words: &[String]) -> Vec<String> {
     words
 }
 
+/// The command line that runs `program` on the seat `name`, once its X server is there.
+fn on_seat_command(name: &str, display: Option<&str>, program: Vec<String>) -> Vec<String> {
+    const WAIT: &str =
+        "n=0; while [ ! -S \"$0\" ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n+1)); done; exec \"$@\"";
+    let mut words = Vec::new();
+    if let Some(display) = display {
+        let socket = format!("/tmp/.X11-unix/X{}", display.trim_start_matches(':'));
+        words.extend(["sh".to_string(), "-c".to_string(), WAIT.to_string(), socket]);
+    }
+    words.push("env".to_string());
+    words.push(format!("{}={name}", crate::input::player_seat::SEAT_VAR));
+    words.extend(display.map(|display| format!("DISPLAY={display}")));
+    words.extend(program);
+    words
+}
+
+/// The text of `key` in the reply to `request`, `Err` with the reply of a jff that refuses it.
+fn ask_for(request: &str, key: &str) -> anyhow::Result<Result<Option<String>, String>> {
+    let mut stream = find_socket()?;
+    stream.write_all(format!("{request}\n").as_bytes())?;
+    stream.shutdown(Shutdown::Write)?;
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply)?;
+    if !reply.starts_with("{\"ok\":true") {
+        return Ok(Err(reply));
+    }
+    let found = reply
+        .split_once(&format!("\"{key}\":\""))
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(text, _)| text.to_owned());
+    Ok(Ok(found))
+}
+
 /// `jff msg run-on-seat`: jff readies the seat, and the program runs here, in place of this
 /// process, with its arguments and environment (a Steam launch option).
 fn run_on_seat_client(args: &[String]) -> anyhow::Result<i32> {
+    use std::os::unix::process::CommandExt;
     let (name, program) = match split_run_on_seat(args) {
         Ok(found) => found,
         Err(err) => {
@@ -4712,25 +4787,36 @@ fn run_on_seat_client(args: &[String]) -> anyhow::Result<i32> {
             return Ok(2);
         }
     };
+    let run = |words: &[String]| {
+        let err = std::process::Command::new(&words[0])
+            .args(&words[1..])
+            .exec();
+        eprintln!("could not start {}: {err}", words[0]);
+        Ok(127)
+    };
+    let name = if name == "auto" {
+        // A game must start whatever is wrong here.
+        match ask_for(&format!("seat auto {}", std::process::id()), "seat") {
+            Ok(Ok(Some(name))) => name,
+            _ => return run(program),
+        }
+    } else {
+        name.to_owned()
+    };
     if program[0] == "nested-x" {
-        return nested_x_client(&nested_on_seat(name, program));
+        return nested_x_client(&nested_on_seat(&name, program));
     }
-    let mut stream = find_socket()?;
-    stream.write_all(format!("seat {name}\n").as_bytes())?;
-    stream.shutdown(Shutdown::Write)?;
-    let mut reply = String::new();
-    stream.read_to_string(&mut reply)?;
-    if !reply.starts_with("{\"ok\":true") {
-        print!("{}", render(&reply, io::stdout().is_terminal()));
-        return Ok(1);
+    match ask_for(&format!("seat {name} x11"), "display")? {
+        Ok(display) => run(&on_seat_command(
+            &name,
+            display.as_deref(),
+            program.to_vec(),
+        )),
+        Err(reply) => {
+            print!("{}", render(&reply, io::stdout().is_terminal()));
+            Ok(1)
+        }
     }
-    use std::os::unix::process::CommandExt;
-    let err = std::process::Command::new(&program[0])
-        .args(&program[1..])
-        .env(crate::input::player_seat::SEAT_VAR, name)
-        .exec();
-    eprintln!("could not start {}: {err}", program[0]);
-    Ok(127)
 }
 
 /// `jff msg nested-x WxH [...] -- PROG [ARG...]`: jff starts the Xwayland, and the game runs

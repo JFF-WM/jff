@@ -3,8 +3,8 @@
 //!
 //! A program started with `JFF_SEAT=NAME` in its environment (`jff msg run-on-seat NAME`) is
 //! shown that seat only and does not hear the PC's mouse and keyboard, everybody else never
-//! sees the seat. This is decided when it connects. For X11 it takes an X server of its own
-//! (`nested-x`), the programs on the shared one are a single client.
+//! sees the seat. This is decided when it connects. The X11 programs of a seat have an X server
+//! of their own (`feature/xwayland.rs`), those on the shared one are a single client.
 
 use smithay::backend::input::{
     Axis, AxisSource, ButtonState, InputTime, KeyState, Keycode, TouchSlot,
@@ -87,9 +87,11 @@ pub enum SeatOp {
     Key(String, KeyState),
     TypeKey(String),
     CursorImage(Option<u64>),
+    /// The `DISPLAY` for its X11 programs, its X server is started for the first.
+    X11,
 }
 
-const USAGE: &str = "usage: seat NAME [move X Y | move-rel DX DY | click|press|release left|right|middle | scroll up|down|left|right [N] | type-key|hold-key|release-key KEY | cursor-image [NUMBER]]";
+const USAGE: &str = "usage: seat NAME [move X Y | move-rel DX DY | click|press|release left|right|middle | scroll up|down|left|right [N] | type-key|hold-key|release-key KEY | cursor-image [NUMBER] | x11]";
 
 /// Whether there is a seat `name`.
 pub fn check_name(name: &str) -> Result<(), String> {
@@ -139,6 +141,7 @@ pub fn parse(words: &[&str]) -> Result<(String, SeatOp), String> {
                 _ => return Err(USAGE.to_string()),
             }
         }
+        ["x11"] => SeatOp::X11,
         ["cursor-image"] => SeatOp::CursorImage(None),
         ["cursor-image", number] => {
             let number = number
@@ -162,21 +165,8 @@ pub(crate) fn sees_seat(client: &Client, name: Option<&str>) -> bool {
         == name
 }
 
-/// The seat the client connecting on `stream` is on: `JFF_SEAT` in its environment, `None` for
-/// the PC's own.
-pub(crate) fn seat_for(stream: &std::os::unix::net::UnixStream) -> Option<String> {
-    let pid = crate::state::peer_pid(stream)?;
-    let name = asked_seat(pid)?;
-    if let Err(err) = check_name(&name) {
-        tracing::warn!("pid {pid}: {SEAT_VAR}: {err}");
-        return None;
-    }
-    tracing::info!("pid {pid} is on the seat {name}");
-    Some(name)
-}
-
-fn asked_seat(pid: u32) -> Option<String> {
-    let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+/// `JFF_SEAT` in an environment as `/proc` has it.
+fn asked_seat(environ: &[u8]) -> Option<String> {
     let name = environ
         .split(|byte| *byte == 0)
         .find_map(|entry| entry.strip_prefix(SEAT_VAR.as_bytes())?.strip_prefix(b"="))?;
@@ -184,6 +174,31 @@ fn asked_seat(pid: u32) -> Option<String> {
 }
 
 impl JffState {
+    /// The seat the client connecting on `stream` is on, `None` for the PC's own.
+    pub(crate) fn seat_for(&self, stream: &std::os::unix::net::UnixStream) -> Option<String> {
+        self.seat_of_process(crate::state::peer_pid(stream)?)
+    }
+
+    /// The seat of the process `pid`: `JFF_SEAT` in its environment, or that of an `open-on`.
+    fn seat_of_process(&self, pid: u32) -> Option<String> {
+        let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+        let name =
+            asked_seat(&environ).or_else(|| self.open_on.seat(&environ).map(str::to_owned))?;
+        if let Err(err) = check_name(&name) {
+            tracing::warn!("pid {pid}: {SEAT_VAR}: {err}");
+            return None;
+        }
+        tracing::info!("pid {pid} is on the seat {name}");
+        Some(name)
+    }
+
+    /// `seat auto PID`: which seat a program is to be started on.
+    pub(crate) fn seat_auto(&self, pid: u32) -> String {
+        let seat = self.seat_of_process(pid);
+        let seat = seat.map_or("null".to_string(), |name| json_str(&name));
+        format!("{{\"ok\":true,\"seat\":{seat}}}\n")
+    }
+
     /// Give the seat `name` its pointer and keyboard, for the first program on it.
     pub(crate) fn ready_player_seat(&mut self, name: &str) -> Result<usize, String> {
         check_name(name)?;
@@ -444,6 +459,13 @@ impl JffState {
         })
     }
 
+    /// Whether `surface` is the window a player's keyboard is on.
+    pub(crate) fn player_has_keyboard(&self, surface: &WlSurface) -> bool {
+        self.player_seats
+            .iter()
+            .any(|player| player.focus.as_ref() == Some(surface))
+    }
+
     /// Whether the player whose game `surface` is holds the pointer in place.
     pub(crate) fn player_locks_pointer(&self, surface: &WlSurface) -> bool {
         self.player_seats
@@ -669,6 +691,14 @@ impl JffState {
     /// Carry out `seat NAME …` and return the reply line.
     pub(crate) fn seat_request(&mut self, name: &str, op: SeatOp) -> Result<String, String> {
         let i = self.ready_player_seat(name)?;
+        if op == SeatOp::X11 {
+            let display = self.seat_x_display(name);
+            let display = display.map_or("null".to_string(), |display| json_str(&display));
+            return Ok(format!(
+                "{{\"ok\":true,\"seat\":{},\"display\":{display}}}\n",
+                json_str(name)
+            ));
+        }
         if let SeatOp::CursorImage(known) = op {
             return self.player_cursor_image(i, known);
         }
@@ -711,7 +741,7 @@ impl JffState {
 
     fn player_input(&mut self, i: usize, area: Rect, op: SeatOp) -> Result<(), String> {
         match op {
-            SeatOp::Get | SeatOp::CursorImage(_) => {}
+            SeatOp::Get | SeatOp::CursorImage(_) | SeatOp::X11 => {}
             SeatOp::Move(x, y) => {
                 let to = layout::clamp_to_rects((f64::from(x), f64::from(y)), &[area]);
                 if let Some(pointer) = self.player_seats[i].seat.get_pointer() {

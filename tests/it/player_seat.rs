@@ -1,5 +1,6 @@
 //! `run-on-seat` and `seat`: what they are asked for.
 
+use jff_wm::feature::open_on::OpenOn;
 use jff_wm::input::player_seat::SeatOp;
 use jff_wm::ipc::{parse_request, Request};
 
@@ -45,6 +46,28 @@ fn the_actions_of_a_seat_are_parsed() {
 }
 
 #[test]
+fn a_mark_can_come_with_a_seat() {
+    assert_eq!(
+        parse_request("open-on TRANSIENT-0 SteamGameId=570 seat=player2"),
+        Ok(Request::OpenOnSeat(
+            "TRANSIENT-0".into(),
+            "SteamGameId=570".into(),
+            "player2".into()
+        ))
+    );
+    assert!(parse_request("open-on TRANSIENT-0 SteamGameId=570 seat=me").is_err());
+
+    let mut marks = OpenOn::default();
+    marks.add("A", "GAME=1", None).unwrap();
+    marks.add("B", "GAME=2", Some("player2")).unwrap();
+    assert_eq!(marks.seat(b"GAME=1\0"), None);
+    assert_eq!(marks.seat(b"HOME=/\0GAME=2\0"), Some("player2"));
+    assert_eq!(marks.monitor(b"GAME=2\0"), Some("B"));
+    marks.forget("B");
+    assert_eq!(marks.seat(b"GAME=2\0"), None);
+}
+
+#[test]
 fn a_program_is_put_on_a_seat() {
     let run = |line: &str| parse_request(line).unwrap();
     let game = Request::RunOnSeat("player1".into(), vec!["game".into(), "-x".into()]);
@@ -52,6 +75,10 @@ fn a_program_is_put_on_a_seat() {
     assert_eq!(run("run-on-seat player1 -- game -x"), game);
     assert!(parse_request("run-on-seat player1").is_err());
     assert!(parse_request("run-on-seat game").is_err());
+    assert!(parse_request("run-on-seat auto game").is_err()); // needs `jff msg`
+    assert_eq!(parse_request("seat auto 12"), Ok(Request::SeatAuto(12)));
+    assert!(parse_request("seat auto me").is_err());
+    assert_eq!(seat("seat player1 x11"), SeatOp::X11);
 
     let nested = run("run-on-seat player2 nested-x 1280x720 fsr1 -- game");
     assert_eq!(

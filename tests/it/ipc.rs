@@ -1622,11 +1622,11 @@ fn open_on_takes_a_monitor_and_a_mark() {
 #[test]
 fn open_on_reads_the_environment_whole() {
     let mut marks = jff_wm::feature::open_on::OpenOn::default();
-    marks.add("A", "GAME=1").unwrap();
-    marks.add("B", "SteamGameId=570").unwrap();
+    marks.add("A", "GAME=1", None).unwrap();
+    marks.add("B", "SteamGameId=570", None).unwrap();
     assert_eq!(marks.monitor(b"HOME=/\0SteamGameId=570\0"), Some("B"));
     assert_eq!(marks.monitor(b"SteamGameId=5700\0XGAME=1\0"), None);
-    marks.add("B", "GAME=1").unwrap(); // moved
+    marks.add("B", "GAME=1", None).unwrap(); // moved
     assert_eq!(marks.monitor(b"GAME=1\0"), Some("B"));
     marks.forget("B");
     assert_eq!(marks.monitor(b"GAME=1\0SteamGameId=570\0"), None);

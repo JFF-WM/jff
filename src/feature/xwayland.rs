@@ -3,6 +3,9 @@
 //! The satellite is a normal Wayland client that runs Xwayland for us and turns X11 windows
 //! into xdg-toplevels. So we don't need any X11 code, just launch it and set `DISPLAY`.
 //! When it dies it is started again on the same display.
+//!
+//! The seat of a player (`input/player_seat.rs`) gets a satellite of its own with the first
+//! program that wants one: all X11 apps of one share its mouse and keyboard.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -38,6 +41,8 @@ pub struct Satellite {
 #[derive(Default)]
 pub struct Xwayland {
     satellite: Option<Satellite>,
+    /// Those of players, by the name of their seat.
+    seats: Vec<(String, Satellite)>,
     /// The `WAYLAND_DISPLAY` it belongs to.
     wayland_display: String,
     /// When it was started again after it died.
@@ -87,7 +92,7 @@ impl JffState {
             tracing::warn!("no free X display number; X11 apps disabled");
             return false;
         };
-        let Some(mut satellite) = spawn(x_display) else {
+        let Some(mut satellite) = spawn(x_display, None) else {
             return false;
         };
         if self.config.keep_alive_for(PROGRAM) {
@@ -124,6 +129,50 @@ impl JffState {
             tracing::warn!("xwayland-satellite is not watched, it won't be started again");
         }
         self.xwayland.satellite = Some(satellite);
+    }
+
+    /// The `DISPLAY` for X11 programs on the seat `name`, `None` when there is no X11.
+    pub(crate) fn seat_x_display(&mut self, name: &str) -> Option<String> {
+        if let Some((_, satellite)) = self.xwayland.seats.iter().find(|(seat, _)| seat == name) {
+            return Some(satellite.x_display.clone());
+        }
+        let satellite = spawn(format!(":{}", free_display()?), Some(name))?;
+        let (pid, x_display) = (satellite.pid, satellite.x_display.clone());
+        self.close_watch.protect(pid);
+        let watched = satellite.process.try_clone().map(|process| {
+            self.loop_handle.insert_source(
+                Generic::new(process, Interest::READ, Mode::Level),
+                move |_, _, state| {
+                    state.seat_satellite_ended(pid);
+                    Ok(PostAction::Remove)
+                },
+            )
+        });
+        if !matches!(watched, Ok(Ok(_))) {
+            tracing::warn!("the xwayland-satellite of {name} is not watched");
+        }
+        self.xwayland.seats.push((name.to_owned(), satellite));
+        Some(x_display)
+    }
+
+    /// The next program on that seat gets a new one.
+    fn seat_satellite_ended(&mut self, pid: u32) {
+        self.close_watch.unprotect(pid);
+        let seats = &mut self.xwayland.seats;
+        if let Some(i) = seats.iter().position(|(_, satellite)| satellite.pid == pid) {
+            let (name, satellite) = seats.remove(i);
+            let how = how_it_ended(&satellite.process);
+            tracing::error!("the xwayland-satellite of {name} {how}, its X11 apps closed with it");
+        }
+    }
+
+    /// The `DISPLAY` of the satellite `pid`.
+    pub(crate) fn x_display_of(&self, pid: u32) -> Result<String, String> {
+        let seat = self.xwayland.seats.iter().find(|(_, s)| s.pid == pid);
+        match seat {
+            Some((_, satellite)) => Ok(satellite.x_display.clone()),
+            None => std::env::var("DISPLAY").map_err(|_| "DISPLAY is not set".to_string()),
+        }
     }
 
     /// It died, and every X11 app with it: say why, and make room for new ones.
@@ -206,13 +255,16 @@ fn is_locked(x_display: &str) -> bool {
 
 /// What the satellite and its Xwayland print. A file and not a pipe: a kept one goes on
 /// printing while no jff is there to read.
-fn output_path() -> Option<PathBuf> {
-    crate::desk::session_store::state_file("xwayland.log")
+fn output_path(seat: Option<&str>) -> Option<PathBuf> {
+    let name = seat.map_or("xwayland.log".to_owned(), |seat| {
+        format!("xwayland-{seat}.log")
+    });
+    crate::desk::session_store::state_file(&name)
 }
 
 /// An empty one for each satellite.
-fn output_file() -> Option<File> {
-    let path = output_path()?;
+fn output_file(seat: Option<&str>) -> Option<File> {
+    let path = output_path(seat)?;
     std::fs::create_dir_all(path.parent()?).ok()?;
     let _ = std::fs::remove_file(&path);
     File::options()
@@ -237,7 +289,7 @@ fn last_words() -> Vec<String> {
     const BYTES: u64 = 8 * 1024;
     const LINES: usize = 20;
     let read = || {
-        let mut file = File::open(output_path()?).ok()?;
+        let mut file = File::open(output_path(None)?).ok()?;
         let size = file.metadata().ok()?.len();
         file.seek(SeekFrom::Start(size.saturating_sub(BYTES)))
             .ok()?;
@@ -302,10 +354,14 @@ fn has_ended(process: &OwnedFd, timeout: Duration) -> bool {
     matches!(poll(&mut fds, timeout.as_ref()), Ok(1..))
 }
 
-fn spawn(x_display: String) -> Option<Satellite> {
+/// `seat`: the player it is for, `None` for the PC.
+fn spawn(x_display: String, seat: Option<&str>) -> Option<Satellite> {
     let mut command = Command::new(PROGRAM);
     command.arg(&x_display).stdin(Stdio::null());
-    if let Some((out, err)) = output_file().and_then(|out| Some((out.try_clone().ok()?, out))) {
+    if let Some(name) = seat {
+        command.env(crate::input::player_seat::SEAT_VAR, name);
+    }
+    if let Some((out, err)) = output_file(seat).and_then(|out| Some((out.try_clone().ok()?, out))) {
         command.stdout(out).stderr(err);
     }
     if std::env::var_os("RUST_BACKTRACE").is_none() {
@@ -341,16 +397,23 @@ impl Xwayland {
     /// Ask it to quit (so it stops its Xwayland and removes the X socket and lock file), and
     /// kill it if it takes too long. Call it while we still serve our display.
     pub fn stop(&mut self) {
-        let Some(satellite) = self.satellite.take() else {
-            return;
-        };
-        if let Some(note) = &satellite.note {
+        let seats = std::mem::take(&mut self.seats);
+        let all = self.satellite.take().into_iter();
+        for satellite in all.chain(seats.into_iter().map(|(_, satellite)| satellite)) {
+            satellite.stop();
+        }
+    }
+}
+
+impl Satellite {
+    fn stop(self) {
+        if let Some(note) = &self.note {
             let _ = std::fs::remove_file(note);
         }
-        let _ = pidfd_send_signal(&satellite.process, Signal::TERM);
-        if !has_ended(&satellite.process, STOP_GRACE) {
-            let _ = pidfd_send_signal(&satellite.process, Signal::KILL);
-            has_ended(&satellite.process, STOP_GRACE);
+        let _ = pidfd_send_signal(&self.process, Signal::TERM);
+        if !has_ended(&self.process, STOP_GRACE) {
+            let _ = pidfd_send_signal(&self.process, Signal::KILL);
+            has_ended(&self.process, STOP_GRACE);
         }
     }
 }

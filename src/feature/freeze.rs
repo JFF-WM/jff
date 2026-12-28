@@ -599,8 +599,8 @@ impl JffState {
                 return Err("the nested X server shows no game window".to_string());
             }
             target
-        } else if client_pid.is_some_and(|pid| self.close_watch.is_protected(pid)) {
-            let display = std::env::var("DISPLAY").map_err(|_| "DISPLAY is not set".to_string())?;
+        } else if let Some(pid) = client_pid.filter(|pid| self.close_watch.is_protected(*pid)) {
+            let display = self.x_display_of(pid)?;
             self.x11_target(window, surface, &display, true)?
         } else {
             let fd = client
@@ -626,7 +626,7 @@ impl JffState {
         display: &str,
         by_title: bool,
     ) -> Result<(u32, OwnedFd), String> {
-        if self.focused_window().as_ref() != Some(window) {
+        if self.focused_window().as_ref() != Some(window) && !self.player_has_keyboard(surface) {
             return Err("an X11 window can only be frozen while it has the keyboard".to_string());
         }
         let (_, title) = toplevel_names(surface);

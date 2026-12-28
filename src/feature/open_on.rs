@@ -5,6 +5,9 @@
 //! the game it starts. What another program starts for it is covered by what that one sets, like
 //! the `SteamGameId` of a running Steam. The windows of X11 apps belong to the satellite here, the
 //! X server is asked who made them.
+//!
+//! With `seat=NAME` they are also on that seat of a player (`input/player_seat.rs`): a Wayland
+//! program by itself, an X11 one when it was started with `run-on-seat auto`.
 
 use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -21,25 +24,38 @@ const MOST: usize = 32;
 /// The marks and their monitors, usually none.
 #[derive(Default)]
 pub struct OpenOn {
-    marks: Vec<(String, String)>,
-    /// The X11 windows looked up already, so one that looks the same is not taken for them.
-    x11: Vec<u32>,
+    marks: Vec<Mark>,
+    /// The X11 windows looked up already, by their `DISPLAY`, so one that looks the same is not
+    /// taken for them.
+    x11: Vec<(String, u32)>,
+}
+
+struct Mark {
+    /// `NAME=VALUE`.
+    text: String,
+    monitor: String,
+    /// The seat these programs have, that of a player.
+    seat: Option<String>,
 }
 
 impl OpenOn {
-    pub fn add(&mut self, monitor: &str, mark: &str) -> Result<(), String> {
-        self.marks.retain(|(_, known)| known != mark);
+    pub fn add(&mut self, monitor: &str, mark: &str, seat: Option<&str>) -> Result<(), String> {
+        self.marks.retain(|known| known.text != mark);
         if self.marks.len() >= MOST {
             return Err(format!(
                 "{MOST} are in use, end some with open-on MONITOR off"
             ));
         }
-        self.marks.push((monitor.to_owned(), mark.to_owned()));
+        self.marks.push(Mark {
+            text: mark.to_owned(),
+            monitor: monitor.to_owned(),
+            seat: seat.map(str::to_owned),
+        });
         Ok(())
     }
 
     pub fn forget(&mut self, monitor: &str) {
-        self.marks.retain(|(known, _)| known != monitor);
+        self.marks.retain(|known| known.monitor != monitor);
         if self.marks.is_empty() {
             self.x11.clear();
         }
@@ -47,11 +63,22 @@ impl OpenOn {
 
     /// The monitor for a process with the environment `environ`, as `/proc` has it.
     pub fn monitor(&self, environ: &[u8]) -> Option<&str> {
+        self.mark(environ).map(|mark| mark.monitor.as_str())
+    }
+
+    /// The seat for such a process, when its mark came with one.
+    pub fn seat(&self, environ: &[u8]) -> Option<&str> {
+        self.mark(environ)?.seat.as_deref()
+    }
+
+    fn mark(&self, environ: &[u8]) -> Option<&Mark> {
+        if self.marks.is_empty() {
+            return None;
+        }
         let entries: Vec<&[u8]> = environ.split(|byte| *byte == 0).collect();
         self.marks
             .iter()
-            .find(|(_, mark)| entries.contains(&mark.as_bytes()))
-            .map(|(monitor, _)| monitor.as_str())
+            .find(|mark| entries.contains(&mark.text.as_bytes()))
     }
 
     fn monitor_of(&self, pid: u32) -> Option<String> {
@@ -59,15 +86,16 @@ impl OpenOn {
         self.monitor(&environ).map(str::to_owned)
     }
 
-    /// The monitor for the X11 window that just opened, one of `windows` (window and process).
-    fn x11_monitor(&mut self, windows: &[(u32, u32)]) -> Option<String> {
-        let mut new = windows
-            .iter()
-            .filter(|(window, _)| !self.x11.contains(window));
+    /// The monitor for the window that just opened on `display`, one of `windows` (window and
+    /// process).
+    fn x11_monitor(&mut self, display: &str, windows: &[(u32, u32)]) -> Option<String> {
+        let known = |window: u32| self.x11.iter().any(|(on, w)| on == display && *w == window);
+        let mut new = windows.iter().filter(|(window, _)| !known(*window));
         let first = new.clone().next().map(|(window, _)| *window);
         let found = new.find_map(|(window, pid)| Some((*window, self.monitor_of(*pid)?)));
+        let looked = found.as_ref().map(|(window, _)| *window).or(first);
         self.x11
-            .extend(found.as_ref().map(|(window, _)| *window).or(first));
+            .extend(looked.map(|window| (display.to_owned(), window)));
         found.map(|(_, monitor)| monitor)
     }
 }
@@ -116,11 +144,14 @@ impl JffState {
             }
         } else if self.close_watch.is_protected(pid) {
             let (app_id, title) = toplevel_names(root);
-            let windows = std::env::var("DISPLAY")
-                .map_err(|_| "DISPLAY is not set".to_string())
-                .and_then(|display| x11_pid::windows_named(&display, &app_id, &title));
+            let windows = self.x_display_of(pid).and_then(|display| {
+                let windows = x11_pid::windows_named(&display, &app_id, &title)?;
+                Ok((display, windows))
+            });
             match windows {
-                Ok(windows) => found = self.open_on.x11_monitor(&windows).or(found),
+                Ok((display, windows)) => {
+                    found = self.open_on.x11_monitor(&display, &windows).or(found);
+                }
                 Err(err) => tracing::warn!("open-on: who made the X11 window is not known: {err}"),
             }
         }

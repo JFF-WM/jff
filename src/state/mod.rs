@@ -1002,7 +1002,7 @@ impl JffState {
             // Taken now, from the socket, so the pid can't have been reused yet.
             pidfd: crate::protocol::ext_foreign_toplevel_pidfd::peer_pidfd(stream),
             single_output: self.single_output_for(stream),
-            seat: crate::input::player_seat::seat_for(stream),
+            seat: self.seat_for(stream),
             start: Some(crate::feature::startup::ClientStart::of(stream)),
             process: peer_pid(stream).and_then(crate::feature::keep::process_name),
             ..ClientState::default()
