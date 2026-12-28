@@ -338,7 +338,7 @@ impl JffState {
 
     /// The evdev codes to press for `spec`, in the order to press them: the modifiers, Shift
     /// when the character needs it, then the key.
-    fn keys_for_spec(&mut self, spec: &str) -> Result<Vec<u32>, String> {
+    pub(super) fn keys_for_spec(&mut self, spec: &str) -> Result<Vec<u32>, String> {
         let (mods, key) = split_spec(spec);
         if key.is_empty() {
             return Err(format!("{spec:?} has no key after the +"));

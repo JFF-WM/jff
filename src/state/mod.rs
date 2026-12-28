@@ -380,6 +380,8 @@ pub struct JffState {
     pub dmabuf_global: DmabufGlobal,
     pub seat_state: SeatState<JffState>,
     pub seat: Seat<JffState>,
+    /// Seats of their own for games (`input/player_seat.rs`).
+    pub player_seats: Vec<crate::input::player_seat::PlayerSeat>,
     pub cursor: CursorManager,
     pub config: Config,
     /// State of the `wlr-output-management` protocol.
@@ -762,7 +764,9 @@ impl JffState {
 
         // A seat with a keyboard and pointer so clients see a normal wl_seat.
         let mut seat_state = SeatState::new();
-        let mut seat = seat_state.new_wl_seat(&display_handle, "jff");
+        let mut seat = seat_state.new_wl_seat_with_filter(&display_handle, "jff", |client| {
+            crate::input::player_seat::sees_seat(client, None)
+        });
         let kb = config.keyboard();
         if let Err(err) = seat.add_keyboard(kb.xkb_config(), kb.repeat_delay, kb.repeat_rate) {
             tracing::warn!("invalid keyboard config, using the default keymap: {err:?}");
@@ -772,6 +776,9 @@ impl JffState {
         seat.add_pointer();
         // Touchscreens (wl_touch), see `input/touch.rs`.
         seat.add_touch();
+
+        let player_seats =
+            crate::input::player_seat::player_seats(&mut seat_state, &display_handle);
 
         // Only winit uses this, and it always has exactly one output.
         let damage_tracker = match outputs.first() {
@@ -940,6 +947,7 @@ impl JffState {
             held_buttons: Default::default(),
             held_keys: Vec::new(),
             locked_pointer_under: None,
+            player_seats,
             shared_pointer: Default::default(),
             suppressed_keys: Default::default(),
             key_repeat: Default::default(),
@@ -994,6 +1002,7 @@ impl JffState {
             // Taken now, from the socket, so the pid can't have been reused yet.
             pidfd: crate::protocol::ext_foreign_toplevel_pidfd::peer_pidfd(stream),
             single_output: self.single_output_for(stream),
+            seat: crate::input::player_seat::seat_for(stream),
             start: Some(crate::feature::startup::ClientStart::of(stream)),
             process: peer_pid(stream).and_then(crate::feature::keep::process_name),
             ..ClientState::default()
@@ -1010,6 +1019,11 @@ impl JffState {
     }
 
     fn add_client(&mut self, stream: std::os::unix::net::UnixStream, data: ClientState) {
+        if let Some(name) = &data.seat {
+            if let Err(err) = self.ready_player_seat(name) {
+                tracing::warn!("{err}");
+            }
+        }
         if let Err(err) = connect_client(&mut self.display_handle, stream, data) {
             tracing::warn!("error inserting client: {err}");
         }
@@ -1030,6 +1044,9 @@ pub struct ClientState {
     /// `JFF_SINGLE_OUTPUT` in its environment (or Wine, with `wine-single-output`) has no
     /// other monitor to open on. `None` for everybody else, they see all of them.
     pub single_output: Option<String>,
+    /// The player's seat this client is on (`JFF_SEAT` in its environment), fixed when it
+    /// connects. `None` for everybody else, they have the PC's (`input/player_seat.rs`).
+    pub seat: Option<String>,
     /// When its process started and it connected.
     pub start: Option<crate::feature::startup::ClientStart>,
     /// The name of its process, for `match process`.

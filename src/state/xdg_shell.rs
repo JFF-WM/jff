@@ -115,7 +115,12 @@ impl XdgShellHandler for JffState {
         //
         // With `focus-new-windows` off the keyboard stays where it is, as long as somebody has
         // it on the monitor in use. The new window asks for attention instead.
-        if !self.config.focus_new_windows() && self.keeps_focus_from_new_window(anchor.as_ref()) {
+        if self.is_player_window(&window) {
+            // The keyboard of its own seat finds it (`update_player_seats`).
+            tracing::debug!("new toplevel on the seat of a player");
+        } else if !self.config.focus_new_windows()
+            && self.keeps_focus_from_new_window(anchor.as_ref())
+        {
             // It opens below the window that has the keyboard, not on top of it.
             if let Some(anchor) = &anchor {
                 self.desk
@@ -298,6 +303,10 @@ impl XdgShellHandler for JffState {
         let Ok(root) = find_popup_root_surface(&popup) else {
             return;
         };
+        // A menu of a player's game leaves the PC's keyboard and mouse alone.
+        if self.on_player_seat(&root) {
+            return;
+        }
         tracing::debug!(
             "popup grab requested: root={:?} window_root={} serial={serial:?}",
             root.id(),

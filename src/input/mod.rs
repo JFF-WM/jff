@@ -5,6 +5,7 @@ pub mod grabs;
 pub mod inject;
 pub mod key_glue;
 mod pick_list;
+pub mod player_seat;
 pub mod repeat;
 pub mod serials;
 pub mod shared_pointer;
@@ -1482,6 +1483,10 @@ impl JffState {
             return None;
         }
         let window = self.focused_window.as_ref()?;
+        // One on a seat of its own has a pointer of its own.
+        if self.is_player_window(window) {
+            return None;
+        }
         let entry = self.desk.find_by(|w| w == window)?;
         if entry.mode != WindowMode::Fullscreen || !self.desk.is_visible(entry) {
             return None;

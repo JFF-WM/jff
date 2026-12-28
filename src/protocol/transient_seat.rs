@@ -307,7 +307,11 @@ impl Dispatch<ExtTransientSeatManagerV1, ()> for JffState {
         state.transient_seats.next += 1;
         let name = format!("transient-{number}");
         // No keyboard, pointer or touch: the seat only has to exist to be passed along.
-        let seat = state.seat_state.new_wl_seat(display, name.clone());
+        let seat = state
+            .seat_state
+            .new_wl_seat_with_filter(display, name.clone(), |client| {
+                crate::input::player_seat::sees_seat(client, None)
+            });
         let resource = data_init.init(
             id,
             TransientSeatData {

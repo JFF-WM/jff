@@ -168,7 +168,9 @@ impl JffState {
     /// does. With `focus-new-windows` off it does not, unless it has the keyboard already (it
     /// opened with nothing to take it from, see `keeps_focus_from_new_window`).
     pub(crate) fn focus_mapped_window(&mut self, window: &Window) {
-        if self.config.focus_new_windows() || self.focused_window.as_ref() == Some(window) {
+        if (self.config.focus_new_windows() && !self.is_player_window(window))
+            || self.focused_window.as_ref() == Some(window)
+        {
             self.focus_window(window);
         }
     }
@@ -379,6 +381,7 @@ impl JffState {
         if focus_changed {
             self.sync_pointer_constraint();
         }
+        self.update_player_seats();
     }
 
     /// The window the user is working in: the one they picked while it's still on the shown
@@ -392,13 +395,18 @@ impl JffState {
         // A workspace per monitor: the topmost window on the monitor in use comes first.
         if self.desk.per_output() {
             let active = self.active_output_name();
-            if let Some(entry) = self.desk.top_down().find(|entry| entry.output == active) {
+            if let Some(entry) = self
+                .desk
+                .top_down()
+                .find(|entry| entry.output == active && !self.is_player_window(&entry.window))
+            {
                 return Some(entry.window.clone());
             }
         }
+        // The game of a player is not what comes up when nothing else has the keyboard.
         self.desk
             .top_down()
-            .next()
+            .find(|entry| !self.is_player_window(&entry.window))
             .map(|entry| entry.window.clone())
     }
 
@@ -493,7 +501,8 @@ impl JffState {
             let Some(toplevel) = entry.window.toplevel() else {
                 continue;
             };
-            let active = layout == Some(&entry.window);
+            // A player's game always runs as the active window, many pause when they are not.
+            let active = layout == Some(&entry.window) || self.is_player_window(&entry.window);
             // A window that has the keyboard has nothing left to ask attention for.
             if active {
                 self.set_urgent(&entry.window, false);

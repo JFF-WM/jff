@@ -150,7 +150,10 @@ impl JffState {
         if from != to && !self.send_to_monitor(window, to) {
             return Err("The window could not be moved.".to_string());
         }
-        self.focus_monitor_index(to, Some(window.clone()));
+        // The game of a player goes there by itself, it has a pointer and keyboard of its own.
+        if !self.is_player_window(window) {
+            self.focus_monitor_index(to, Some(window.clone()));
+        }
         self.refresh_window_outputs();
         let name = self.monitor_names()[to].clone();
         tracing::info!("move-to-monitor: {name}");

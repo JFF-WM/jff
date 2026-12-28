@@ -29,6 +29,10 @@ impl WaylandDndGrabHandler for JffState {
         serial: Serial,
         type_: GrabType,
     ) {
+        if seat != self.seat {
+            source.cancel();
+            return;
+        }
         match type_ {
             GrabType::Pointer => {
                 let Some(pointer) = seat.get_pointer() else {

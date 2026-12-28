@@ -42,13 +42,15 @@ pub struct NestedSpec {
     /// The `fps=N` option: the window of the Xwayland gets its frame callbacks held to N a
     /// second (like `window-fps`), which paces a game that vsyncs through it.
     pub fps: Option<u32>,
+    /// The `seat=NAME` option: the game has the seat of a player (`input/player_seat.rs`).
+    pub seat: Option<String>,
 }
 
-/// Parse `WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [fps=1-1000] -- PROG ARG...` (the words after
+/// Parse `WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [fps=1-1000] [seat=NAME] -- PROG ARG...` (the words after
 /// `nested-x`). Aspect and filter may come in either order, `fit` and `linear` are the
 /// defaults.
 pub fn parse(words: &[String]) -> Result<NestedSpec, String> {
-    const USAGE: &str = "usage: nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [fps=1-1000] -- PROG [ARG...]";
+    const USAGE: &str = "usage: nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [fps=1-1000] [seat=NAME] -- PROG [ARG...]";
     let split = words
         .iter()
         .position(|w| w == "--")
@@ -61,6 +63,7 @@ pub fn parse(words: &[String]) -> Result<NestedSpec, String> {
     let mut client = false;
     let mut sharpness = None;
     let mut fps = None;
+    let mut seat = None;
     for option in options {
         if let Some(rate) = option.strip_prefix("fps=") {
             fps = Some(
@@ -69,6 +72,11 @@ pub fn parse(words: &[String]) -> Result<NestedSpec, String> {
                     .filter(|n| (1..=1000).contains(n))
                     .ok_or_else(|| format!("fps= takes a number from 1 to 1000, {USAGE}"))?,
             );
+            continue;
+        }
+        if let Some(name) = option.strip_prefix("seat=") {
+            crate::input::player_seat::check_name(name)?;
+            seat = Some(name.to_string());
             continue;
         }
         if let Some(percent) = option.strip_prefix("sharp=") {
@@ -108,6 +116,7 @@ pub fn parse(words: &[String]) -> Result<NestedSpec, String> {
         argv,
         client,
         fps,
+        seat,
     })
 }
 
@@ -225,7 +234,11 @@ pub fn launch(spec: &NestedSpec) -> Result<Launched, String> {
         .ok_or_else(|| "no free X display number for a nested Xwayland".to_string())?;
     let display = format!(":{n}");
 
-    let mut xwayland = Command::new("Xwayland")
+    let mut command = Command::new("Xwayland");
+    if let Some(name) = &spec.seat {
+        command.env(crate::input::player_seat::SEAT_VAR, name);
+    }
+    let mut xwayland = command
         .args(xwayland_args(&display, spec.view.render))
         .stdin(Stdio::null())
         .stdout(Stdio::null())

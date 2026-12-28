@@ -71,6 +71,7 @@ mod overview_mode;
 mod pacing;
 mod pip;
 mod pixel_snap;
+mod player_seat;
 mod popup_grab;
 mod preferred_buffer;
 mod private_dir;

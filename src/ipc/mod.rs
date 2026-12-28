@@ -174,8 +174,14 @@
 //! clipboard-select ID        make one of them the clipboard again, it moves to the front
 //! clipboard-clear            forget every copy (and empty the clipboard when jff is the one holding it)
 //! spawn-sh LINE              run LINE through `sh -c` (for panels and scripts)
-//! nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [fps=1-1000] [client] -- PROG [ARG...]
+//! nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [fps=1-1000] [seat=NAME] [client] -- PROG [ARG...]
 //!                            run PROG on an Xwayland of its own whose only mode is WxH
+//! run-on-seat NAME [--] PROG [ARG...]
+//!                            run PROG with a pointer and keyboard focus of its own, the seat NAME (player1 to
+//!                            player8): the PC's mouse and keyboard do not reach it, `seat` does. For a Wayland program, X11 needs `run-on-seat NAME nested-x WxH [...] -- PROG`
+//! seat NAME                  where the pointer of a seat is, and the window it has
+//! seat NAME move X Y | move-rel DX DY | click|press|release BUTTON | scroll DIRECTION [N] | type-key|hold-key|release-key KEY
+//!                            use its mouse and keyboard
 //! spawn PROG [ARG...]        run PROG (whitespace-split, no quoting)
 //! watch [GROUP...]           keep the connection open and stream events (see below)
 //! ```
@@ -844,6 +850,10 @@ pub enum Request {
     MoveToMonitor(Option<u64>, MonitorTarget),
     /// `move-workspace-to-monitor TARGET`: trade workspaces with that monitor.
     MoveWorkspaceToMonitor(MonitorTarget),
+    /// `run-on-seat NAME PROG ARG...`: PROG on the seat of a player.
+    RunOnSeat(String, Vec<String>),
+    /// `seat NAME …`: the mouse and keyboard of a player.
+    Seat(String, crate::input::player_seat::SeatOp),
     /// `spawn-sh LINE`: the command line, verbatim.
     SpawnShell(String),
     /// `spawn PROG ARG...`: split on whitespace, no shell, no quoting.
@@ -1217,7 +1227,7 @@ pub(crate) fn parse_window_fps(words: &[&str]) -> Result<Request, String> {
 
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
-     output, open-on, minimize, unminimize, show-desktop, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, move-to-container, container-with, leave-container, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, \
+     output, open-on, minimize, unminimize, show-desktop, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, move-to-container, container-with, leave-container, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, run-on-seat, seat, \
      screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, output-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, cursor-image, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, type-key-only, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, pick-list, pick-list-step, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, toggle-damage-view, hwga, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
@@ -1389,6 +1399,20 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         "pick-list" => {
             return crate::primitives::list_picker::PickList::parse(line[command.len()..].trim())
                 .map(Request::PickList);
+        }
+        "seat" => {
+            let rest: Vec<&str> = words.collect();
+            return crate::input::player_seat::parse(&rest)
+                .map(|(name, op)| Request::Seat(name, op));
+        }
+        "run-on-seat" => {
+            let rest: Vec<String> = words.map(str::to_owned).collect();
+            let (name, program) = split_run_on_seat(&rest)?;
+            if program.first().is_some_and(|word| word == "nested-x") {
+                let nested = nested_on_seat(name, program);
+                return crate::feature::nested_x::parse(&nested[1..]).map(Request::NestedX);
+            }
+            return Ok(Request::RunOnSeat(name.to_string(), program.to_vec()));
         }
         "nested-x" => {
             let rest: Vec<String> = words.map(str::to_owned).collect();
@@ -2476,7 +2500,19 @@ impl JffState {
                     .map_err(|err| format!("could not start {}: {err}", argv[0]))?;
                 Ok(format!("{{\"ok\":true,\"pid\":{pid}}}\n"))
             }
+            Request::RunOnSeat(name, argv) => {
+                self.ready_player_seat(&name)?;
+                let seat = format!("{}={name}", crate::input::player_seat::SEAT_VAR);
+                let argv: Vec<String> = ["env".to_string(), seat].into_iter().chain(argv).collect();
+                let pid = crate::feature::app_index::spawn_detached_pid(&argv, None)
+                    .map_err(|err| format!("could not start {}: {err}", argv[2]))?;
+                Ok(format!("{{\"ok\":true,\"pid\":{pid}}}\n"))
+            }
+            Request::Seat(name, op) => self.seat_request(&name, op),
             Request::NestedX(spec) => {
+                if let Some(name) = &spec.seat {
+                    self.ready_player_seat(name)?;
+                }
                 let launched = crate::feature::nested_x::launch(&spec)?;
                 // Same turn of the event loop as the launch: the window cannot show up
                 // before this.
@@ -4452,6 +4488,11 @@ const HELP_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("theme", "the colours of the `theme` block of the config"),
             ("spawn PROGRAM [ARGS]", "run a program"),
             ("spawn-sh COMMAND LINE", "run a command line in the shell"),
+            (
+                "run-on-seat NAME PROGRAM [ARGS]",
+                "run a program with a mouse and keyboard focus of its own",
+            ),
+            ("seat NAME [ACTION]", "use the mouse and keyboard of a seat"),
             ("move-cursor X Y", "move the pointer"),
             (
                 "move-cursor-rel DX DY",
@@ -4605,6 +4646,9 @@ pub fn client(args: &[String]) -> anyhow::Result<i32> {
     if args[0] == "nested-x" {
         return nested_x_client(args);
     }
+    if args[0] == "run-on-seat" {
+        return run_on_seat_client(&args[1..]);
+    }
     let mut stream = find_socket()?;
     stream.write_all(args.join(" ").as_bytes())?;
     stream.write_all(b"\n")?;
@@ -4629,12 +4673,67 @@ pub fn client(args: &[String]) -> anyhow::Result<i32> {
     })
 }
 
+/// The name and the program of `run-on-seat NAME [--] PROG [ARG...]`.
+fn split_run_on_seat(words: &[String]) -> Result<(&str, &[String]), String> {
+    const USAGE: &str = "usage: run-on-seat NAME [--] PROG [ARG...], or run-on-seat NAME nested-x WxH [...] -- PROG [ARG...]";
+    let (name, program) = words.split_first().ok_or(USAGE)?;
+    crate::input::player_seat::check_name(name)?;
+    let program = match program {
+        [dashes, rest @ ..] if dashes == "--" => rest,
+        all => all,
+    };
+    if program.is_empty() {
+        return Err(USAGE.to_string());
+    }
+    Ok((name, program))
+}
+
+/// `nested-x WxH … -- PROG` with `seat=NAME` after the size.
+fn nested_on_seat(name: &str, words: &[String]) -> Vec<String> {
+    let mut words = words.to_vec();
+    if words.len() > 2 {
+        words.insert(2, format!("seat={name}"));
+    }
+    words
+}
+
+/// `jff msg run-on-seat`: jff readies the seat, and the program runs here, in place of this
+/// process, with its arguments and environment (a Steam launch option).
+fn run_on_seat_client(args: &[String]) -> anyhow::Result<i32> {
+    let (name, program) = match split_run_on_seat(args) {
+        Ok(found) => found,
+        Err(err) => {
+            eprintln!("{err}");
+            return Ok(2);
+        }
+    };
+    if program[0] == "nested-x" {
+        return nested_x_client(&nested_on_seat(name, program));
+    }
+    let mut stream = find_socket()?;
+    stream.write_all(format!("seat {name}\n").as_bytes())?;
+    stream.shutdown(Shutdown::Write)?;
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply)?;
+    if !reply.starts_with("{\"ok\":true") {
+        print!("{}", render(&reply, io::stdout().is_terminal()));
+        return Ok(1);
+    }
+    use std::os::unix::process::CommandExt;
+    let err = std::process::Command::new(&program[0])
+        .args(&program[1..])
+        .env(crate::input::player_seat::SEAT_VAR, name)
+        .exec();
+    eprintln!("could not start {}: {err}", program[0]);
+    Ok(127)
+}
+
 /// `jff msg nested-x WxH [...] -- PROG [ARG...]`: jff starts the Xwayland, and the game runs
 /// here, in this process's environment, which is what a Steam launch option needs. Returns the
 /// game's exit code.
 fn nested_x_client(args: &[String]) -> anyhow::Result<i32> {
     let Some(split) = args.iter().position(|a| a == "--") else {
-        eprintln!("usage: nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [fps=1-1000] -- PROG [ARG...]");
+        eprintln!("usage: nested-x WxH [fit|stretch|fill|integer] [linear|nearest|fsr1|cas] [sharp=0-100] [fps=1-1000] [seat=NAME] -- PROG [ARG...]");
         return Ok(2);
     };
     let program = &args[split + 1..];

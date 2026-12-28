@@ -276,7 +276,11 @@ impl SeatHandler for JffState {
     }
 
     // The client under the pointer asked for a cursor (an icon name, its own surface, or none).
-    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+    fn cursor_image(&mut self, seat: &Seat<Self>, image: CursorImageStatus) {
+        // The cursor on screen is the PC's, not that of a player.
+        if *seat != self.seat {
+            return;
+        }
         self.redraw_all_after_batch();
         self.cursor.set_status(image);
     }
@@ -303,9 +307,10 @@ impl SelectionHandler for JffState {
         &mut self,
         ty: SelectionTarget,
         source: Option<SelectionSource>,
-        _seat: Seat<Self>,
+        seat: Seat<Self>,
     ) {
-        if matches!(ty, SelectionTarget::Clipboard) {
+        // A player's seat has a clipboard of its own, which is not kept.
+        if matches!(ty, SelectionTarget::Clipboard) && seat == self.seat {
             self.clipboard_selection_changed(source.map(|source| source.mime_types()));
         }
     }
@@ -462,7 +467,10 @@ impl PointerConstraintsHandler for JffState {
     fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
         // Activate right away when the pointer is already on that surface, and its window has
         // the keyboard: a window that was only passed over does not get to hold the pointer.
-        if pointer.current_focus().as_ref() == Some(surface) && self.surface_has_keyboard(surface) {
+        let is_player = self.seat.get_pointer().as_ref() != Some(pointer);
+        if pointer.current_focus().as_ref() == Some(surface)
+            && (is_player || self.surface_has_keyboard(surface))
+        {
             with_pointer_constraint(surface, pointer, |constraint| {
                 if let Some(constraint) = constraint {
                     constraint.activate();
