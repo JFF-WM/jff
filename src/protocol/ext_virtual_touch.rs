@@ -18,6 +18,7 @@ use smithay::reexports::wayland_server::backend::{ClientId, GlobalId};
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
+use smithay::utils::Point;
 
 use super::ext_virtual_touch_bindings::server::ext_virtual_touch_manager_v1::{
     self, ExtVirtualTouchManagerV1,
@@ -87,7 +88,16 @@ impl JffState {
             let touches = updates
                 .iter()
                 .any(|update| matches!(update, Update::Down { .. }));
-            self.touch_activity(touches);
+            let slot_of = |id: &i32| down.get(id).copied().flatten().map(seat_slot);
+            let player = updates.iter().all(|update| match update {
+                Update::Down { at, .. } => self.is_player_touch(None, (*at).into()),
+                Update::Up { id, .. }
+                | Update::Motion { id, .. }
+                | Update::Shape { id, .. }
+                | Update::Orientation { id, .. } => slot_of(id)
+                    .is_none_or(|slot| self.is_player_touch(Some(slot), Point::default())),
+            });
+            self.touch_activity(touches, player);
         }
         // Free only after the frame: a slot used again inside it would lose the `frame` its
         // last surface is owed.

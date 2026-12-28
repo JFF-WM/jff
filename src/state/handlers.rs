@@ -278,7 +278,7 @@ impl SeatHandler for JffState {
     // The client under the pointer asked for a cursor (an icon name, its own surface, or none).
     fn cursor_image(&mut self, seat: &Seat<Self>, image: CursorImageStatus) {
         // The cursor on screen is the PC's, not that of a player.
-        if *seat != self.seat {
+        if *seat != self.seat && self.player_cursor(seat, &image) {
             return;
         }
         self.redraw_all_after_batch();

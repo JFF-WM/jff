@@ -75,6 +75,9 @@ impl Cursor {
     }
 }
 
+/// The cursor `cursor-image` told of last, and its number.
+pub(crate) type Told = (u64, Option<CursorLook>);
+
 /// What the renderer should draw for the cursor right now.
 #[derive(Clone)]
 pub enum RenderCursor {
@@ -212,7 +215,7 @@ pub struct CursorManager {
     hidden_for_touch: bool,
     cache: HashMap<CursorIcon, Rc<Cursor>>,
     /// What `cursor-image` answered last, and the number of it.
-    told: (u64, Option<CursorLook>),
+    told: Told,
     fallback: Rc<Cursor>,
 }
 
@@ -339,6 +342,12 @@ impl CursorManager {
     /// The focused client asked for a different cursor (`wl_pointer.set_cursor`).
     pub fn set_status(&mut self, status: CursorImageStatus) {
         self.status = status;
+    }
+
+    /// Trade the cursor for another one, with what was told of it.
+    pub(crate) fn swap(&mut self, status: &mut CursorImageStatus, told: &mut Told) {
+        std::mem::swap(&mut self.status, status);
+        std::mem::swap(&mut self.told, told);
     }
 
     /// The surface a client drew its cursor with, when that is the cursor now. Counts while the

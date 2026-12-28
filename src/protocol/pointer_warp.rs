@@ -70,6 +70,9 @@ impl Dispatch<WpPointerWarpV1, ()> for JffState {
 
 impl JffState {
     fn warp_pointer(&mut self, surface: &WlSurface, local: Point<f64, Logical>, serial: u32) {
+        if self.player_warp(surface, local, serial) {
+            return;
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };

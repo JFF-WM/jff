@@ -182,6 +182,8 @@
 //! seat NAME                  where the pointer of a seat is, and the window it has
 //! seat NAME move X Y | move-rel DX DY | click|press|release BUTTON | scroll DIRECTION [N] | type-key|hold-key|release-key KEY
 //!                            use its mouse and keyboard
+//! seat NAME cursor-image [NUMBER]
+//!                            its cursor, as `cursor-image` gives that of the PC
 //! spawn PROG [ARG...]        run PROG (whitespace-split, no quoting)
 //! watch [GROUP...]           keep the connection open and stream events (see below)
 //! ```
@@ -3171,7 +3173,10 @@ impl JffState {
             container: entry.and_then(|e| self.container_ref(e)),
             tag,
             icon,
-            pointer_locked: focused && self.window_locks_pointer(window),
+            pointer_locked: (focused && self.window_locks_pointer(window))
+                || window
+                    .toplevel()
+                    .is_some_and(|toplevel| self.player_locks_pointer(toplevel.wl_surface())),
         }
     }
 

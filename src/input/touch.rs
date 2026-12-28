@@ -135,7 +135,7 @@ impl JffState {
     /// Whether the client that owns `surface` has a `wl_touch` object. Asked of the protocol
     /// objects themselves, as nothing else says whether a client bound one. A client that
     /// can't be looked at counts as having one: it gets touches as before.
-    fn client_has_touch(&self, surface: &WlSurface) -> bool {
+    pub(super) fn client_has_touch(&self, surface: &WlSurface) -> bool {
         let Some(client) = surface.client() else {
             return true;
         };
@@ -208,13 +208,15 @@ impl JffState {
     }
 
     /// Input from a virtual touchscreen came in, `down` when a finger landed: what
-    /// `process_input_event` does for a real one.
-    pub(crate) fn touch_activity(&mut self, down: bool) {
+    /// `process_input_event` does for a real one. The cursor stays for the fingers of a player.
+    pub(crate) fn touch_activity(&mut self, down: bool, player: bool) {
         self.idle_notifier_state.notify_activity(&self.seat);
         if down && self.output_power.waits_for_input() {
             self.wake_dpms_outputs();
         }
-        self.cursor.set_touch_hidden(true);
+        if !player {
+            self.cursor.set_touch_hidden(true);
+        }
     }
 
     /// A finger landed at `pos`, in shared space.
@@ -224,6 +226,9 @@ impl JffState {
         pos: Point<f64, Logical>,
         time: InputTime,
     ) {
+        if self.player_touch_down(slot, pos, time) {
+            return;
+        }
         // One serial for the pointer press and the client's `touch.down`.
         let serial = SERIAL_COUNTER.next_serial();
         let modal = self.touch_modal();
@@ -330,6 +335,9 @@ impl JffState {
         at: Point<f64, Logical>,
         time: InputTime,
     ) {
+        if self.player_touch_motion(slot, at, time) {
+            return;
+        }
         let Some(finger) = self.fingers.get(slot) else {
             return;
         };
@@ -387,6 +395,9 @@ impl JffState {
     }
 
     pub(crate) fn touch_up_at(&mut self, slot: TouchSlot, time: InputTime) {
+        if self.player_touch_up(slot, time) {
+            return;
+        }
         let Some(finger) = self.fingers.up(slot) else {
             return;
         };
@@ -460,6 +471,7 @@ impl JffState {
 
     /// The end of a batch of finger events that belong together.
     pub(crate) fn touch_frame(&mut self) {
+        self.player_touch_frame();
         if let Some(touch) = self.seat.get_touch() {
             touch.frame(self);
         }
@@ -479,6 +491,7 @@ impl JffState {
     /// The fingers in `slots` are gone without a lift, those of other devices stay. A client
     /// that loses one loses all its touches: that is what `wl_touch.cancel` says.
     pub(crate) fn touch_cancel_slots(&mut self, slots: &[TouchSlot], time: InputTime) {
+        self.player_touch_cancel(slots, time);
         let gone: Vec<Finger<TouchSlot, WlSurface>> = slots
             .iter()
             .filter_map(|slot| self.fingers.up(*slot))

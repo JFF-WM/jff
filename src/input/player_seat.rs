@@ -6,15 +6,18 @@
 //! sees the seat. This is decided when it connects. For X11 it takes an X server of its own
 //! (`nested-x`), the programs on the shared one are a single client.
 
-use smithay::backend::input::{Axis, AxisSource, ButtonState, InputTime, KeyState, Keycode};
+use smithay::backend::input::{
+    Axis, AxisSource, ButtonState, InputTime, KeyState, Keycode, TouchSlot,
+};
 use smithay::input::keyboard::FilterResult;
 use smithay::input::pointer::{
-    AxisFrame, ButtonEvent, MotionEvent, PointerHandle, RelativeMotionEvent,
+    AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent, PointerHandle, RelativeMotionEvent,
 };
+use smithay::input::touch::{DownEvent, MotionEvent as TouchMotionEvent, UpEvent};
 use smithay::input::{Seat, SeatState};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
-use smithay::utils::{Logical, Point, SERIAL_COUNTER};
+use smithay::utils::{IsAlive, Logical, Point, SERIAL_COUNTER};
 use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint};
 
 use crate::feature::outputs::output_rect;
@@ -22,6 +25,7 @@ use crate::input::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 use crate::ipc::WindowId;
 use crate::primitives::json::json_str;
 use crate::primitives::layout::{self, Rect};
+use crate::render::cursor::Told;
 use crate::state::{ClientState, JffState};
 
 /// The variable that puts a program on a seat.
@@ -36,6 +40,18 @@ pub struct PlayerSeat {
     seat: Seat<JffState>,
     /// The window that has its keyboard: the topmost of its programs.
     focus: Option<WlSurface>,
+    /// The cursor its game wants, and the one `cursor-image` told of last.
+    cursor: CursorImageStatus,
+    told: Told,
+    /// The fingers on the game. One is a mouse when the game takes no touches.
+    fingers: Vec<Finger>,
+}
+
+#[derive(Clone, Copy)]
+struct Finger {
+    slot: TouchSlot,
+    at: Point<f64, Logical>,
+    mouse: bool,
 }
 
 /// The seats, with no pointer and keyboard until somebody uses them.
@@ -50,6 +66,9 @@ pub fn player_seats(state: &mut SeatState<JffState>, display: &DisplayHandle) ->
             name,
             seat,
             focus: None,
+            cursor: CursorImageStatus::default_named(),
+            told: Told::default(),
+            fingers: Vec::new(),
         }
     };
     (1..=SEATS).map(player).collect()
@@ -67,9 +86,10 @@ pub enum SeatOp {
     Scroll(Axis, i32),
     Key(String, KeyState),
     TypeKey(String),
+    CursorImage(Option<u64>),
 }
 
-const USAGE: &str = "usage: seat NAME [move X Y | move-rel DX DY | click|press|release left|right|middle | scroll up|down|left|right [N] | type-key|hold-key|release-key KEY]";
+const USAGE: &str = "usage: seat NAME [move X Y | move-rel DX DY | click|press|release left|right|middle | scroll up|down|left|right [N] | type-key|hold-key|release-key KEY | cursor-image [NUMBER]]";
 
 /// Whether there is a seat `name`.
 pub fn check_name(name: &str) -> Result<(), String> {
@@ -118,6 +138,13 @@ pub fn parse(words: &[&str]) -> Result<(String, SeatOp), String> {
                 "right" => SeatOp::Scroll(Axis::Horizontal, clicks),
                 _ => return Err(USAGE.to_string()),
             }
+        }
+        ["cursor-image"] => SeatOp::CursorImage(None),
+        ["cursor-image", number] => {
+            let number = number
+                .parse()
+                .map_err(|_| format!("{number:?} is not a number of `cursor-image`"))?;
+            SeatOp::CursorImage(Some(number))
         }
         ["type-key", key] => SeatOp::TypeKey((*key).to_string()),
         ["hold-key", key] => SeatOp::Key((*key).to_string(), KeyState::Pressed),
@@ -176,6 +203,7 @@ impl JffState {
                     .map_err(|err| format!("no keyboard for the seat: {err}"))?;
             }
             seat.add_pointer();
+            seat.add_touch();
         }
         Ok(i)
     }
@@ -375,9 +403,275 @@ impl JffState {
         }
     }
 
+    /// The cursor the client on `seat` wants, `false` when that is no player's seat.
+    pub(crate) fn player_cursor(
+        &mut self,
+        seat: &Seat<JffState>,
+        image: &CursorImageStatus,
+    ) -> bool {
+        let Some(player) = self.player_seats.iter_mut().find(|p| p.seat == *seat) else {
+            return false;
+        };
+        player.cursor = image.clone();
+        true
+    }
+
+    /// `cursor-image` for a player: that of the PC, with their cursor in its place for a moment.
+    fn player_cursor_image(&mut self, i: usize, known: Option<u64>) -> Result<String, String> {
+        let player = &mut self.player_seats[i];
+        self.cursor.swap(&mut player.cursor, &mut player.told);
+        let reply = self.cursor_image_json(known);
+        let player = &mut self.player_seats[i];
+        self.cursor.swap(&mut player.cursor, &mut player.told);
+        reply
+    }
+
+    /// The cursors games of players drew, on the monitor `area`: they wait for frame callbacks.
+    pub(crate) fn player_cursor_surfaces(
+        &self,
+        area: Rect,
+    ) -> impl Iterator<Item = WlSurface> + '_ {
+        self.player_seats.iter().filter_map(move |player| {
+            let at = player.seat.get_pointer()?.current_location();
+            match &player.cursor {
+                CursorImageStatus::Surface(surface)
+                    if surface.alive() && layout::contains(area, (at.x, at.y)) =>
+                {
+                    Some(surface.clone())
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// Whether the player whose game `surface` is holds the pointer in place.
+    pub(crate) fn player_locks_pointer(&self, surface: &WlSurface) -> bool {
+        self.player_seats
+            .iter()
+            .filter(|player| player.focus.as_ref() == Some(surface))
+            .filter_map(|player| player.seat.get_pointer())
+            .any(|pointer| {
+                pointer.current_focus().is_some_and(|under| {
+                    with_pointer_constraint(&under, &pointer, |constraint| {
+                        constraint.is_some_and(|c| {
+                            c.is_active() && matches!(&*c, PointerConstraint::Locked(_))
+                        })
+                    })
+                })
+            })
+    }
+
+    /// wp_pointer_warp from a player's game: `false` when `surface` is not one.
+    pub(crate) fn player_warp(
+        &mut self,
+        surface: &WlSurface,
+        local: Point<f64, Logical>,
+        serial: u32,
+    ) -> bool {
+        if !self.on_player_seat(surface) {
+            return false;
+        }
+        let found = self
+            .player_seats
+            .iter()
+            .enumerate()
+            .find_map(|(i, player)| {
+                let pointer = player.seat.get_pointer()?;
+                (pointer.current_focus().as_ref() == Some(surface)
+                    && pointer.last_enter().map(u32::from) == Some(serial))
+                .then_some((i, pointer))
+            });
+        if let Some((i, pointer)) = found {
+            let under = self.player_under(i, pointer.current_location());
+            if let Some((_, origin)) = under.filter(|(under, _)| under == surface) {
+                let to = origin + local;
+                if self.player_under(i, to).is_some() {
+                    self.player_motion(&pointer, i, to);
+                }
+            }
+        }
+        true
+    }
+
+    /// The player whose game is at `at`.
+    fn player_at(&self, at: Point<f64, Logical>) -> Option<usize> {
+        if !self.has_players() {
+            return None;
+        }
+        let (surface, _) = self.pointer_focus_under(at)?;
+        let client = surface.client()?;
+        self.player_seats
+            .iter()
+            .position(|player| sees_seat(&client, Some(&player.name)))
+    }
+
+    /// The player that has the finger `slot`, and whether it is their mouse.
+    fn player_of(&self, slot: TouchSlot) -> Option<(usize, bool)> {
+        self.player_seats
+            .iter()
+            .enumerate()
+            .find_map(|(i, player)| {
+                let finger = player.fingers.iter().find(|held| held.slot == slot)?;
+                Some((i, finger.mouse))
+            })
+    }
+
+    /// Whether a finger at `at`, or one that is down already, is a player's.
+    pub(crate) fn is_player_touch(&self, slot: Option<TouchSlot>, at: Point<f64, Logical>) -> bool {
+        match slot {
+            Some(slot) => self.player_of(slot).is_some(),
+            None => self.player_at(at).is_some(),
+        }
+    }
+
+    /// A finger landed on the game of a player: it goes to their seat, and the PC's pointer
+    /// stays where it is. `false` when there is no such game at `at`.
+    pub(crate) fn player_touch_down(
+        &mut self,
+        slot: TouchSlot,
+        at: Point<f64, Logical>,
+        time: InputTime,
+    ) -> bool {
+        let Some(i) = self.player_at(at) else {
+            return false;
+        };
+        let under = self.player_under(i, at);
+        let touches = under
+            .as_ref()
+            .is_some_and(|(surface, _)| self.client_has_touch(surface));
+        let seat = self.player_seats[i].seat.clone();
+        if touches {
+            let Some(touch) = seat.get_touch() else {
+                return true;
+            };
+            self.player_seats[i].fingers.push(Finger {
+                slot,
+                at,
+                mouse: false,
+            });
+            let event = DownEvent {
+                slot,
+                location: at,
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            };
+            touch.down(self, under, &event);
+        } else if self.player_seats[i].fingers.is_empty() {
+            let Some(pointer) = seat.get_pointer() else {
+                return true;
+            };
+            self.player_seats[i].fingers.push(Finger {
+                slot,
+                at,
+                mouse: true,
+            });
+            self.player_motion(&pointer, i, at);
+            self.player_button(i, BTN_LEFT, ButtonState::Pressed);
+        }
+        true
+    }
+
+    /// A finger moved: `false` when it is no player's.
+    pub(crate) fn player_touch_motion(
+        &mut self,
+        slot: TouchSlot,
+        at: Point<f64, Logical>,
+        time: InputTime,
+    ) -> bool {
+        let Some((i, mouse)) = self.player_of(slot) else {
+            return false;
+        };
+        let seat = self.player_seats[i].seat.clone();
+        for finger in &mut self.player_seats[i].fingers {
+            if finger.slot == slot {
+                finger.at = at;
+            }
+        }
+        match (mouse, seat.get_touch(), seat.get_pointer()) {
+            (false, Some(touch), _) => {
+                let under = self.player_under(i, at);
+                let event = TouchMotionEvent {
+                    slot,
+                    location: at,
+                    time,
+                };
+                touch.motion(self, under, &event);
+            }
+            (true, _, Some(pointer)) => self.player_motion(&pointer, i, at),
+            _ => {}
+        }
+        true
+    }
+
+    /// A finger was lifted: `false` when it is no player's.
+    pub(crate) fn player_touch_up(&mut self, slot: TouchSlot, time: InputTime) -> bool {
+        let Some((i, mouse)) = self.player_of(slot) else {
+            return false;
+        };
+        self.player_seats[i]
+            .fingers
+            .retain(|held| held.slot != slot);
+        match (mouse, self.player_seats[i].seat.get_touch()) {
+            (false, Some(touch)) => {
+                let serial = SERIAL_COUNTER.next_serial();
+                touch.up(self, &UpEvent { slot, serial, time });
+            }
+            (true, _) => self.player_button(i, BTN_LEFT, ButtonState::Released),
+            _ => {}
+        }
+        true
+    }
+
+    /// The end of a batch of finger events.
+    pub(crate) fn player_touch_frame(&mut self) {
+        if !self.has_players() {
+            return;
+        }
+        for i in 0..self.player_seats.len() {
+            if let Some(touch) = self.player_seats[i].seat.get_touch() {
+                touch.frame(self);
+            }
+        }
+    }
+
+    /// Fingers that are gone without a lift (the phone left): the game drops all it has.
+    pub(crate) fn player_touch_cancel(&mut self, slots: &[TouchSlot], time: InputTime) {
+        for i in 0..self.player_seats.len() {
+            let fingers = &self.player_seats[i].fingers;
+            if !fingers.iter().any(|held| slots.contains(&held.slot)) {
+                continue;
+            }
+            let fingers = std::mem::take(&mut self.player_seats[i].fingers);
+            let Some(touch) = self.player_seats[i].seat.get_touch() else {
+                continue;
+            };
+            let mut cancel = false;
+            for finger in fingers {
+                if finger.mouse {
+                    self.player_button(i, BTN_LEFT, ButtonState::Released);
+                    continue;
+                }
+                // Smithay cancels only the touches with an event since the last frame.
+                let event = TouchMotionEvent {
+                    slot: finger.slot,
+                    location: finger.at,
+                    time,
+                };
+                touch.motion(self, None, &event);
+                cancel = true;
+            }
+            if cancel {
+                touch.cancel(self);
+            }
+        }
+    }
+
     /// Carry out `seat NAME …` and return the reply line.
     pub(crate) fn seat_request(&mut self, name: &str, op: SeatOp) -> Result<String, String> {
         let i = self.ready_player_seat(name)?;
+        if let SeatOp::CursorImage(known) = op {
+            return self.player_cursor_image(i, known);
+        }
         let window = self.player_window(name);
         if op != SeatOp::Get {
             let Some((surface, area)) = &window else {
@@ -417,7 +711,7 @@ impl JffState {
 
     fn player_input(&mut self, i: usize, area: Rect, op: SeatOp) -> Result<(), String> {
         match op {
-            SeatOp::Get => {}
+            SeatOp::Get | SeatOp::CursorImage(_) => {}
             SeatOp::Move(x, y) => {
                 let to = layout::clamp_to_rects((f64::from(x), f64::from(y)), &[area]);
                 if let Some(pointer) = self.player_seats[i].seat.get_pointer() {

@@ -71,6 +71,8 @@ impl JffState {
             surfaces.extend(self.cursor.client_surface().cloned());
             surfaces.extend(self.dnd_icon.iter().filter(|icon| icon.alive()).cloned());
         }
+        // Not drawn here, but on the phone of the player.
+        surfaces.extend(self.player_cursor_surfaces(rect));
         // Not drawn while the session is locked.
         if !self.session_locked() {
             surfaces.extend(self.xdg_pip.surfaces_on(rect));

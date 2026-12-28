@@ -23,7 +23,12 @@ fn the_actions_of_a_seat_are_parsed() {
         seat("seat player1 type-key ctrl+c"),
         SeatOp::TypeKey("ctrl+c".into())
     );
+    assert_eq!(
+        seat("seat player1 cursor-image 7"),
+        SeatOp::CursorImage(Some(7))
+    );
     for wrong in [
+        "seat player1 cursor-image x",
         "seat",
         "seat player0",
         "seat player9",
