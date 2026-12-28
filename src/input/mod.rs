@@ -351,6 +351,7 @@ impl JffState {
                 self.stamp_pointer();
                 pointer.axis(self, frame);
                 pointer.frame(self);
+                self.pc_axis(frame);
             }
 
             // Touchpad gestures (zwp_pointer_gestures_v1), for the window under the pointer.
@@ -767,6 +768,7 @@ impl JffState {
             .note(serial, keyboard.current_focus().as_ref());
         self.stamp_keyboard();
         keyboard.input_forward(self, key_code, key_state, serial, time, mods_changed);
+        self.pc_key(key_code, key_state);
     }
 
     /// Hand a key an input method forwarded through its own virtual keyboard to the focused
@@ -795,6 +797,7 @@ impl JffState {
         // The grab got the modifiers and the focus did not, so they are sent along: a repeated
         // `modifiers` event is harmless.
         keyboard.input_forward_bypassing_grab(self, key_code, key_state, serial, time, true);
+        self.pc_key(key_code, key_state);
     }
 
     /// Whose mouse `event` is from. The name is only asked for while it matters.
@@ -817,6 +820,9 @@ impl JffState {
         time: InputTime,
     ) {
         self.cursor_pointer_activity();
+        if self.pc_held(delta) {
+            return;
+        }
         let pointer = self.pointer();
 
         // Locked to the surface that already has the pointer: the cursor can't move, so skip
@@ -948,6 +954,7 @@ impl JffState {
             },
         );
         pointer.frame(self);
+        self.pc_moved(Some(delta));
         self.update_toplevel_drag();
         self.focus_follows_mouse(pos);
 
@@ -994,6 +1001,7 @@ impl JffState {
             },
         );
         pointer.frame(self);
+        self.pc_moved(None);
         self.update_toplevel_drag();
         self.focus_follows_mouse(pos);
     }
@@ -1171,6 +1179,7 @@ impl JffState {
             },
         );
         pointer.frame(self);
+        self.pc_button(button, state);
         if state == ButtonState::Pressed
             && !was_grabbed
             && pointer.is_grabbed()
@@ -1461,6 +1470,7 @@ impl JffState {
                 },
             );
             pointer.frame(self);
+            self.pc_moved(None);
         }
         (x.round() as i32, y.round() as i32)
     }

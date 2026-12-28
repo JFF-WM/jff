@@ -195,6 +195,7 @@ impl JffState {
             self.stamp_pointer();
             pointer.axis(self, frame);
             pointer.frame(self);
+            self.pc_axis(frame);
         }
     }
 

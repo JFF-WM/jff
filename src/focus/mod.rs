@@ -364,7 +364,7 @@ impl JffState {
                 );
             }
         }
-        self.keyboard_focus.clone_from(&focus);
+        let before = std::mem::replace(&mut self.keyboard_focus, focus.clone());
         keyboard.set_focus(self, focus.into_surface(), SERIAL_COUNTER.next_serial());
         // Modifiers can change while no client has the keyboard: the Alt release that opened
         // the overview is kept from everybody, and the window that was left never saw it. Its
@@ -379,6 +379,7 @@ impl JffState {
             keyboard.advertise_modifier_state(self);
         }
         if focus_changed {
+            self.pc_keyboard_moved(before.surface());
             self.sync_pointer_constraint();
         }
         self.update_player_seats();

@@ -115,7 +115,11 @@ impl XdgShellHandler for JffState {
         //
         // With `focus-new-windows` off the keyboard stays where it is, as long as somebody has
         // it on the monitor in use. The new window asks for attention instead.
-        if self.is_player_window(&window) {
+        // One of a game that is played at the PC takes the keyboard like any other.
+        let played_here = anchor.as_ref().is_some_and(|anchor| {
+            self.focused_window.as_ref() == Some(anchor) && self.is_player_window(anchor)
+        });
+        if self.is_player_window(&window) && !played_here {
             // The keyboard of its own seat finds it (`update_player_seats`).
             tracing::debug!("new toplevel on the seat of a player");
         } else if !self.config.focus_new_windows()

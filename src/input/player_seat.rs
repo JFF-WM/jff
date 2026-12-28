@@ -5,6 +5,9 @@
 //! shown that seat only and does not hear the PC's mouse and keyboard, everybody else never
 //! sees the seat. This is decided when it connects. The X11 programs of a seat have an X server
 //! of their own (`feature/xwayland.rs`), those on the shared one are a single client.
+//!
+//! Such a game can be played at the PC too: while the PC's pointer is on it, or it has the PC's
+//! keyboard, that input is handed on to its seat (`pc_moved`, `pc_key` and the others).
 
 use smithay::backend::input::{
     Axis, AxisSource, ButtonState, InputTime, KeyState, Keycode, TouchSlot,
@@ -288,7 +291,10 @@ impl JffState {
             let at = pointer.current_location();
             match window {
                 // The pointer comes along to the monitor of the game.
-                Some((_, area)) if !layout::contains(area, (at.x, at.y)) => {
+                Some((_, area))
+                    if !layout::contains(area, (at.x, at.y))
+                        && self.pc_pointer_player() != Some(i) =>
+                {
                     let to = layout::center((area.0, area.1), (area.2, area.3));
                     self.player_motion(&pointer, i, to.into());
                 }
@@ -381,6 +387,159 @@ impl JffState {
         }
     }
 
+    /// The player whose game the PC's pointer is on.
+    fn pc_pointer_player(&self) -> Option<usize> {
+        if !self.has_players() || self.session_locked() {
+            return None;
+        }
+        self.player_of_surface(&self.seat.get_pointer()?.current_focus()?)
+    }
+
+    /// The player whose game has the PC's keyboard.
+    fn pc_keyboard_player(&self) -> Option<usize> {
+        if !self.has_players() || self.session_locked() {
+            return None;
+        }
+        self.player_of_surface(self.keyboard_focus.surface()?)
+    }
+
+    fn player_of_surface(&self, surface: &WlSurface) -> Option<usize> {
+        let client = surface.client()?;
+        self.player_seats
+            .iter()
+            .position(|player| sees_seat(&client, Some(&player.name)))
+    }
+
+    /// The PC's mouse moved by `delta`. `true` when it went to a game that holds the pointer in
+    /// place, or confines it: the pointer stays where it is then.
+    pub(crate) fn pc_held(&mut self, delta: Point<f64, Logical>) -> bool {
+        let Some(i) = self.pc_pointer_player() else {
+            return false;
+        };
+        if self.pc_keyboard_player() != Some(i)
+            || self.overview_active()
+            || self.screenshot.is_some()
+        {
+            return false;
+        }
+        let Some(pointer) = self.player_seats[i].seat.get_pointer() else {
+            return false;
+        };
+        let at = pointer.current_location();
+        let Some((surface, origin)) = self.player_under(i, at) else {
+            return false;
+        };
+        let (mut locked, mut confined) = (false, false);
+        with_pointer_constraint(&surface, &pointer, |constraint| {
+            if let Some(constraint) = constraint.filter(|c| c.is_active()) {
+                locked = matches!(&*constraint, PointerConstraint::Locked(_));
+                confined = !locked;
+            }
+        });
+        let leaves = confined
+            && self
+                .player_under(i, at + delta)
+                .map(|(under, _)| under)
+                .as_ref()
+                != Some(&surface);
+        if !locked && !leaves {
+            return false;
+        }
+        let event = RelativeMotionEvent {
+            delta,
+            delta_unaccel: delta,
+            time: InputTime::now(),
+        };
+        pointer.relative_motion(self, Some((surface, origin)), &event);
+        pointer.frame(self);
+        true
+    }
+
+    /// The PC's pointer is somewhere else now, by `delta` when a mouse did it: a game under it
+    /// gets the motion.
+    pub(crate) fn pc_moved(&mut self, delta: Option<Point<f64, Logical>>) {
+        let Some(i) = self.pc_pointer_player() else {
+            return;
+        };
+        self.cursor.set_status(self.player_seats[i].cursor.clone());
+        let Some(pointer) = self.player_seats[i].seat.get_pointer() else {
+            return;
+        };
+        // One it holds in place, but not for the PC: that has its keyboard elsewhere.
+        let held = pointer.current_focus().is_some_and(|under| {
+            with_pointer_constraint(&under, &pointer, |constraint| {
+                constraint.is_some_and(|c| c.is_active())
+            })
+        });
+        if held && self.pc_keyboard_player() != Some(i) {
+            return;
+        }
+        let at = self.pointer().current_location();
+        if let Some(delta) = delta {
+            let under = self.player_under(i, at);
+            let event = RelativeMotionEvent {
+                delta,
+                delta_unaccel: delta,
+                time: InputTime::now(),
+            };
+            pointer.relative_motion(self, under, &event);
+        }
+        self.player_motion(&pointer, i, at);
+    }
+
+    /// A button of the PC's mouse went down or up, on a game or let go after a drag from it.
+    pub(crate) fn pc_button(&mut self, button: u32, state: ButtonState) {
+        if let Some(i) = self.pc_pointer_player() {
+            if state == ButtonState::Pressed {
+                self.pc_moved(None);
+            }
+            self.player_button(i, button, state);
+        }
+    }
+
+    pub(crate) fn pc_axis(&mut self, frame: AxisFrame) {
+        let player = self.pc_pointer_player();
+        let seat = player.map(|i| self.player_seats[i].seat.clone());
+        if let Some(pointer) = seat.and_then(|seat| seat.get_pointer()) {
+            pointer.axis(self, frame);
+            pointer.frame(self);
+        }
+    }
+
+    /// A key for the client that has the PC's keyboard.
+    pub(crate) fn pc_key(&mut self, code: Keycode, state: KeyState) {
+        if let Some(i) = self.pc_keyboard_player() {
+            self.player_key(i, &[code.raw() - 8], state);
+        }
+    }
+
+    /// The PC's keyboard went from `before` to where it is now: no key stays down in a game that
+    /// lost it, and one that got it types with the layout in use.
+    pub(crate) fn pc_keyboard_moved(&mut self, before: Option<&WlSurface>) {
+        if !self.has_players() {
+            return;
+        }
+        let now = self.pc_keyboard_player();
+        let left = before.and_then(|surface| self.player_of_surface(surface));
+        if let Some(i) = left.filter(|_| left != now) {
+            if let Some(keyboard) = self.player_seats[i].seat.get_keyboard() {
+                let held: Vec<u32> = keyboard
+                    .pressed_keys()
+                    .into_iter()
+                    .map(|code| code.raw() - 8)
+                    .collect();
+                self.player_key(i, &held, KeyState::Released);
+            }
+        }
+        let theirs = now.and_then(|i| self.player_seats[i].seat.get_keyboard());
+        if let (Some(theirs), Some(keyboard)) = (theirs, self.seat.get_keyboard()) {
+            let layout = keyboard.with_xkb_state(self, |context| {
+                context.xkb().lock().unwrap().active_layout()
+            });
+            theirs.with_xkb_state(self, |mut context| context.set_layout(layout));
+        }
+    }
+
     fn player_button(&mut self, i: usize, button: u32, state: ButtonState) {
         let Some(pointer) = self.player_seats[i].seat.get_pointer() else {
             return;
@@ -428,6 +587,14 @@ impl JffState {
             return false;
         };
         player.cursor = image.clone();
+        let name = player.name.clone();
+        // The PC's pointer is on that game.
+        if self
+            .pc_pointer_player()
+            .is_some_and(|i| self.player_seats[i].name == name)
+        {
+            self.cursor.set_status(image.clone());
+        }
         true
     }
 
