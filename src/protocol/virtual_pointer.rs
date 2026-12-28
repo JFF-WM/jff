@@ -29,6 +29,7 @@ use smithay::reexports::wayland_server::{
 use smithay::utils::{Logical, Point};
 
 use crate::feature::outputs::output_rect;
+use crate::input::shared_pointer::PointerUser;
 use crate::primitives::layout;
 use crate::state::JffState;
 
@@ -146,6 +147,9 @@ impl Dispatch<ZwlrVirtualPointerV1, PointerData> for JffState {
 
         match request {
             Request::Motion { time: _, dx, dy } => {
+                if !state.take_pointer(PointerUser::Desk) {
+                    return;
+                }
                 let delta: Point<f64, Logical> = (dx, dy).into();
                 state.pointer_motion_relative(delta, delta, InputTime::now());
             }
@@ -183,6 +187,9 @@ impl Dispatch<ZwlrVirtualPointerV1, PointerData> for JffState {
                     WEnum::Value(wl_pointer::ButtonState::Released) => ButtonState::Released,
                     _ => return,
                 };
+                if !state.take_pointer_button(PointerUser::Desk, button_state) {
+                    return;
+                }
                 state.pointer_button(button, button_state, InputTime::now());
             }
 

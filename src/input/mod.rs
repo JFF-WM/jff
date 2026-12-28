@@ -7,11 +7,12 @@ pub mod key_glue;
 mod pick_list;
 pub mod repeat;
 pub mod serials;
+pub mod shared_pointer;
 mod tablet;
 mod touch;
 
 use smithay::backend::input::{
-    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
+    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, Event, GestureBeginEvent,
     GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent,
     InputTime, KeyState, KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
     PointerMotionEvent,
@@ -39,6 +40,7 @@ use crate::feature::screenshot::{report_failure, screenshot_key, ScreenshotKey};
 use crate::input::grabs::r#move::{shrunk_geometry, MoveGrab};
 use crate::input::grabs::resize::ResizeGrab;
 use crate::input::grabs::tile_move::TileMoveEnd;
+use crate::input::shared_pointer::PointerUser;
 use crate::ipc::WindowId;
 use crate::primitives::brightness::Direction;
 use crate::primitives::geom;
@@ -264,6 +266,9 @@ impl JffState {
 
             // Mice and touchpads (libinput) report how far the pointer moved, not where it is.
             InputEvent::PointerMotion { event } => {
+                if !self.take_pointer(self.user_of::<B, _>(&event)) {
+                    return;
+                }
                 self.motion_hw_time = Some(event.time());
                 self.pointer_motion_relative(event.delta(), event.delta_unaccel(), event.time());
                 self.motion_hw_time = None;
@@ -285,10 +290,17 @@ impl JffState {
             InputEvent::TouchFrame { .. } => self.touch_frame(),
 
             InputEvent::PointerButton { event } => {
+                let user = self.user_of::<B, _>(&event);
+                if !self.take_pointer_button(user, event.state()) {
+                    return;
+                }
                 self.pointer_button(event.button_code(), event.state(), event.time());
             }
 
             InputEvent::PointerAxis { event } => {
+                if !self.take_pointer(self.user_of::<B, _>(&event)) {
+                    return;
+                }
                 self.hotkey_input_seen(None);
                 let pointer = self.pointer();
                 let source = event.source();
@@ -784,6 +796,15 @@ impl JffState {
         keyboard.input_forward_bypassing_grab(self, key_code, key_state, serial, time, true);
     }
 
+    /// Whose mouse `event` is from. The name is only asked for while it matters.
+    fn user_of<B: InputBackend, E: Event<B>>(&self, event: &E) -> PointerUser {
+        if self.pointer_is_shared() {
+            Self::pointer_user(&event.device().name())
+        } else {
+            PointerUser::Desk
+        }
+    }
+
     /// The pointer moved by `delta`, as a mouse or touchpad reports it (and as a
     /// `zwlr_virtual_pointer_v1` does): pointer constraints, the hot-corner barrier and the
     /// clients under the pointer are handled here.
@@ -993,6 +1014,7 @@ impl JffState {
         time: InputTime,
         serial: Serial,
     ) {
+        self.shared_pointer.button(button, state);
         self.cursor_pointer_activity();
         self.hotkey_input_seen(None);
         if self.key_popup_button(button, state) {
@@ -1425,6 +1447,7 @@ impl JffState {
     pub fn move_cursor(&mut self, pos: (f64, f64)) -> (i32, i32) {
         let (x, y) = layout::clamp_to_rects(pos, &self.pointer_bounds());
         let pos: Point<f64, Logical> = (x, y).into();
+        self.note_pointer_place(pos);
         let under = self.pointer_focus_under(pos);
         if let Some(pointer) = self.seat.get_pointer() {
             pointer.motion(

@@ -512,6 +512,8 @@ pub struct JffState {
     pub held_keys: Vec<(String, Vec<u32>)>,
     /// The surface (and its origin) holding an active pointer lock, kept so mouse motion doesn't hit-test again while the cursor can't move.
     pub locked_pointer_under: Option<(WlSurface, Point<f64, Logical>)>,
+    /// Where the PC's mouse and a player on a virtual monitor each have the pointer.
+    pub shared_pointer: crate::input::shared_pointer::SharedPointer,
     /// Keys whose press was kept from clients (a binding, the overview): their release is kept
     /// from clients too.
     pub suppressed_keys: std::collections::HashSet<Keycode>,
@@ -938,6 +940,7 @@ impl JffState {
             held_buttons: Default::default(),
             held_keys: Vec::new(),
             locked_pointer_under: None,
+            shared_pointer: Default::default(),
             suppressed_keys: Default::default(),
             key_repeat: Default::default(),
             key_glue: crate::input::key_glue::KeyGlue::new(key_engine_config),

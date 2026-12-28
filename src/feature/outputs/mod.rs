@@ -214,6 +214,11 @@ impl JffState {
         if self.config.pointer_on_transient_outputs() {
             return self.pointer_bounds();
         }
+        // Only a player's mouse is on a virtual output (see `shared_pointer`), and stays on it.
+        let at = self.pointer().current_location();
+        if let Some(rect) = self.transient_rect_at(at) {
+            return vec![rect];
+        }
         let real: Vec<Rect> = self
             .outputs
             .iter()

@@ -551,6 +551,7 @@ use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
 use crate::app::Backend;
 use crate::desk::Goto;
 use crate::feature::outputs::output_rect;
+use crate::input::shared_pointer::PointerUser;
 use crate::input::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 use crate::ipc::events::{
     ClickInfo, ClickTarget, ContainerInfo, ContainerRef, DbusAnnotationInfo, Event, Group,
@@ -2008,7 +2009,7 @@ impl JffState {
             return (from.x.round() as i32, from.y.round() as i32);
         }
         self.injected_pointer_activity();
-        self.move_cursor((from.x + dx, from.y + dy))
+        self.move_cursor_injected((from.x + dx, from.y + dy))
     }
 
     fn ipc_reply(&mut self, request: Request) -> String {
@@ -2753,7 +2754,7 @@ impl JffState {
             }
             Request::MoveCursor(x, y) => {
                 self.injected_pointer_activity();
-                let (x, y) = self.move_cursor((f64::from(x), f64::from(y)));
+                let (x, y) = self.move_cursor_injected((f64::from(x), f64::from(y)));
                 Ok(format!("{{\"ok\":true,\"x\":{x},\"y\":{y}}}\n"))
             }
             Request::MoveCursorRel(dx, dy) => {
@@ -2773,6 +2774,9 @@ impl JffState {
                     ClickButton::Middle => (BTN_MIDDLE, "middle"),
                 };
                 self.injected_pointer_activity();
+                if !self.take_pointer_button(PointerUser::Player, ButtonState::Pressed) {
+                    return Err("the mouse of the PC holds a button down".to_string());
+                }
                 // The same path a real mouse takes, so focus, panels, grabs and `click`
                 // events for watchers all behave as for a physical click.
                 self.pointer_button(code, ButtonState::Pressed, InputTime::now());
@@ -2790,6 +2794,9 @@ impl JffState {
             }
             Request::ClickHold(button, ms) => {
                 self.injected_pointer_activity();
+                if !self.take_pointer_button(PointerUser::Player, ButtonState::Pressed) {
+                    return Err("the mouse of the PC holds a button down".to_string());
+                }
                 self.inject_click_hold(button.code(), ms)?;
                 let at = self
                     .seat
@@ -2821,6 +2828,9 @@ impl JffState {
             }
             Request::Scroll(direction, clicks) => {
                 self.injected_pointer_activity();
+                if !self.take_pointer(PointerUser::Player) {
+                    return Err("the mouse of the PC holds a button down".to_string());
+                }
                 self.inject_scroll(direction, clicks);
                 let at = self
                     .seat

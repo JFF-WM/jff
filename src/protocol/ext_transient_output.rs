@@ -51,7 +51,7 @@ pub struct TransientOutputs {
     /// Number of the next output, for its name.
     next: u32,
     /// Outputs that exist (granted, not destroyed yet).
-    outputs: Vec<Output>,
+    pub(crate) outputs: Vec<Output>,
     /// The ones `jff msg output create` made: no client owns them, only `output remove` (or
     /// jff quitting) ends them.
     manual: Vec<Output>,
