@@ -135,6 +135,8 @@ pub struct WindowInfo {
     /// The window holds the pointer in place and is told how the mouse moves (a game that turns
     /// its camera with it).
     pub pointer_locked: bool,
+    /// The seat of a player it is on (`run-on-seat`), `None` for the PC's own.
+    pub seat: Option<String>,
 }
 
 /// The icon an app set for its window: by theme name, and as a file a script can open.
@@ -228,7 +230,7 @@ impl WindowInfo {
     fn members(&self) -> String {
         format!(
             "\"id\":{},\"app_id\":{},\"title\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{},\
-             \"maximized\":{},\"minimized\":{},\"fullscreen\":{},\"focused\":{},\"urgent\":{},\"always_on_top\":{},\"sticky\":{},\"scratchpad\":{},\"hidden\":{},\"frozen\":{},\"output\":{},\"workspace\":{},\"pid\":{},\"container\":{},\"tag\":{},\"icon\":{},\"pointer_locked\":{}",
+             \"maximized\":{},\"minimized\":{},\"fullscreen\":{},\"focused\":{},\"urgent\":{},\"always_on_top\":{},\"sticky\":{},\"scratchpad\":{},\"hidden\":{},\"frozen\":{},\"output\":{},\"workspace\":{},\"pid\":{},\"container\":{},\"tag\":{},\"icon\":{},\"pointer_locked\":{},\"seat\":{}",
             self.id,
             json_opt(self.app_id.as_deref()),
             json_opt(self.title.as_deref()),
@@ -255,6 +257,9 @@ impl WindowInfo {
                 .as_ref()
                 .map_or_else(|| "null".to_string(), IconRef::to_json),
             self.pointer_locked,
+            self.seat
+                .as_deref()
+                .map_or_else(|| "null".to_string(), json_str),
         )
     }
 

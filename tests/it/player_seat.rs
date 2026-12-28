@@ -3,6 +3,7 @@
 use jff_wm::feature::open_on::OpenOn;
 use jff_wm::input::player_seat::SeatOp;
 use jff_wm::ipc::{parse_request, Request};
+use smithay::backend::input::{ButtonState, KeyState};
 
 fn seat(line: &str) -> SeatOp {
     match parse_request(line) {
@@ -28,8 +29,18 @@ fn the_actions_of_a_seat_are_parsed() {
         seat("seat player1 cursor-image 7"),
         SeatOp::CursorImage(Some(7))
     );
+    assert_eq!(
+        seat("seat player1 press code:275"),
+        SeatOp::Button(275, ButtonState::Pressed)
+    );
+    assert_eq!(
+        seat("seat player1 release-key code:17"),
+        SeatOp::Key("code:17".into(), KeyState::Released)
+    );
     for wrong in [
         "seat player1 cursor-image x",
+        "seat player1 press code:17",
+        "seat player1 press code:x",
         "seat",
         "seat player0",
         "seat player9",

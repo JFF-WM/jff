@@ -37,6 +37,8 @@ pub const SEAT_VAR: &str = "JFF_SEAT";
 /// is made later to every client, also those it is hidden from, and one that binds it is
 /// disconnected.
 const SEATS: usize = 8;
+/// The highest evdev code a key has.
+const LAST_KEY: u32 = 0x2ff;
 
 pub struct PlayerSeat {
     name: String,
@@ -105,6 +107,13 @@ pub fn check_name(name: &str) -> Result<(), String> {
         .ok_or_else(|| format!("there is no seat {name:?}, use player1 to player{SEATS}"))
 }
 
+/// The N of `code:N`: a key or button by its evdev code, whatever the layout has on it.
+fn code_word(word: &str, allowed: std::ops::RangeInclusive<u32>) -> Option<Result<u32, String>> {
+    let number = word.strip_prefix("code:")?;
+    let code = number.parse().ok().filter(|code| allowed.contains(code));
+    Some(code.ok_or_else(|| format!("{number:?} is not a code from {allowed:?}")))
+}
+
 /// Parse the words after `seat`.
 pub fn parse(words: &[&str]) -> Result<(String, SeatOp), String> {
     let (name, op) = words.split_first().ok_or_else(|| USAGE.to_string())?;
@@ -117,7 +126,8 @@ pub fn parse(words: &[&str]) -> Result<(String, SeatOp), String> {
         "left" => Ok(BTN_LEFT),
         "right" => Ok(BTN_RIGHT),
         "middle" => Ok(BTN_MIDDLE),
-        _ => Err(USAGE.to_string()),
+        // The eight mouse buttons.
+        _ => code_word(word, 0x110..=0x117).unwrap_or_else(|| Err(USAGE.to_string())),
     };
     let op = match op {
         [] => SeatOp::Get,
@@ -231,6 +241,15 @@ impl JffState {
         self.player_seats
             .iter()
             .any(|player| player.seat.get_pointer().is_some())
+    }
+
+    /// The name of the seat of a player `surface` is on.
+    pub(crate) fn seat_of_surface(&self, surface: &WlSurface) -> Option<String> {
+        if !self.has_players() {
+            return None;
+        }
+        let i = self.player_of_surface(surface)?;
+        Some(self.player_seats[i].name.clone())
     }
 
     /// Whether `surface` belongs to a program on a player's seat.
@@ -870,7 +889,14 @@ impl JffState {
             return self.player_cursor_image(i, known);
         }
         let window = self.player_window(name);
-        if op != SeatOp::Get {
+        let lets_go = matches!(
+            op,
+            SeatOp::Button(_, ButtonState::Released) | SeatOp::Key(_, KeyState::Released)
+        );
+        if window.is_none() && lets_go {
+            // Its game went away with it held: it must not be down for the next one.
+            self.player_input(i, (0, 0, 0, 0), op)?;
+        } else if op != SeatOp::Get {
             let Some((surface, area)) = &window else {
                 return Err(format!("no window is on the seat {name:?}"));
             };
@@ -906,6 +932,13 @@ impl JffState {
         ))
     }
 
+    fn player_keys(&mut self, key: &str) -> Result<Vec<u32>, String> {
+        match code_word(key, 1..=LAST_KEY) {
+            Some(code) => Ok(vec![code?]),
+            None => self.keys_for_spec(key),
+        }
+    }
+
     fn player_input(&mut self, i: usize, area: Rect, op: SeatOp) -> Result<(), String> {
         match op {
             SeatOp::Get | SeatOp::CursorImage(_) | SeatOp::X11 => {}
@@ -934,14 +967,14 @@ impl JffState {
                 }
             }
             SeatOp::Key(key, state) => {
-                let mut codes = self.keys_for_spec(&key)?;
+                let mut codes = self.player_keys(&key)?;
                 if state == KeyState::Released {
                     codes.reverse();
                 }
                 self.player_key(i, &codes, state);
             }
             SeatOp::TypeKey(key) => {
-                let mut codes = self.keys_for_spec(&key)?;
+                let mut codes = self.player_keys(&key)?;
                 self.player_key(i, &codes, KeyState::Pressed);
                 codes.reverse();
                 self.player_key(i, &codes, KeyState::Released);

@@ -187,7 +187,7 @@
 //! seat auto PID              the seat an `open-on` or JFF_SEAT has for a process: `{"ok":true,"seat":null}`
 //! seat NAME                  where the pointer of a seat is, and the window it has
 //! seat NAME move X Y | move-rel DX DY | click|press|release BUTTON | scroll DIRECTION [N] | type-key|hold-key|release-key KEY
-//!                            use its mouse and keyboard
+//!                            use its mouse and keyboard. `code:N` in place of a KEY or BUTTON is one by its evdev code, whatever the layout says
 //! seat NAME cursor-image [NUMBER]
 //!                            its cursor, as `cursor-image` gives that of the PC
 //! spawn PROG [ARG...]        run PROG (whitespace-split, no quoting)
@@ -220,7 +220,8 @@
 //! `{"id":1,"app_id":"foot","title":"~","x":40,"y":40,"width":800,"height":600,
 //!   "maximized":false,"fullscreen":false,"focused":true,"urgent":false,"output":"DP-1",
 //!   "workspace":1,"pid":4242,"container":null,"tag":null,"icon":null,
-//!   "pointer_locked":false}`. `pointer_locked` is true while the window holds the pointer in place
+//!   "pointer_locked":false,"seat":null}`. `seat` is the seat of a player it is on (`run-on-seat`).
+//! `pointer_locked` is true while the window holds the pointer in place
 //! and is told how the mouse moves (a game that turns its camera with it).
 //! `id` is assigned when the window appears and never reused while jff runs. `urgent` is true
 //! while the window asked for attention (an xdg-activation token without input, a terminal's
@@ -3216,6 +3217,9 @@ impl JffState {
                 || window
                     .toplevel()
                     .is_some_and(|toplevel| self.player_locks_pointer(toplevel.wl_surface())),
+            seat: window
+                .toplevel()
+                .and_then(|toplevel| self.seat_of_surface(toplevel.wl_surface())),
         }
     }
 
