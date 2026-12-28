@@ -1,4 +1,4 @@
-//! The events behind `jff msg watch` (see the doc header of `ipc.rs` for the wire format).
+//! The events behind `jff msg watch` (see `ipc/request.rs` for the wire format).
 //!
 //! Nothing here knows about Smithay. `JffState::take_snapshot` copies what a panel cares about
 //! into a `Snapshot` of plain values. `diff` compares two of them and returns the `Event`s that

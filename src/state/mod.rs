@@ -446,9 +446,9 @@ pub struct JffState {
     pub xx_capture_color: XxImageCaptureColor,
     /// State of the `wlr-layer-shell` protocol (panels, launchers, wallpapers).
     pub layer_shell_state: WlrLayerShellState,
-    /// The id the next window gets (see `ipc.rs`).
+    /// The id the next window gets (see `ipc/lists.rs`).
     pub next_window_id: u64,
-    /// Clients of `jff msg watch` that get an event on every change (see `ipc.rs`).
+    /// Clients of `jff msg watch` that get an event on every change (see `ipc/server.rs`).
     pub subscribers: Vec<crate::ipc::Subscriber>,
     /// The id the next watcher gets.
     pub next_subscriber_id: u64,
