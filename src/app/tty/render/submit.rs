@@ -172,6 +172,6 @@ pub(super) fn submit_plain(
         }
         Err(err) => tracing::warn!("error rendering frame: {err}"),
     }
-    hwga_gpu::finish(renderer, timer, out.queued.then_some(&hwga_gpu::FRAME));
+    hwga_gpu::finish_frame(renderer, timer, out.queued);
     out
 }

@@ -13,7 +13,7 @@ use crate::primitives::hwga::{is_on, Probe};
 const MOST: usize = 512;
 
 /// The whole frame of a monitor, as the GPU draws it.
-pub static FRAME: Probe = Probe::new("gpu: frame");
+static FRAME: Probe = Probe::new("gpu: frame");
 pub static HDR: Probe = Probe::new("gpu: hdr scene");
 pub static BLUR: Probe = Probe::new("gpu: blur");
 
@@ -67,6 +67,20 @@ pub fn finish(
     if started.is_some() {
         let _ = renderer.with_context(|gl| end(gl, started, probe));
     }
+}
+
+/// [`finish`] for a whole frame, `drawn` when it went to the monitor. The frame was sent to the GPU
+/// before this, so without the flush the end would wait for the next frame, and count the time
+/// up to it.
+pub fn finish_frame(renderer: &mut GlesRenderer, started: Option<Started>, drawn: bool) {
+    if started.is_none() {
+        return;
+    }
+    let _ = renderer.with_context(|gl| {
+        end(gl, started, drawn.then_some(&FRAME));
+        // SAFETY: the context of `gl` is current.
+        unsafe { gl.Flush() };
+    });
 }
 
 /// The step that `started` ends here. Counted for `probe`, or for nothing when nothing was drawn.
