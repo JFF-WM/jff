@@ -1,0 +1,63 @@
+# Portuguese (Brazil) translation of jff.
+#
+# After changing a text in the code, `cargo test every_text` lists what is missing here.
+msgid ""
+msgstr ""
+"Project-Id-Version: jff\n"
+"Language: pt_BR\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Add to {name} as a tab"
+msgstr "Adicionar a {name} como aba"
+
+msgid "Container, {count} tab"
+msgid_plural "Container, {count} tabs"
+msgstr[0] "Contêiner, {count} aba"
+msgstr[1] "Contêiner, {count} abas"
+
+msgid "Container, {count} tiled"
+msgstr "Contêiner, {count} lado a lado"
+
+msgid "In a tab"
+msgstr "Em uma aba"
+
+msgid "In a tab of {name}"
+msgstr "Em uma aba de {name}"
+
+msgid "Minimized"
+msgstr "Minimizada"
+
+msgid "New tab"
+msgstr "Nova aba"
+
+msgid "Nothing found for “{text}”"
+msgstr "Nada encontrado para “{text}”"
+
+msgid "On {monitor}"
+msgstr "Em {monitor}"
+
+msgid "Scratchpad"
+msgstr "Scratchpad"
+
+msgid "This workspace"
+msgstr "Nesta área de trabalho"
+
+msgid "Tile here"
+msgstr "Lado a lado"
+
+msgid "Tile in {name}"
+msgstr "Colocar lado a lado em {name}"
+
+msgid "Type to search"
+msgstr "Digite para pesquisar"
+
+msgid "Workspace {number}"
+msgstr "Área de trabalho {number}"
+
+msgid "{count} window"
+msgid_plural "{count} windows"
+msgstr[0] "{count} janela"
+msgstr[1] "{count} janelas"

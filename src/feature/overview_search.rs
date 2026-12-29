@@ -15,6 +15,7 @@ use crate::feature::osd::{
     draw_text, elide, half_line, over, sd_round_box, smoothstep, text_width, Fonts, Picture, Pixel,
     SHADOW,
 };
+use crate::primitives::i18n::tr;
 use crate::primitives::theme::{self, with_alpha, DARK, LIGHT};
 
 /// Width of the search box and the list, as long as the monitor is wide enough.
@@ -381,7 +382,7 @@ pub fn paint_box(
                 cw,
                 ch,
                 &f.regular,
-                "Type to search",
+                tr("Type to search"),
                 QUERY_PX,
                 left + 4.0,
                 base,

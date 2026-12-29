@@ -161,6 +161,7 @@ pub fn run() -> anyhow::Result<()> {
         std::process::exit(super::supervise::run(&args[1..])?);
     }
     let started_again = super::supervise::adopt();
+    crate::primitives::i18n::init();
 
     // Before the logger and anything that starts a thread: they inherit this priority.
     let priority = crate::app::priority::raise();

@@ -1038,6 +1038,25 @@ impl JffState {
                     .as_ref()
                     .map(|(_, b)| (b.clone(), Point::from((lx - SHADOW, ly - SHADOW))))
             }
+            // Not before the apps are read.
+            None if ov.search.active()
+                && ov.visible.is_empty()
+                && !ov.search.entries.is_empty() =>
+            {
+                fonts.map(|fonts| {
+                    let room = (width - 2 * NOTHING_PAD.0) as f32;
+                    let text = crate::trf!("Nothing found for “{text}”", text = query);
+                    let text = fit_text(fonts, &text, NOTHING_PX, room);
+                    let key = hash_of(("nothing", &text));
+                    let (picture, wide) = self.overview_pictures.caption(key, || {
+                        let theme = theme::colors();
+                        let fill = Some((theme.surface, TITLE_FILL_ALPHA));
+                        paint_pill(fonts, &text, NOTHING_PX, fill, theme.text, NOTHING_PAD)
+                    });
+                    let top = y + search_ui::BOX_HEIGHT + 2 * search_ui::GAP;
+                    (picture, Point::from((x + (width - wide) / 2, top)))
+                })
+            }
             None => None,
         };
         Some(SearchPlan {

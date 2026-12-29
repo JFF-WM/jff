@@ -883,6 +883,7 @@ const WALL_MAX_THUMBS: usize = 12;
 pub struct SearchPlan {
     box_buffer: MemoryRenderBuffer,
     box_pos: Point<i32, Logical>,
+    /// The app list, or what is written when nothing was found.
     list: Option<(MemoryRenderBuffer, Point<i32, Logical>)>,
     /// Blur behind the box, with the box's rectangle in the shared space (shadow margin not
     /// included). Set when the box is painted translucent.
@@ -917,6 +918,9 @@ const TITLE_SIDE_GAP: i32 = 8;
 const TITLE_PAD_X: i32 = 8;
 const TITLE_PAD_Y: i32 = 3;
 const TITLE_FILL_ALPHA: f32 = 0.78;
+/// The text for a search that finds nothing, and the space around it.
+const NOTHING_PX: f32 = 16.0;
+const NOTHING_PAD: (i32, i32) = (20, 10);
 /// Space beside the text that says where a carried thumbnail would go.
 const DROP_LABEL_PAD: i32 = 14;
 /// How much smaller a carried thumbnail is over a container, and how far from the pointer.

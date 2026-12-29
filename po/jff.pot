@@ -1,0 +1,62 @@
+# The texts jff shows. Copy this to po/<language>.po (po/de.po, po/pt_BR.po), fill in the
+# translations and build: there is nothing else to change.
+msgid ""
+msgstr ""
+"Project-Id-Version: jff\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Add to {name} as a tab"
+msgstr ""
+
+msgid "Container, {count} tab"
+msgid_plural "Container, {count} tabs"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Container, {count} tiled"
+msgstr ""
+
+msgid "In a tab"
+msgstr ""
+
+msgid "In a tab of {name}"
+msgstr ""
+
+msgid "Minimized"
+msgstr ""
+
+msgid "New tab"
+msgstr ""
+
+msgid "Nothing found for “{text}”"
+msgstr ""
+
+msgid "On {monitor}"
+msgstr ""
+
+msgid "Scratchpad"
+msgstr ""
+
+msgid "This workspace"
+msgstr ""
+
+msgid "Tile here"
+msgstr ""
+
+msgid "Tile in {name}"
+msgstr ""
+
+msgid "Type to search"
+msgstr ""
+
+msgid "Workspace {number}"
+msgstr ""
+
+msgid "{count} window"
+msgid_plural "{count} windows"
+msgstr[0] ""
+msgstr[1] ""

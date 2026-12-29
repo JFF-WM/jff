@@ -48,6 +48,7 @@ mod hdr_png;
 mod hdr_scanout;
 mod hwga;
 mod hwga_frames;
+mod i18n;
 mod icc;
 mod icc_lut;
 mod input_settings;

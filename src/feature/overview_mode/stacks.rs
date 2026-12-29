@@ -2,6 +2,8 @@
 
 use super::plan::window_title;
 use super::*;
+use crate::primitives::i18n::tr;
+use crate::{trf, trn};
 
 /// How far each window of a stack sticks out behind the one in front of it.
 pub(super) const STEP: i32 = 12;
@@ -261,7 +263,10 @@ impl JffState {
             let (name, detail) = if ov.search.active() {
                 found_caption(app, &window_title(window), self.window_place(window))
             } else {
-                (app, counted(stack.windows.len(), "window"))
+                (
+                    app,
+                    trn!("{count} window", "{count} windows", stack.windows.len()),
+                )
             };
             items.push((stack.front, icon, name, detail));
         }
@@ -273,8 +278,8 @@ impl JffState {
             let (icon, _) = name_of(pictures, &group.focused);
             let name = group_title(&self.desk, pictures, group);
             let detail = match group.tabs {
-                Some((tabs, ..)) => format!("Container, {}", counted(tabs, "tab")),
-                None => format!("Container, {} tiled", group.leaves.len()),
+                Some((tabs, ..)) => trn!("Container, {count} tab", "Container, {count} tabs", tabs),
+                None => trf!("Container, {count} tiled", count = group.leaves.len()),
             };
             items.push((group.shown_in(*cell, ov.glass()), icon, name, detail));
         }
@@ -338,18 +343,14 @@ fn group_title(
 fn found_caption(app: String, title: &str, place: Option<String>) -> (String, String) {
     let title = search_ui::bar_title(&app, title);
     if title.is_empty() {
-        return (app, place.unwrap_or_else(|| "This workspace".to_owned()));
+        return (
+            app,
+            place.unwrap_or_else(|| tr("This workspace").to_owned()),
+        );
     }
     let detail = match place {
         Some(place) => format!("{app} \u{b7} {place}"),
         None => app,
     };
     (title.to_owned(), detail)
-}
-
-fn counted(count: usize, what: &str) -> String {
-    match count {
-        1 => format!("1 {what}"),
-        _ => format!("{count} {what}s"),
-    }
 }

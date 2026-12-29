@@ -25,7 +25,28 @@ fn main() {
     println!("cargo:rerun-if-changed=.git/HEAD");
 
     version_info();
+    translations();
     ffmpeg();
+}
+
+/// `catalogs.rs` lists every `po/*.po` for `src/primitives/i18n.rs`, so a new language is only a
+/// new file.
+fn translations() {
+    println!("cargo:rerun-if-changed=po");
+    let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root.join("po"))
+        .map(|dir| dir.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    files.retain(|file| file.extension().is_some_and(|e| e == "po"));
+    files.sort();
+    let mut list = String::from("&[");
+    for file in &files {
+        let name = file.file_stem().unwrap_or_default().to_string_lossy();
+        list += &format!("({name:?}, include_str!({file:?})),");
+    }
+    list.push(']');
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(out.join("catalogs.rs"), list).expect("writing the list of translations");
 }
 
 /// `JFF_REV` and `JFF_BUILT`, read with `env!` in `src/app/run.rs`.

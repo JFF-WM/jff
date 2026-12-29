@@ -1,6 +1,8 @@
 //! Finding windows that are not on the shown workspace by typing.
 
 use super::*;
+use crate::primitives::i18n::tr;
+use crate::trf;
 
 impl JffState {
     /// While something is typed, the windows besides `here`: those of the overview's monitor by
@@ -128,17 +130,17 @@ impl JffState {
         let monitor = self.overview.as_ref()?.output.name();
         if entry.hidden.is_some() {
             let place = if entry.scratch {
-                "Scratchpad"
+                tr("Scratchpad")
             } else {
-                "Minimized"
+                tr("Minimized")
             };
             return Some(place.to_owned());
         }
         if entry.output != monitor {
-            return Some(format!("On {}", entry.output));
+            return Some(trf!("On {monitor}", monitor = entry.output));
         }
         if self.desk.current_on(&entry.output) != entry.workspace {
-            return Some(format!("Workspace {}", entry.workspace + 1));
+            return Some(trf!("Workspace {number}", number = entry.workspace + 1));
         }
         if !self.desk.inactive_tab(entry) {
             return None;
@@ -146,8 +148,8 @@ impl JffState {
         let container = entry.container.and_then(|id| self.desk.container(id));
         let name = container_view::label(container.and_then(|c| c.name()));
         Some(match name.is_empty() {
-            true => "In a tab".to_owned(),
-            false => format!("In a tab of {name}"),
+            true => tr("In a tab").to_owned(),
+            false => trf!("In a tab of {name}", name = name),
         })
     }
 }

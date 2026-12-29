@@ -4,7 +4,9 @@ use super::*;
 use crate::desk::Side;
 use crate::feature::containers::{half_of, Place};
 use crate::primitives::container_drop::{leaf_drop, LeafDrop};
+use crate::primitives::i18n::tr;
 use crate::primitives::tab_strip;
+use crate::trf;
 
 /// Where what is carried would go in a container if it was let go now.
 pub(super) struct DropTarget {
@@ -176,8 +178,8 @@ impl JffState {
             .find(|group| group.id == target.container)
             .map_or_else(String::new, |group| self.container_title(group));
         let (says, inside) = match target.place {
-            Place::Tab(_) => (format!("Add to {name} as a tab"), "New tab"),
-            Place::Beside(..) => (format!("Tile in {name}"), "Tile here"),
+            Place::Tab(_) => (trf!("Add to {name} as a tab", name = name), tr("New tab")),
+            Place::Beside(..) => (trf!("Tile in {name}", name = name), tr("Tile here")),
         };
         let theme = theme::colors();
         let shifted = |(x, y, w, h): Rect| (x + pan, y, w, h);

@@ -223,6 +223,17 @@ starting anything:
 
 It reports errors, and warns about settings jff doesn't know.
 
+## Translations
+
+What jff shows follows the language of the session (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`), or
+`/etc/locale.conf` when none is set, and is in English when there is no translation. To add a
+language, copy `po/jff.pot` to `po/<language>.po`, fill it in and build: it goes into the program,
+there is nothing else to change. The log and `jff msg` stay in English.
+
+In the code a text goes in `tr("...")`, `trf!("On {monitor}", monitor = x)` with values, or
+`trn!("{count} window", "{count} windows", n)` with a number. `cargo test every_text` says what
+`po/` still needs.
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
