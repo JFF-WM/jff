@@ -136,6 +136,17 @@ impl JffState {
         tiled(&window, rect, side)
     }
 
+    /// Take `window` out of its container. The others move over to make room for it.
+    pub(super) fn overview_eject(&mut self, window: &Window) {
+        let mut before = self.overview_placed();
+        before.retain(|at| self.desk.container_of(|w| *w == at.window).is_none());
+        self.eject(window);
+        if let Some(ov) = self.overview.as_mut() {
+            ov.moved_from = Some((Instant::now(), before));
+            ov.selected = Some(window.clone());
+        }
+    }
+
     /// Put what `drag` carried into the container `target` says.
     pub(super) fn overview_drop_into(&mut self, drag: &Drag, target: &DropTarget) {
         let mut before = self.overview_placed();

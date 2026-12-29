@@ -1828,13 +1828,17 @@ impl JffState {
 
     /// `container-eject`: take the focused window out of its container.
     pub fn eject_focused(&mut self) {
-        let Some(window) = self.focused_window() else {
+        if let Some(window) = self.focused_window() {
+            self.eject(&window);
+        }
+    }
+
+    /// Take `window` out of its container, to float in the middle. Not a fullscreen one.
+    pub(crate) fn eject(&mut self, window: &Window) {
+        let Some(pos) = self.desk.pos_of(|w| w == window) else {
             return;
         };
-        let Some(pos) = self.desk.pos_of(|w| *w == window) else {
-            return;
-        };
-        if self.desk.mode_of(|w| *w == window) == WindowMode::Fullscreen {
+        if self.desk.mode_of(|w| w == window) == WindowMode::Fullscreen {
             return;
         }
         let size = window.geometry().size;
@@ -1842,7 +1846,7 @@ impl JffState {
             f64::from(pos.0) + f64::from(size.w) / 2.0,
             f64::from(pos.1) + f64::from(size.h) / 2.0,
         );
-        self.eject_from_container(&window, center.into());
+        self.eject_from_container(window, center.into());
     }
 
     /// Take `window` out of its container: the tree closes up around it and the others take its

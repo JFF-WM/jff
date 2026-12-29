@@ -405,7 +405,8 @@ impl JffState {
 
     /// Button event while the overview is open. A click counts on release, so nothing of it is
     /// left over for the window that gets focused: left selects, middle closes, right sends the
-    /// window to the next workspace (the last wraps around to the first), any button on empty
+    /// window to the next workspace (the last wraps around to the first) or, on a tab, takes it
+    /// out of its container, any button on empty
     /// space (or on another monitor) cancels. Left-drag on a thumbnail drags it, dropped on
     /// another monitor, the window moves there. The selected thumbnail has a close button in
     /// its top right corner: left click on it closes the window.
@@ -532,6 +533,12 @@ impl JffState {
                     }
                 }
                 let at = pointer.current_location();
+                if button == BTN_RIGHT {
+                    if let Some(window) = self.overview_tab_hit(at) {
+                        self.overview_eject(&window);
+                        return;
+                    }
+                }
                 // A tab of a strip is its own window, not the one its container shows.
                 let glass = self.overview.as_ref().is_some_and(Overview::glass);
                 let hit = if button == BTN_MIDDLE || glass {

@@ -43,7 +43,7 @@ use crate::feature::osd::{
 };
 use crate::feature::overview_mode::{thumb_elements, thumb_elements_masked, thumb_rounding};
 use crate::input::grabs::tile_move::TileMoveEnd;
-use crate::input::{BTN_LEFT, BTN_MIDDLE};
+use crate::input::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 use crate::ipc::window_is_urgent;
 use crate::primitives::overview_grid::Thumb;
 use crate::primitives::tab_strip::{self, TabStyle, Tabs};
@@ -1393,7 +1393,8 @@ impl JffState {
     }
 
     /// A button went down at `at`. When that is on a tab, its window gets the focus and the tab
-    /// is shown (the middle button closes the window instead), and when it is on the rest of a
+    /// is shown (the middle button closes the window instead, the right one takes it out of the
+    /// container), and when it is on the rest of a
     /// strip nothing happens. `above` is the window under the pointer: one in front of the
     /// container keeps the click, one behind it does not get it. Returns true when the strip took
     /// the click. Not under a panel, which gets the click itself.
@@ -1445,6 +1446,10 @@ impl JffState {
             if let Some(toplevel) = window.toplevel().cloned() {
                 self.request_close(&toplevel);
             }
+            return;
+        }
+        if button == BTN_RIGHT {
+            self.eject(window);
             return;
         }
         // Taken by the left button it goes with the pointer: the window is carried like one
