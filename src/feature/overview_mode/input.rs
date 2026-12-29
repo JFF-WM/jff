@@ -289,19 +289,24 @@ impl JffState {
         true
     }
 
-    /// The dragged thumbnail was let go. On another monitor the window moves there, keeping its
-    /// real size and the point it was held by under the pointer. On the same monitor nothing
+    /// The dragged thumbnail was let go. Over a container it goes into it. On another monitor the window moves there, keeping its
+    /// real size and the point it was held by under the pointer. Anywhere else nothing
     /// changes, the thumbnail slides back to its slot.
     pub(super) fn overview_drop(&mut self) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        let target = self.overview_drop_target(pointer.current_location());
         let Some((drag, source, monitor)) = self.overview.as_mut().and_then(|ov| {
             let drag = ov.drag.take()?;
             Some((drag, output_rect(&ov.output), ov.output.name()))
         }) else {
             return;
         };
+        if let Some(target) = target {
+            self.overview_drop_into(&drag, &target);
+            return;
+        }
         let at = pointer.current_location();
         // Dropped on a square of the workspace wall: the window goes to that workspace, and
         // with `follow-window` (the default) that workspace is shown, with the window focused.

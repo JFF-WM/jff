@@ -23,7 +23,7 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::SurfaceCachedState;
 
 use crate::config::{Border, Config, ContainerMode, WindowFacts, WindowRule};
-use crate::desk::{ContainerId, Desk, Entry, Pos, Side, WindowId, WindowMode};
+use crate::desk::{ContainerError, ContainerId, Desk, Entry, Pos, Side, WindowId, WindowMode};
 use crate::feature::osd::toplevel_names;
 use crate::feature::outputs::output_rect;
 use crate::feature::overview_mode::thumb_elements;
@@ -179,7 +179,7 @@ fn window_min_size(window: &Window) -> (i32, i32) {
 }
 
 /// The half of `rect` on `side`: where a window dropped beside a leaf on that side lands.
-fn half_of(rect: Rect, side: Side) -> Rect {
+pub(crate) fn half_of(rect: Rect, side: Side) -> Rect {
     let (x, y, w, h) = rect;
     match side {
         Side::Left => (x, y, w / 2, h),
@@ -189,7 +189,93 @@ fn half_of(rect: Rect, side: Side) -> Rect {
     }
 }
 
+/// Where windows go in a container, see [`JffState::put_in_container`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// A tab of their own each, from this place of the strip on.
+    Tab(usize),
+    /// Tiled on this side of a window of the container.
+    Beside(WindowId, Side),
+}
+
 impl JffState {
+    /// `windows` go into container `id` at `place`, in order, out of the one they are in. A
+    /// tiled container that comes whole as a tab stays tiled in it. The first gets the keyboard.
+    pub(crate) fn put_in_container(&mut self, windows: &[Window], id: ContainerId, place: Place) {
+        let Some(first) = windows.first() else {
+            return;
+        };
+        let from = self.desk.container_of(|w| w == first);
+        let whole = from.filter(|from| {
+            windows.len() > 1
+                && self.desk.members(*from).len() == windows.len()
+                && !self.container_is_tabbed(*from)
+        });
+        let result = match (whole, place) {
+            (Some(from), Place::Tab(index)) => self.desk.absorb_container_as_tab(from, id, index),
+            _ => self.put_each_in_container(windows, id, place),
+        };
+        if let Err(err) = result {
+            tracing::warn!("could not put a window into the container: {err:?}");
+        }
+        self.retile_container(id);
+        self.autosave_container_layout(id);
+        if let Some(from) = from.filter(|from| *from != id) {
+            self.retile_container(from);
+        }
+        self.focus_window(first);
+    }
+
+    fn put_each_in_container(
+        &mut self,
+        windows: &[Window],
+        id: ContainerId,
+        place: Place,
+    ) -> Result<(), ContainerError> {
+        let gap = self.config.snap_gap();
+        let mut place = place;
+        for window in windows {
+            let joins = self.desk.container_of(|w| w == window).is_none();
+            if joins {
+                self.desk.join_container(id, None, |w| w == window, gap)?;
+            }
+            let Some(own) = self.desk.find_by(|w| w == window).map(|entry| entry.id) else {
+                continue;
+            };
+            match place {
+                Place::Tab(index) => {
+                    // A window that just joined is a tab already, which moves the ones after it.
+                    let views = self.desk.container(id).map(|c| c.tab_views());
+                    let joined_at = views
+                        .filter(|_| joins)
+                        .and_then(|views| views.iter().position(|tab| tab.window == own));
+                    let at = index + usize::from(joined_at.is_some_and(|own| own < index));
+                    self.desk.move_member_as_tab(|w| w == window, id, at)?;
+                    place = Place::Tab(index + 1);
+                }
+                Place::Beside(target, side) => {
+                    let drop = LeafDrop::Beside(side);
+                    // In a tabbed container the two become one tab, unless they are already.
+                    let tabbed = self.container_is_tabbed(id);
+                    if !tabbed
+                        || self.desk.tile_tab_into(|w| w == window, target, drop)
+                            == Err(ContainerError::SameWindow)
+                    {
+                        self.desk
+                            .move_member(|w| w == window, id, target, drop, gap)?;
+                    }
+                    // The next one shares the room of this one, across it.
+                    let next = match side {
+                        Side::Left | Side::Right => Side::Bottom,
+                        Side::Top | Side::Bottom => Side::Right,
+                    };
+                    place = Place::Beside(own, next);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A drag of `window` ended with the pointer at `at`. When that starts a container, starts
     /// it and returns true: the window and the snapped one are laid out by its tree and
     /// configured, and the drop is done. Returns false, having changed nothing, when it does

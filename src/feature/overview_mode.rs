@@ -89,6 +89,7 @@ use crate::render::effects::rounded::{
 use crate::render::elements::JffElement;
 use crate::state::JffState;
 
+mod drop;
 mod elements;
 mod input;
 mod lifecycle;
@@ -415,7 +416,14 @@ impl Group {
                 let rects: Vec<Rect> = self.leaves.iter().map(|(_, rect)| *rect).collect();
                 container_view::bounds(&rects).and_then(|whole| {
                     let placed = container_view::leaf_thumbs(cell, self.area, &[whole], false);
-                    placed.first().map(Thumb::rect)
+                    let frame = overview::framed(*placed.first()?, GLASS_PAD, GLASS_BAR);
+                    let thumbs =
+                        overview::spread(&self.shown_rects(), frame, 2 * GLASS_PAD, GLASS_BAR);
+                    let rects: Vec<Rect> = thumbs
+                        .into_iter()
+                        .map(|thumb| overview::with_bar(thumb, GLASS_BAR).rect())
+                        .collect();
+                    container_view::bounds(&rects)
                 })
             }
         };
@@ -424,7 +432,12 @@ impl Group {
 
     /// The shown tab and the tab cards of a tabbed container in the glass style, in its `cell`.
     fn tab_column(&self, cell: Thumb) -> Option<(Thumb, Vec<Rect>)> {
-        let (count, right, gaps) = self.tabs?;
+        self.tab_column_for(cell, self.tabs?.0)
+    }
+
+    /// [`Group::tab_column`] as it would be with `count` tabs.
+    fn tab_column_for(&self, cell: Thumb, count: usize) -> Option<(Thumb, Vec<Rect>)> {
+        let (_, right, gaps) = self.tabs?;
         let (_, _, w, h) = container_view::bounds(&self.shown_rects())?;
         let labelled = !self.label.is_empty();
         let room = container_view::leaf_thumbs(cell, self.area, &[self.area], labelled);
@@ -711,6 +724,8 @@ pub struct OverviewPlan {
     /// What is written under the apps and containers.
     captions: Vec<stacks::CaptionPlan>,
     caption_alpha: f32,
+    /// Where the carried thumbnail would go in a container.
+    drop: Option<drop::DropPlan>,
     /// A pixel of the colour of each card that sticks out behind a stack.
     stack_cards: [MemoryRenderBuffer; overview::STACK_SHOWN],
     /// Index into `thumbs` of the selected window.
@@ -882,6 +897,11 @@ const TITLE_SIDE_GAP: i32 = 8;
 const TITLE_PAD_X: i32 = 8;
 const TITLE_PAD_Y: i32 = 3;
 const TITLE_FILL_ALPHA: f32 = 0.78;
+/// Space beside the text that says where a carried thumbnail would go.
+const DROP_LABEL_PAD: i32 = 14;
+/// How much smaller a carried thumbnail is over a container, and how far from the pointer.
+const DROP_CARRY_SCALE: f64 = 0.7;
+const DROP_CARRY_AWAY: i32 = 18;
 
 impl JffState {
     /// Whether the overview takes input right now (not while it's only animating closed).
@@ -1630,8 +1650,30 @@ fn paint_text(fonts: &Fonts, text: &str, px: f32, color: [f32; 4]) -> Picture {
 /// `text` for a thumbnail's title, `px` tall, on a translucent pill so it reads on any window.
 fn paint_title(fonts: &Fonts, text: &str, px: f32) -> Picture {
     let theme = theme::colors();
-    let width = text_width(&fonts.medium, text, px).ceil() as i32 + 2 * TITLE_PAD_X;
-    let height = (px * 1.4).ceil() as i32 + 2 * TITLE_PAD_Y;
+    let fill = Some((theme.surface, TITLE_FILL_ALPHA));
+    paint_pill(
+        fonts,
+        text,
+        px,
+        fill,
+        theme.text,
+        (TITLE_PAD_X, TITLE_PAD_Y),
+    )
+}
+
+/// `text`, `px` tall, on a pill of colour `fill` (and how opaque it is) with `pad` px of room
+/// around it.
+fn paint_pill(
+    fonts: &Fonts,
+    text: &str,
+    px: f32,
+    fill: Option<([f32; 3], f32)>,
+    ink: [f32; 3],
+    pad: (i32, i32),
+) -> Picture {
+    let (color, alpha) = fill.unwrap_or(([0.0; 3], 0.0));
+    let width = text_width(&fonts.medium, text, px).ceil() as i32 + 2 * pad.0;
+    let height = (px * 1.4).ceil() as i32 + 2 * pad.1;
     let mut canvas: Vec<Pixel> = vec![[0.0; 4]; (width * height) as usize];
     let (half_w, half_h) = (width as f32 / 2.0, height as f32 / 2.0);
     for y in 0..height {
@@ -1647,11 +1689,7 @@ fn paint_title(fonts: &Fonts, text: &str, px: f32) -> Picture {
             );
             let cover = (0.5 - d).clamp(0.0, 1.0);
             if cover > 0.0 {
-                over(
-                    &mut canvas[(y * width + x) as usize],
-                    theme.surface,
-                    cover * TITLE_FILL_ALPHA,
-                );
+                over(&mut canvas[(y * width + x) as usize], color, cover * alpha);
             }
         }
     }
@@ -1663,9 +1701,9 @@ fn paint_title(fonts: &Fonts, text: &str, px: f32) -> Picture {
         &fonts.medium,
         text,
         px,
-        TITLE_PAD_X as f32,
+        pad.0 as f32,
         baseline,
-        theme.text,
+        ink,
     );
     let mut rgba = Vec::with_capacity(canvas.len() * 4);
     for pixel in &canvas {

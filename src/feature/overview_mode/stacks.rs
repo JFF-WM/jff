@@ -241,12 +241,6 @@ impl JffState {
         };
         let places = overview_arrangement(ov, height, &groups);
         let pictures = &mut self.overview_pictures;
-        let name_of = |pictures: &pictures::Pictures, window: &Window| match pictures
-            .badge(&badge_key(window))
-        {
-            Some(badge) => (badge.icon.clone(), badge.name.clone()),
-            None => (None, app_id_of(window)),
-        };
         let drag = ov.drag.as_ref();
         // (where it is, its icon, its name, what it is)
         let mut items = Vec::new();
@@ -269,16 +263,7 @@ impl JffState {
                 continue;
             }
             let (icon, _) = name_of(pictures, &group.focused);
-            let given = self.desk.container(group.id).and_then(|c| c.name());
-            let mut name = container_view::label(given);
-            if name.is_empty() {
-                let apps: Vec<String> = group
-                    .leaves
-                    .iter()
-                    .map(|(window, _)| name_of(pictures, window).1)
-                    .collect();
-                name = overview::app_list(&apps);
-            }
+            let name = group_title(&self.desk, pictures, group);
             let detail = match group.tabs {
                 Some((tabs, ..)) => format!("Container, {}", counted(tabs, "tab")),
                 None => format!("Container, {} tiled", group.leaves.len()),
@@ -304,10 +289,40 @@ impl JffState {
             .collect()
     }
 
+    pub(super) fn container_title(&self, group: &Group) -> String {
+        group_title(&self.desk, &self.overview_pictures, group)
+    }
+
     /// How far the captions show while a stack opens or closes.
     pub(super) fn caption_alpha(&self) -> f32 {
         self.overview.as_ref().map_or(0.0, |ov| ov.moved() as f32)
     }
+}
+
+/// The icon and the name of the app of `window`.
+fn name_of(pictures: &pictures::Pictures, window: &Window) -> (Option<Arc<Icon>>, String) {
+    match pictures.badge(&badge_key(window)) {
+        Some(badge) => (badge.icon.clone(), badge.name.clone()),
+        None => (None, app_id_of(window)),
+    }
+}
+
+/// What a container is called: the name it was given, or its apps.
+fn group_title(
+    desk: &crate::desk::Desk<Window>,
+    pictures: &pictures::Pictures,
+    group: &Group,
+) -> String {
+    let given = desk.container(group.id).and_then(|c| c.name());
+    let name = container_view::label(given);
+    if !name.is_empty() {
+        return name;
+    }
+    let leaves = group.leaves.iter();
+    let apps: Vec<String> = leaves
+        .map(|(window, _)| name_of(pictures, window).1)
+        .collect();
+    overview::app_list(&apps)
 }
 
 fn counted(count: usize, what: &str) -> String {

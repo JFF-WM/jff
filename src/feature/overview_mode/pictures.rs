@@ -47,6 +47,7 @@ pub struct Pictures {
     bars: HashMap<u64, MemoryRenderBuffer>,
     /// The captions with their width, by what they say.
     captions: HashMap<u64, (MemoryRenderBuffer, i32)>,
+    accent: Option<MemoryRenderBuffer>,
     stack_cards: Option<[MemoryRenderBuffer; STACK_SHOWN]>,
     /// The search box before anything is typed, and what it was painted for.
     pub empty_box: Option<(u64, MemoryRenderBuffer)>,
@@ -89,6 +90,20 @@ impl Pictures {
         self.urgent
             .entry(side)
             .or_insert_with(|| buffer_of(&search_ui::paint_urgent_badge(side)))
+            .clone()
+    }
+
+    /// A pixel of the accent colour.
+    pub fn accent_pixel(&mut self) -> MemoryRenderBuffer {
+        self.accent
+            .get_or_insert_with(|| {
+                let [r, g, b] = theme::colors().accent.map(|c| (c * 255.0).round() as u8);
+                buffer_of(&crate::feature::osd::Picture {
+                    rgba: vec![r, g, b, 255],
+                    width: 1,
+                    height: 1,
+                })
+            })
             .clone()
     }
 

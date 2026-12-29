@@ -91,6 +91,22 @@ impl JffState {
             let min_height = if on_overview { cell.3 } else { 0 };
             (scale, here, min_height)
         });
+        // Over a container it steps aside, so the place it would take stays in view.
+        let drop = self.overview_drop_target(pointer_at);
+        let aside = |thumb: Thumb| match drop {
+            Some(_) => Thumb {
+                pos: (
+                    pointer_at.x.round() as i32 + DROP_CARRY_AWAY,
+                    pointer_at.y.round() as i32 + DROP_CARRY_AWAY,
+                ),
+                size: (
+                    ((f64::from(thumb.size.0) * DROP_CARRY_SCALE).round() as i32).max(1),
+                    ((f64::from(thumb.size.1) * DROP_CARRY_SCALE).round() as i32).max(1),
+                ),
+                scale: thumb.scale * DROP_CARRY_SCALE,
+            },
+            None => thumb,
+        };
         // A container being carried moves as a whole, held by the point of its cell the pointer
         // grabbed, and with a wall it is shrunk like a window is: its cell and every window in
         // it by the same factor, so the container is as big as a square of the wall.
@@ -118,8 +134,12 @@ impl JffState {
                 scale: cell.scale * factor,
                 ..*cell
             };
-            let carried =
-                overview::dragged_thumb(carried, drag.anchor, (pointer_at.x, pointer_at.y));
+            let carried = aside(overview::dragged_thumb(
+                carried,
+                drag.anchor,
+                (pointer_at.x, pointer_at.y),
+            ));
+            let factor = carried.scale / cell.scale.max(f64::EPSILON);
             Some((id, *cell, carried, factor))
         });
         let mut cell_plans = self.cell_plans(
@@ -265,7 +285,7 @@ impl JffState {
                             }
                             None => thumb,
                         };
-                        overview::dragged_thumb(thumb, drag.anchor, (at.x, at.y))
+                        aside(overview::dragged_thumb(thumb, drag.anchor, (at.x, at.y)))
                     }
                     None => thumb,
                 };
@@ -541,8 +561,9 @@ impl JffState {
                 if glass {
                     // Gone early: it does not end up where the cards do.
                     picture_alpha *= (1.0 - 3.0 * t as f32).clamp(0.0, 1.0);
-                    (thumbs, cards) =
-                        self.tab_cards(group, *slot, cell, thumbs, pan, style.selection_color);
+                    let free = drop.as_ref().and_then(|drop| drop.free_slot(group.id));
+                    let color = style.selection_color;
+                    (thumbs, cards) = self.tab_cards(group, free, *slot, cell, thumbs, pan, color);
                 }
                 tab_strips.push(TabStripPlan {
                     picture: buffer.clone(),
@@ -564,6 +585,7 @@ impl JffState {
             depths,
             captions: Vec::new(),
             caption_alpha: 0.0,
+            drop: None,
             stack_cards: self.overview_pictures.stack_cards(),
             hidden_tabs,
             behind_container,
@@ -607,25 +629,40 @@ impl JffState {
             plan.title = self.selected_title(&plan);
         }
         plan.captions = self.captions(pan);
+        let carried = match group_drag {
+            Some((_, _, carried, _)) => Some(overview::shifted(carried, pan).rect()),
+            None => plan.dragged.map(|i| plan.thumbs[i].1.rect()),
+        };
+        if let (Some(target), Some(carried)) = (&drop, carried) {
+            plan.drop = Some(self.drop_plan(target, carried, pan));
+        }
         plan.caption_alpha = bar_alpha(&plan) * self.caption_alpha();
         Some(plan)
     }
 
     /// The tabs of `group` beside its floating window in `cell`, on their way there from
     /// `desk`, their pictures in the strip on the desk (none in a strip without pictures).
-    /// `carried` is the cell where a drag has it, smaller, or `cell` again.
+    /// `free` is a place kept empty between them. `carried` is the cell where a drag has it, smaller, or `cell` again.
+    #[allow(clippy::too_many_arguments)]
     fn tab_cards(
         &self,
         group: &Group,
+        free: Option<usize>,
         cell: Thumb,
         carried: Thumb,
         desk: Vec<TabThumb>,
         pan: i32,
         color: [f32; 4],
     ) -> (Vec<TabThumb>, Vec<TabCard>) {
-        let (Some(ov), Some((_, rects))) = (self.overview.as_ref(), group.tab_column(cell)) else {
+        let count = group.tabs.map_or(0, |(count, ..)| count) + usize::from(free.is_some());
+        let column = group.tab_column_for(cell, count);
+        let (Some(ov), Some((_, mut rects))) = (self.overview.as_ref(), column) else {
             return (Vec::new(), Vec::new());
         };
+        // Room for the tab that would be dropped there.
+        if let Some(free) = free.filter(|free| *free < rects.len()) {
+            rects.remove(free);
+        }
         let t = ov.progress();
         let factor = carried.scale / cell.scale.max(f64::EPSILON);
         let small = |length: i32| (f64::from(length) * factor).round() as i32;

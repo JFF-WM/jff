@@ -770,7 +770,9 @@ pub fn paint_caption(
         Some(icon) => blit_icon_small(&mut canvas, w, CAPTION_PAD, top, CAPTION_ICON, icon),
         None => {
             let centre = (CAPTION_PAD as f32 + CAPTION_ICON as f32 / 2.0, half_h);
-            letter_icon(&mut canvas, w, h, fonts, name, centre, CAPTION_ICON);
+            // Not the count of a "2 kitty".
+            let app = name.trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ');
+            letter_icon(&mut canvas, w, h, fonts, app, centre, CAPTION_ICON);
         }
     }
     if let Some((fonts, name, detail, _)) = lines {

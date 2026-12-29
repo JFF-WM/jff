@@ -511,6 +511,10 @@ pub fn overview_elements(
         }
     }
 
+    if let Some((picture, at)) = plan.drop.as_ref().and_then(|drop| drop.label.as_ref()) {
+        picture_elements(renderer, picture, *at, 1.0, origin, &mut out);
+    }
+
     // The dragged thumbnail sits in front of the rest, the workspace wall right behind it.
     // A carried container brings all its windows along, in front.
     let front: Vec<usize> = plan
@@ -730,24 +734,70 @@ fn caption_elements(
         return;
     }
     for caption in &plan.captions {
-        let at: Point<f64, Physical> = (
-            f64::from(caption.at.0 - origin.x),
-            f64::from(caption.at.1 - origin.y),
-        )
-            .into();
-        match MemoryRenderBufferRenderElement::from_buffer(
-            &mut *renderer,
-            at,
-            &caption.picture,
-            Some(plan.caption_alpha),
-            None,
-            None,
-            Kind::Unspecified,
-        ) {
-            Ok(element) => out.push(JffElement::Memory(element)),
-            Err(err) => tracing::warn!("error drawing a caption in the overview: {err:?}"),
-        }
+        let alpha = plan.caption_alpha;
+        picture_elements(renderer, &caption.picture, caption.at, alpha, origin, out);
     }
+}
+
+/// `picture` at its own size with its corner at `at`.
+fn picture_elements(
+    renderer: &mut GlesRenderer,
+    picture: &MemoryRenderBuffer,
+    at: (i32, i32),
+    alpha: f32,
+    origin: Point<i32, Logical>,
+    out: &mut Vec<JffElement>,
+) {
+    let at: Point<f64, Physical> = (f64::from(at.0 - origin.x), f64::from(at.1 - origin.y)).into();
+    match MemoryRenderBufferRenderElement::from_buffer(
+        &mut *renderer,
+        at,
+        picture,
+        Some(alpha),
+        None,
+        None,
+        Kind::Unspecified,
+    ) {
+        Ok(element) => out.push(JffElement::Memory(element)),
+        Err(err) => tracing::warn!("error drawing a text in the overview: {err:?}"),
+    }
+}
+
+/// The place the carried thumbnail would take in a container, and an outline around the container.
+fn drop_elements(
+    renderer: &mut GlesRenderer,
+    plan: &OverviewPlan,
+    drop: &drop::DropPlan,
+    origin: Point<i32, Logical>,
+    out: &mut Vec<JffElement>,
+) {
+    if let Some((picture, at)) = &drop.inside {
+        picture_elements(renderer, picture, *at, 1.0, origin, out);
+    }
+    let [r, g, b] = drop.color;
+    let radius = (plan.radius * 2 / 3).max(4);
+    let frame = layout::grow(drop.frame, GLASS_PAD);
+    for (rect, radius, alpha) in [
+        (drop.mark, radius, 1.0),
+        (frame, plan.radius + GLASS_PAD, 0.9),
+    ] {
+        let local = Rectangle::<i32, Logical>::new(
+            (rect.0 - origin.x, rect.1 - origin.y).into(),
+            (rect.2, rect.3).into(),
+        );
+        out.extend(
+            ring_element(renderer, local, 2, radius, [r, g, b, alpha]).map(JffElement::Ring),
+        );
+    }
+    dim_elements(
+        renderer,
+        &drop.pixel,
+        radius,
+        &[drop.mark],
+        0.38,
+        origin,
+        out,
+    );
 }
 
 /// What goes between the carried thumbnail and the others: the rest of a carried container, the
@@ -763,6 +813,9 @@ fn carried_end(
     container_cell_elements(renderer, plan, true, origin, blur, snapshot, out);
     if plan.dragged.is_some() {
         highlight_elements(renderer, plan, true, origin, out);
+    }
+    if let Some(drop) = &plan.drop {
+        drop_elements(renderer, plan, drop, origin, out);
     }
     if let Some(wall) = &plan.wall {
         wall_elements(renderer, plan, wall, origin, blur, snapshot, out);
