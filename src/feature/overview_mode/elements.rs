@@ -515,10 +515,6 @@ pub fn overview_elements(
         picture_elements(renderer, picture, *at, 1.0, origin, &mut out);
     }
 
-    for place in &plan.places {
-        picture_elements(renderer, &place.picture, place.at, 1.0, origin, &mut out);
-    }
-
     // The dragged thumbnail sits in front of the rest, the workspace wall right behind it.
     // A carried container brings all its windows along, in front.
     let front: Vec<usize> = plan

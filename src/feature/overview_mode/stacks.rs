@@ -1,5 +1,6 @@
 //! The windows of one app stacked into one item of the overview, and the captions below the items.
 
+use super::plan::window_title;
 use super::*;
 
 /// How far each window of a stack sticks out behind the one in front of it.
@@ -62,12 +63,11 @@ pub(super) struct CaptionPlan {
 }
 
 impl Overview {
-    /// Whether the apps are stacked, with a caption below every item.
+    /// Whether there is a caption below every item: with the apps stacked, and below what a
+    /// search found.
     pub(super) fn captioned(&self) -> bool {
-        self.switcher.is_none()
-            && !self.search.active()
-            && self.opened_stack.is_empty()
-            && !self.one_app
+        let stacked = self.opened_stack.is_empty() && !self.one_app;
+        self.switcher.is_none() && (stacked || self.search.active())
     }
 
     /// How far the thumbnails are on their way since a stack opened or closed, 0.0 to 1.0.
@@ -248,7 +248,7 @@ impl JffState {
             return Vec::new();
         };
         let places = overview_arrangement(ov, height, &groups);
-        let pictures = &mut self.overview_pictures;
+        let pictures = &self.overview_pictures;
         let drag = ov.drag.as_ref();
         // (where it is, its icon, its name, what it is)
         let mut items = Vec::new();
@@ -257,13 +257,13 @@ impl JffState {
             if drag.is_some_and(|drag| drag.window == *window) {
                 continue;
             }
-            let (icon, name) = name_of(pictures, window);
-            items.push((
-                stack.front,
-                icon,
-                name,
-                counted(stack.windows.len(), "window"),
-            ));
+            let (icon, app) = name_of(pictures, window);
+            let (name, detail) = if ov.search.active() {
+                found_caption(app, &window_title(window), self.window_place(window))
+            } else {
+                (app, counted(stack.windows.len(), "window"))
+            };
+            items.push((stack.front, icon, name, detail));
         }
         for (g, cell) in &places.cells {
             let group = &groups[*g];
@@ -279,6 +279,7 @@ impl JffState {
             items.push((group.shown_in(*cell, ov.glass()), icon, name, detail));
         }
         let fonts = self.osd.fonts();
+        let pictures = &mut self.overview_pictures;
         items
             .into_iter()
             .map(|((x, y, w, h), icon, name, detail)| {
@@ -331,6 +332,19 @@ fn group_title(
         .map(|(window, _)| name_of(pictures, window).1)
         .collect();
     overview::app_list(&apps)
+}
+
+/// What is written under a window a search found: its title, and its app and where it is.
+fn found_caption(app: String, title: &str, place: Option<String>) -> (String, String) {
+    let title = search_ui::bar_title(&app, title);
+    if title.is_empty() {
+        return (app, place.unwrap_or_else(|| "This workspace".to_owned()));
+    }
+    let detail = match place {
+        Some(place) => format!("{app} \u{b7} {place}"),
+        None => app,
+    };
+    (title.to_owned(), detail)
 }
 
 fn counted(count: usize, what: &str) -> String {

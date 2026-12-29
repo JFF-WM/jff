@@ -744,8 +744,6 @@ pub struct OverviewPlan {
     /// What is written under the apps and containers.
     captions: Vec<stacks::CaptionPlan>,
     caption_alpha: f32,
-    /// Where the windows found somewhere else are, written on their thumbnails.
-    places: Vec<stacks::CaptionPlan>,
     /// Where the carried thumbnail would go in a container.
     drop: Option<drop::DropPlan>,
     /// A pixel of the colour of each card that sticks out behind a stack.
@@ -1037,20 +1035,22 @@ impl JffState {
     /// The frames of the workspace shown and of its neighbours, shifted sideways by `pan`: the
     /// wallpaper and, in the neighbours, their windows, shrunk into the frames. The first
     /// frame is the shown workspace, whose windows are the overview's own. `None` in the
-    /// switcher and while typing, and while closing the frames are gone.
+    /// switcher, and while typing and while closing the frames are gone.
     fn stage_wall(&mut self, pan: i32) -> Option<WallPlan> {
         let ov = self.overview.as_ref()?;
-        if ov.switcher.is_some() || ov.search.active() {
+        if ov.switcher.is_some() {
             return None;
         }
+        let searching = ov.search.active();
         let output = ov.output.clone();
         let blur = self.config.overview().blur;
         let closing = ov.closing.is_some();
         let monitor = output_rect(&output);
         let peeks = self.overview_peeks();
         let shift = |cell: Rect| (cell.0 + pan, cell.1, cell.2, cell.3);
-        // Closing takes every frame away at once, only the darkening fades with the windows.
-        let mut cells = if closing {
+        // Closing takes every frame away at once, only the darkening fades with the windows. The
+        // results of a search are from every workspace, so they are in no frame.
+        let mut cells = if closing || searching {
             Vec::new()
         } else {
             vec![shift(stage_rect(monitor))]
@@ -1849,6 +1849,8 @@ fn overview_arrangement(
         Stack(usize),
     }
     let captioned = ov.captioned();
+    // A search is for one window: each is on its own.
+    let stacked = !ov.search.active();
     let mut stacks: Vec<stacks::Stack> = Vec::new();
     let mut items: Vec<Item> = Vec::new();
     let mut seen = vec![false; groups.len()];
@@ -1866,7 +1868,7 @@ fn overview_arrangement(
                 let app = app_id_of(window);
                 match stacks
                     .iter_mut()
-                    .find(|stack| !app.is_empty() && stack.app == app)
+                    .find(|stack| stacked && !app.is_empty() && stack.app == app)
                 {
                     Some(stack) => stack.windows.push(i),
                     None => {

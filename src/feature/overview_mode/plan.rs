@@ -588,7 +588,6 @@ impl JffState {
             depths,
             captions: Vec::new(),
             caption_alpha: 0.0,
-            places: Vec::new(),
             drop: None,
             stack_cards: self.overview_pictures.stack_cards(),
             hidden_tabs,
@@ -633,7 +632,6 @@ impl JffState {
             plan.title = self.selected_title(&plan);
         }
         plan.captions = self.captions(pan);
-        plan.places = self.search_places(&plan.thumbs);
         let carried = match group_drag {
             Some((_, _, carried, _)) => Some(overview::shifted(carried, pan).rect()),
             None => plan.dragged.map(|i| plan.thumbs[i].1.rect()),
@@ -1062,7 +1060,7 @@ fn card_bar(height: i32) -> i32 {
     }
 }
 
-fn window_title(window: &Window) -> String {
+pub(super) fn window_title(window: &Window) -> String {
     let (app_id, title) = window
         .toplevel()
         .map(|toplevel| toplevel_names(toplevel.wl_surface()))

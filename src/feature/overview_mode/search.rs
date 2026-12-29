@@ -2,9 +2,6 @@
 
 use super::*;
 
-/// From the bottom left corner of a thumbnail to what is written there.
-const PLACE_INSET: i32 = 8;
-
 impl JffState {
     /// While something is typed, the windows besides `here`: those of the overview's monitor by
     /// workspace, then those of the others.
@@ -125,59 +122,32 @@ impl JffState {
         }
     }
 
-    /// Where the found windows are that are not simply on the shown workspace, on `thumbs`.
-    pub(super) fn search_places(&mut self, thumbs: &[(Window, Thumb)]) -> Vec<stacks::CaptionPlan> {
-        let Some(ov) = self
-            .overview
-            .as_ref()
-            .filter(|ov| ov.search.active() && ov.closing.is_none())
-        else {
-            return Vec::new();
-        };
-        let Some(fonts) = self.osd.fonts() else {
-            return Vec::new();
-        };
-        let monitor = ov.output.name();
-        let mut places = Vec::new();
-        for (window, thumb) in thumbs {
-            let Some(entry) = self.desk.find_by(|w| w == window) else {
-                continue;
-            };
-            let shown = self.desk.current_on(&entry.output) == entry.workspace;
-            let text = if entry.hidden.is_some() && entry.scratch {
-                "Scratchpad".to_owned()
-            } else if entry.hidden.is_some() {
-                "Minimized".to_owned()
-            } else if entry.output != monitor {
-                format!("On {}", entry.output)
-            } else if !shown {
-                format!("Workspace {}", entry.workspace + 1)
-            } else if self.desk.inactive_tab(entry) {
-                let id = entry.container;
-                let name = id.and_then(|id| self.desk.container(id)?.name());
-                match container_view::label(name) {
-                    name if name.is_empty() => "In a tab".to_owned(),
-                    name => format!("In a tab of {name}"),
-                }
+    /// Where `window` is when it is not simply on the shown workspace.
+    pub(super) fn window_place(&self, window: &Window) -> Option<String> {
+        let entry = self.desk.find_by(|w| w == window)?;
+        let monitor = self.overview.as_ref()?.output.name();
+        if entry.hidden.is_some() {
+            let place = if entry.scratch {
+                "Scratchpad"
             } else {
-                continue;
+                "Minimized"
             };
-            let room = thumb.size.0 - 2 * (PLACE_INSET + TITLE_PAD_X);
-            let text = fit_text(fonts, &text, 13.0, room as f32);
-            if text.is_empty() {
-                continue;
-            }
-            let key = hash_of(("place", &text));
-            let (picture, _) = self
-                .overview_pictures
-                .caption(key, || paint_title(fonts, &text, 13.0));
-            let height = (13.0f32 * 1.4).ceil() as i32 + 2 * TITLE_PAD_Y;
-            let at = (
-                thumb.pos.0 + PLACE_INSET,
-                thumb.pos.1 + thumb.size.1 - PLACE_INSET - height,
-            );
-            places.push(stacks::CaptionPlan { picture, at });
+            return Some(place.to_owned());
         }
-        places
+        if entry.output != monitor {
+            return Some(format!("On {}", entry.output));
+        }
+        if self.desk.current_on(&entry.output) != entry.workspace {
+            return Some(format!("Workspace {}", entry.workspace + 1));
+        }
+        if !self.desk.inactive_tab(entry) {
+            return None;
+        }
+        let container = entry.container.and_then(|id| self.desk.container(id));
+        let name = container_view::label(container.and_then(|c| c.name()));
+        Some(match name.is_empty() {
+            true => "In a tab".to_owned(),
+            false => format!("In a tab of {name}"),
+        })
     }
 }
