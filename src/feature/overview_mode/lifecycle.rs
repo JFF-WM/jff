@@ -258,11 +258,15 @@ impl JffState {
         );
         pointer.frame(self);
 
+        let one_app = self.is_one_app(&windows);
         let grab_serial = SERIAL_COUNTER.next_serial();
         self.overview = Some(Overview {
             output,
             style: self.config.overview().style,
             visible: windows.clone(),
+            opened_stack: Vec::new(),
+            one_app,
+            moved_from: None,
             windows,
             selected,
             previous_focus: focused,
@@ -278,6 +282,7 @@ impl JffState {
             closing_from: 1.0,
             highlight: Id::new(),
             wall_ids: Vec::new(),
+            stage_ids: Vec::new(),
             cell_ids: Vec::new(),
             cell_blur_ids: Vec::new(),
             cell_labels: HashMap::new(),
@@ -327,6 +332,11 @@ impl JffState {
             self.dismiss_popups();
         }
 
+        let open_stack = self
+            .overview
+            .as_ref()
+            .is_some_and(|ov| !ov.opened_stack.is_empty() && ov.closing.is_none());
+        let from = open_stack.then(|| self.overview_placed());
         let Some(ov) = self.overview.as_mut() else {
             return;
         };
@@ -336,7 +346,11 @@ impl JffState {
 
         let target = select.or_else(|| ov.previous_focus.clone());
         ov.selected = target.clone().filter(|w| ov.windows.contains(w));
-        // Every window travels back, not only the ones that matched.
+        // Every window travels back, not only the ones that matched or were in the open stack.
+        if let Some(from) = from {
+            ov.opened_stack.clear();
+            ov.moved_from = Some((Instant::now(), from));
+        }
         ov.search.query.clear();
         ov.search.apps.clear();
         ov.search.app_selected = None;

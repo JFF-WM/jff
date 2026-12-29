@@ -2,6 +2,7 @@
 
 use smithay::reexports::wayland_server::Resource;
 
+use super::elements::bar_alpha;
 use super::*;
 
 impl JffState {
@@ -42,11 +43,7 @@ impl JffState {
             _ => Vec::new(),
         };
         let pan = self.overview.as_ref().map_or(0, Overview::pan_offset);
-        let stage_wall = if self.overview_dragging() {
-            None
-        } else {
-            self.stage_wall(pan)
-        };
+        let stage = self.stage_wall(pan);
         self.refresh_badges();
         let carry = self.overview.as_mut().and_then(|ov| {
             let dragging = ov.drag.as_ref().map(|drag| drag.window.clone());
@@ -190,25 +187,13 @@ impl JffState {
             None
         };
 
-        // While a thumbnail is carried the other thumbnails are hidden (see `overview_elements`),
-        // so the squares of the containers must go too: only what is being dragged stays, the
-        // carried container's own cell when a whole container is.
-        if ov.drag.is_some() {
-            let carried_id = group_drag.map(|(id, ..)| id);
-            let mut n = 0;
-            cell_plans.retain(|_| {
-                let keep = cells
-                    .get(n)
-                    .is_some_and(|(g, _)| Some(groups[*g].id) == carried_id);
-                n += 1;
-                keep
-            });
-        }
-
-        let thumbs: Vec<(Window, Thumb)> = self
-            .overview_slots()
+        let bare = self.overview_bare();
+        let placed = self.overview_placed();
+        let clips: Vec<(Rect, f32)> = placed.iter().map(|at| (at.clip, at.depth)).collect();
+        let thumbs: Vec<(Window, Thumb)> = placed
             .into_iter()
-            .map(|(window, grid)| {
+            .map(|slot| {
+                let (window, grid) = (slot.window, slot.thumb);
                 // The animation runs between where the window really is and its grid slot.
                 let real = self
                     .desk
@@ -314,9 +299,43 @@ impl JffState {
         // Thumbnails draw front to back in list order. While closing, the just-focused window
         // was raised in the desk, so follow the desk's real stacking: the window being selected
         // must travel in front, not behind the one that was active.
-        let mut thumbs = thumbs;
-        for (_, thumb) in &mut thumbs {
+        // (window, thumbnail, the part that shows, how deep in its stack)
+        let mut shown: Vec<(Window, Thumb, Option<Rect>, f32)> = thumbs
+            .into_iter()
+            .zip(clips)
+            .map(|((window, thumb), (clip, depth))| {
+                if depth == 0.0 {
+                    return (window, thumb, None, 0.0);
+                }
+                let real = self.desk.find_by(|w| *w == window).map_or(clip, |entry| {
+                    let size = entry.window.geometry().size;
+                    (entry.pos.0, entry.pos.1, size.w, size.h)
+                });
+                let clip = overview::lerp_rect(real, clip, t);
+                (window, thumb, Some(clip), depth * t as f32)
+            })
+            .collect();
+        // The rest of a stack being carried follows its front window.
+        if let Some(drag) = ov.drag.as_ref().filter(|drag| !drag.stack.is_empty()) {
+            let front = shown.iter().find(|(window, ..)| *window == drag.window);
+            if let Some(front) = front.map(|(_, thumb, ..)| thumb.rect()) {
+                for (n, window) in drag.stack.iter().enumerate() {
+                    let Some(at) = shown.iter_mut().find(|(w, ..)| w == window) else {
+                        continue;
+                    };
+                    let rect = overview::stack_rect(front, n + 1, stacks::STEP / 2);
+                    let size = window.geometry().size;
+                    at.1 = overview::cover((size.w, size.h), rect);
+                    at.2 = Some(rect);
+                    at.3 = (n + 1) as f32;
+                }
+            }
+        }
+        for (_, thumb, clip, _) in &mut shown {
             thumb.pos.0 += pan;
+            if let Some(clip) = clip {
+                clip.0 += pan;
+            }
         }
         if ov.closing.is_some() {
             let stacking: Vec<Window> = self
@@ -324,12 +343,19 @@ impl JffState {
                 .top_down()
                 .map(|entry| entry.window.clone())
                 .collect();
-            thumbs.sort_by_key(|(window, _)| {
+            shown.sort_by_key(|(window, ..)| {
                 stacking
                     .iter()
                     .position(|w| w == window)
                     .unwrap_or(usize::MAX)
             });
+        }
+        let mut thumbs = Vec::with_capacity(shown.len());
+        let (mut clips, mut depths) = (Vec::new(), Vec::new());
+        for (window, thumb, clip, depth) in shown {
+            thumbs.push((window, thumb));
+            clips.push(clip);
+            depths.push(depth);
         }
         let badge_carry = carry.and_then(|(window, mix)| {
             let index = thumbs.iter().position(|(w, _)| *w == window)?;
@@ -355,7 +381,12 @@ impl JffState {
                 })
                 .map(|(i, _)| i)
                 .collect(),
-            None => Vec::new(),
+            None => {
+                let stack = ov.drag.iter().flat_map(|drag| &drag.stack);
+                stack
+                    .filter_map(|window| thumbs.iter().position(|(w, _)| w == window))
+                    .collect()
+            }
         };
         let selected = ov
             .selected
@@ -364,7 +395,7 @@ impl JffState {
             .and_then(|s| thumbs.iter().position(|(w, _)| w == s));
 
         let close = selected
-            .filter(|_| !glass && ov.shows_close_button())
+            .filter(|i| (!glass || bare.contains(&thumbs[*i].0)) && ov.shows_close_button())
             .and_then(|index| {
                 let rect = overview::close_rect(thumbs.get(index)?.1.rect())?;
                 let hot = layout::contains(rect, (at.x, at.y));
@@ -373,40 +404,47 @@ impl JffState {
         let urgent = thumbs
             .iter()
             .enumerate()
-            .filter(|(_, (window, _))| !glass && window_is_urgent(window))
+            .filter(|(_, (window, _))| {
+                (!glass || bare.contains(window)) && window_is_urgent(window)
+            })
             .filter_map(|(index, (_, thumb))| {
                 let rect = overview::urgent_rect(thumb.rect())?;
                 Some((index, self.overview_pictures.urgent_badge(rect.2)))
             })
             .collect();
+        // Under a caption only the carried thumbnail has its icon on it.
+        let carried_badge = badge_carry.map(|(index, _)| index);
         let badges = thumbs
             .iter()
-            .map(|(window, _)| self.overview_pictures.badge(&badge_key(window)))
-            .map(|badge| badge.map(|badge| badge.picture.clone()))
+            .enumerate()
+            .map(|(i, (window, _))| {
+                (carried_badge == Some(i) || !bare.contains(window))
+                    .then(|| self.overview_pictures.badge(&badge_key(window)))
+                    .flatten()
+                    .map(|badge| badge.picture.clone())
+            })
             .collect();
         let output = ov.output.clone();
         let highlight = ov.highlight.clone();
         let ripple =
             Some(ov.opened.elapsed()).filter(|_| ov.switcher.is_none() && ov.closing.is_none());
         let radius = self.config.radius();
-        let wall = (!wall_cells.is_empty())
-            .then(|| WallPlan {
-                ids: ov.wall_ids.clone(),
-                labels: wall_labels,
-                thumbs: wall_thumbs,
-                strips: wall_strips,
-                tab_thumbs: wall_tab_thumbs,
-                wallpaper,
-                current: self.desk.current_on(&output.name()),
-                hover: overview::wall_hit(&wall_cells, (at.x, at.y)),
-                radius: radius / 2,
-                behind: false,
-                dim: None,
-                blur: false,
-                blur_ids: Vec::new(),
-                cells: wall_cells,
-            })
-            .or(stage_wall);
+        let wall = (!wall_cells.is_empty()).then(|| WallPlan {
+            ids: ov.wall_ids.clone(),
+            labels: wall_labels,
+            thumbs: wall_thumbs,
+            strips: wall_strips,
+            tab_thumbs: wall_tab_thumbs,
+            wallpaper,
+            current: self.desk.current_on(&output.name()),
+            hover: overview::wall_hit(&wall_cells, (at.x, at.y)),
+            radius: radius / 2,
+            behind: false,
+            dim: None,
+            blur: false,
+            blur_ids: Vec::new(),
+            cells: wall_cells,
+        });
         let hidden_tabs: Vec<usize> = thumbs
             .iter()
             .enumerate()
@@ -459,9 +497,6 @@ impl JffState {
         stacked.sort_by_key(|(g, _)| stacking.iter().position(|id| *id == groups[*g].id));
         for (g, slot) in stacked {
             let group = &groups[*g];
-            if ov.drag.is_some() && Some(group.id) != carried_id {
-                continue;
-            }
             let Some((buffer, at, pixels)) = self
                 .desk
                 .container(group.id)
@@ -511,6 +546,7 @@ impl JffState {
                 }
                 tab_strips.push(TabStripPlan {
                     picture: buffer.clone(),
+                    carried: Some(group.id) == carried_id,
                     at: (x + pan, y, thumb.size.0, thumb.size.1),
                     zoom,
                     thumbs,
@@ -524,6 +560,11 @@ impl JffState {
             output,
             urgent,
             thumbs,
+            clips,
+            depths,
+            captions: Vec::new(),
+            caption_alpha: 0.0,
+            stack_cards: self.overview_pictures.stack_cards(),
             hidden_tabs,
             behind_container,
             tab_strips,
@@ -553,17 +594,20 @@ impl JffState {
             carry_badge,
             title: None,
             wall,
+            stage,
             outline: (style.selection_width, style.selection_color),
             glass,
             bars: Vec::new(),
             highlight,
         };
         if glass {
-            plan.bars = self.title_bars(&plan);
+            plan.bars = self.title_bars(&plan, &bare);
             self.card_bars(&mut plan);
-        } else {
+        } else if !self.overview.as_ref()?.captioned() {
             plan.title = self.selected_title(&plan);
         }
+        plan.captions = self.captions(pan);
+        plan.caption_alpha = bar_alpha(&plan) * self.caption_alpha();
         Some(plan)
     }
 
@@ -733,7 +777,7 @@ impl JffState {
 
     /// The title bars of the floating windows, painted again only when what is on them changes.
     /// They are painted as wide as the window ends up, and shrunk or grown with it on the way.
-    fn title_bars(&mut self, plan: &OverviewPlan) -> Vec<BarPlan> {
+    fn title_bars(&mut self, plan: &OverviewPlan, bare: &[Window]) -> Vec<BarPlan> {
         let slots = self.overview_slots();
         let urgent_color = self.config.tabs().urgent;
         let pointer = self.seat.get_pointer().map(|p| p.current_location());
@@ -743,6 +787,14 @@ impl JffState {
         pictures.trim_bars();
         let mut bars = Vec::with_capacity(plan.thumbs.len());
         for (i, (window, thumb)) in plan.thumbs.iter().enumerate() {
+            if bare.contains(window) {
+                bars.push(BarPlan {
+                    picture: None,
+                    height: 0,
+                    zoom: 1.0,
+                });
+                continue;
+            }
             let width = slots
                 .iter()
                 .find(|(w, _)| w == window)

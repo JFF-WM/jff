@@ -697,6 +697,96 @@ fn blit_icon_small(canvas: &mut [Pixel], cw: i32, x: i32, y: i32, side: i32, ico
     }
 }
 
+/// The first letter of `name` on a coloured disc `side` px wide, for an app without an icon.
+fn letter_icon(
+    canvas: &mut [Pixel],
+    w: i32,
+    h: i32,
+    fonts: Option<&Fonts>,
+    name: &str,
+    centre: (f32, f32),
+    side: i32,
+) {
+    let color = BADGES[name.chars().map(|c| c as usize).sum::<usize>() % BADGES.len()];
+    disc(canvas, w, h, centre.0, centre.1, side as f32 / 2.0, color);
+    if let (Some(f), Some(first)) = (fonts, name.chars().find(|c| c.is_alphanumeric())) {
+        let first = first.to_uppercase().to_string();
+        let px = side as f32 * 0.61;
+        let left = centre.0 - text_width(&f.medium, &first, px) / 2.0;
+        let base = centre.1 + half_line(&f.medium, px);
+        draw_text(canvas, w, h, &f.medium, &first, px, left, base, [1.0; 3]);
+    }
+}
+
+/// Height of a caption, and of the icon in it.
+pub const CAPTION_HEIGHT: i32 = 44;
+const CAPTION_ICON: i32 = 28;
+const CAPTION_PAD: i32 = 10;
+const CAPTION_PX: f32 = 14.5;
+const CAPTION_DETAIL_PX: f32 = 12.0;
+const CAPTION_FILL_ALPHA: f32 = 0.82;
+
+/// What is written under an app or a container in the overview: icon, `name`, and `detail` in a
+/// second line, on a dark pill so it reads on any wallpaper. As wide as it needs, `max_width` px
+/// at most.
+pub fn paint_caption(
+    fonts: Option<&Fonts>,
+    icon: Option<&Icon>,
+    name: &str,
+    detail: &str,
+    max_width: i32,
+) -> Picture {
+    let theme = theme::colors();
+    let h = CAPTION_HEIGHT;
+    let text_x = CAPTION_PAD + CAPTION_ICON + 9;
+    let end = CAPTION_PAD + 6;
+    let room = (max_width - text_x - end).max(0) as f32;
+    let lines = fonts.map(|fonts| {
+        let line = |text: &str, px: f32| elide(text, room, |t| text_width(&fonts.medium, t, px));
+        let (name, detail) = (line(name, CAPTION_PX), line(detail, CAPTION_DETAIL_PX));
+        let width = text_width(&fonts.medium, &name, CAPTION_PX).max(text_width(
+            &fonts.medium,
+            &detail,
+            CAPTION_DETAIL_PX,
+        ));
+        (fonts, name, detail, width.ceil() as i32)
+    });
+    let w = match &lines {
+        Some((.., width)) => text_x + width + end,
+        None => CAPTION_ICON + 2 * CAPTION_PAD,
+    };
+    let mut canvas: Vec<Pixel> = vec![[0.0; 4]; (w * h) as usize];
+    let (half_w, half_h) = (w as f32 / 2.0, h as f32 / 2.0);
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let d = sd_round_box(fx, fy, half_w, half_h, half_w, half_h, half_h);
+            let cover = (0.5 - d).clamp(0.0, 1.0) * CAPTION_FILL_ALPHA;
+            over(&mut canvas[(y * w + x) as usize], theme.surface, cover);
+        }
+    }
+    let top = (h - CAPTION_ICON) / 2;
+    match icon {
+        Some(icon) => blit_icon_small(&mut canvas, w, CAPTION_PAD, top, CAPTION_ICON, icon),
+        None => {
+            let centre = (CAPTION_PAD as f32 + CAPTION_ICON as f32 / 2.0, half_h);
+            letter_icon(&mut canvas, w, h, fonts, name, centre, CAPTION_ICON);
+        }
+    }
+    if let Some((fonts, name, detail, _)) = lines {
+        let quiet = mix(theme.surface, theme.text, 0.72);
+        for (text, px, middle, ink) in [
+            (&name, CAPTION_PX, 14.5, theme.text),
+            (&detail, CAPTION_DETAIL_PX, 31.0, quiet),
+        ] {
+            let base = middle + half_line(&fonts.medium, px);
+            let left = text_x as f32;
+            draw_text(&mut canvas, w, h, &fonts.medium, text, px, left, base, ink);
+        }
+    }
+    into_picture(canvas, w, h)
+}
+
 /// The title bar of a floating window: icon, app, title and a close button.
 pub fn paint_bar(
     fonts: Option<&Fonts>,
@@ -770,32 +860,7 @@ pub fn paint_bar(
         if let Some(icon) = icon {
             blit_icon_small(&mut canvas, w, x, (h - BAR_ICON) / 2, BAR_ICON, icon);
         } else {
-            let color = BADGES[name.chars().map(|c| c as usize).sum::<usize>() % BADGES.len()];
-            disc(
-                &mut canvas,
-                w,
-                h,
-                centre,
-                middle,
-                BAR_ICON as f32 / 2.0,
-                color,
-            );
-            if let (Some(f), Some(first)) = (fonts, name.chars().find(|c| c.is_alphanumeric())) {
-                let first = first.to_uppercase().to_string();
-                let left = centre - text_width(&f.medium, &first, 11.0) / 2.0;
-                let base = middle + half_line(&f.medium, 11.0);
-                draw_text(
-                    &mut canvas,
-                    w,
-                    h,
-                    &f.medium,
-                    &first,
-                    11.0,
-                    left,
-                    base,
-                    [1.0; 3],
-                );
-            }
+            letter_icon(&mut canvas, w, h, fonts, name, (centre, middle), BAR_ICON);
         }
         x += BAR_ICON + 8;
     }

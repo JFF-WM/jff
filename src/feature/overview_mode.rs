@@ -94,6 +94,7 @@ mod input;
 mod lifecycle;
 pub mod pictures;
 mod plan;
+mod stacks;
 
 pub use self::elements::{overview_drag_elements, overview_elements, overview_ripple_elements};
 pub(crate) use self::elements::{thumb_elements, thumb_elements_masked, thumb_rounding};
@@ -116,6 +117,8 @@ const STAGE_RADIUS: i32 = 28;
 /// Opacity of the black laid over the wallpaper of the workspaces of the overview, when fully
 /// open.
 const STAGE_DIM_ALPHA: f32 = 0.45;
+/// Opacity of the black laid over the shown workspace while a thumbnail is carried.
+const CARRY_DIM_ALPHA: f32 = 0.25;
 /// How long the slide to a neighbouring workspace takes. Also the wheel's pause after a step
 /// (`wheel_paced`): notches during it are dropped, so a long slide made scrolling feel stuck.
 const PAN_DURATION: Duration = Duration::from_millis(150);
@@ -144,6 +147,8 @@ const GLASS_SELECTED: [f32; 4] = [0.95, 0.93, 0.87, 1.0];
 const RIPPLE_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 0.9];
 /// How far the pointer moves with the left button held before it's a drag, not a click.
 const DRAG_THRESHOLD: f64 = 8.0;
+/// How far apart the windows of a stack land on another monitor.
+const STACK_DROP_STEP: f64 = 32.0;
 
 /// What a key does while the overview is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -362,6 +367,8 @@ struct Drag {
     /// Set when the window is a member of a container: the whole container, every window of it,
     /// is what is being carried.
     container: Option<ContainerId>,
+    /// The other windows of the stack it is the front of, front to back: they come along.
+    stack: Vec<Window>,
 }
 
 /// A tiling container as the overview shows it: one cell of the grid with its windows inside.
@@ -394,6 +401,27 @@ impl Group {
             .collect()
     }
 
+    /// The part of its `cell` it fills. The cell itself is not drawn in the `glass` style.
+    fn shown_in(&self, cell: Thumb, glass: bool) -> Rect {
+        if !glass {
+            return cell.rect();
+        }
+        let whole = match self.tab_column(cell) {
+            Some((frame, mut rects)) => {
+                rects.push(overview::with_bar(frame, GLASS_BAR).rect());
+                container_view::bounds(&rects)
+            }
+            None => {
+                let rects: Vec<Rect> = self.leaves.iter().map(|(_, rect)| *rect).collect();
+                container_view::bounds(&rects).and_then(|whole| {
+                    let placed = container_view::leaf_thumbs(cell, self.area, &[whole], false);
+                    placed.first().map(Thumb::rect)
+                })
+            }
+        };
+        whole.unwrap_or_else(|| cell.rect())
+    }
+
     /// The shown tab and the tab cards of a tabbed container in the glass style, in its `cell`.
     fn tab_column(&self, cell: Thumb) -> Option<(Thumb, Vec<Rect>)> {
         let (count, right, gaps) = self.tabs?;
@@ -417,6 +445,8 @@ struct CellPlan {
     rect: Rect,
     /// The painted name and where it goes. `None` while the font loads, or with nothing to say.
     label: Option<(MemoryRenderBuffer, Point<i32, Logical>)>,
+    /// The container is being dragged.
+    carried: bool,
     /// Stable id of the cell's fill.
     id: Id,
     /// Stable id of the blur behind the cell's fill.
@@ -438,6 +468,13 @@ pub struct Overview {
     /// The windows shown: all of `windows`, or with something typed the ones matching it. Same
     /// order as `windows`.
     visible: Vec<Window>,
+    /// The windows of the stack that was opened: only these are shown, side by side. Empty with
+    /// none open.
+    opened_stack: Vec<Window>,
+    /// There is only one app, so nothing is stacked.
+    one_app: bool,
+    /// Where the thumbnails were before a stack opened or closed, and when that was.
+    moved_from: Option<(Instant, Vec<stacks::Placed>)>,
     selected: Option<Window>,
     /// Focus before opening, restored on cancel.
     previous_focus: Option<Window>,
@@ -467,6 +504,8 @@ pub struct Overview {
     highlight: Id,
     /// Stable ids of the fills of the workspace wall's squares, one per square.
     wall_ids: Vec<Id>,
+    /// The same for the frames of the stage.
+    stage_ids: Vec<Id>,
     /// Stable ids of the fills of the containers' cells, one per cell.
     cell_ids: Vec<Id>,
     /// Stable ids of the blur behind each cell's fill, one per cell.
@@ -522,6 +561,8 @@ impl Overview {
                 .filter(|window| window_matches_query(window, query))
                 .cloned()
                 .collect()
+        } else if !self.opened_stack.is_empty() {
+            self.opened_stack.clone()
         } else {
             self.windows.clone()
         };
@@ -580,9 +621,23 @@ impl OverviewPlan {
     /// Whether the overview draws the bottom layer itself, in front of the blur it lays over the
     /// whole monitor. The renderers then leave it out of the layers behind the windows.
     pub fn draws_bottom_layer(&self) -> bool {
-        self.wall
-            .as_ref()
-            .is_some_and(|wall| wall.behind && wall.blur)
+        self.stage.as_ref().is_some_and(|stage| stage.blur)
+    }
+
+    /// Whether thumbnail `i` is drawn without a title bar: what it is stands below it.
+    fn is_bare(&self, i: usize) -> bool {
+        self.bars.get(i).is_none_or(|bar| bar.picture.is_none())
+    }
+
+    /// How much thumbnail `i` shows: the windows deep in a stack are gone once it is one.
+    fn stack_alpha(&self, i: usize) -> f32 {
+        let deep = self.depths.get(i).copied().unwrap_or_default() - overview::STACK_SHOWN as f32;
+        1.0 - deep.clamp(0.0, 1.0)
+    }
+
+    /// Whether thumbnail `i` is being dragged, by itself or with its container.
+    fn is_carried(&self, i: usize) -> bool {
+        self.dragged == Some(i) || self.dragged_with.contains(&i)
     }
 }
 
@@ -616,6 +671,8 @@ struct TabCard {
 /// The strip of a tabbed container in its cell.
 struct TabStripPlan {
     picture: MemoryRenderBuffer,
+    /// The container is being dragged.
+    carried: bool,
     /// Where it goes.
     at: Rect,
     /// How much the picture is shrunk or grown to fit there.
@@ -647,6 +704,15 @@ pub struct OverviewPlan {
     pub output: Output,
     /// (window, where to draw it now) - animation included, in the shared space.
     pub thumbs: Vec<(Window, Thumb)>,
+    /// For each thumbnail, the part of it that shows (`None`: all of it) and how deep in its stack
+    /// it is, on its way there with the animations.
+    clips: Vec<Option<Rect>>,
+    depths: Vec<f32>,
+    /// What is written under the apps and containers.
+    captions: Vec<stacks::CaptionPlan>,
+    caption_alpha: f32,
+    /// A pixel of the colour of each card that sticks out behind a stack.
+    stack_cards: [MemoryRenderBuffer; overview::STACK_SHOWN],
     /// Index into `thumbs` of the selected window.
     pub selected: Option<usize>,
     /// Index into `thumbs` of the dragged thumbnail (drawn on top).
@@ -714,6 +780,9 @@ pub struct OverviewPlan {
     title: Option<(usize, MemoryRenderBuffer, (i32, i32))>,
     /// The workspace wall, while a thumbnail is dragged and `workspace-wall` is on.
     pub wall: Option<WallPlan>,
+    /// The shown workspace and its neighbours, behind everything else. `None` in the switcher
+    /// and while typing.
+    pub stage: Option<WallPlan>,
     /// Width and colour (straight alpha) of the outline of the selected thumbnail, from the
     /// `overview` block of the config.
     outline: (i32, [f32; 4]),
@@ -748,8 +817,7 @@ pub struct WallPlan {
     hover: Option<usize>,
     /// Corner radius of the squares.
     radius: i32,
-    /// Drawn behind everything else of the overview: the shown workspace and its neighbours
-    /// instead of the squares of a drag.
+    /// The stage, behind everything else of the overview, not the squares of a drag.
     behind: bool,
     /// A black pixel, stretched over every square to darken its wallpaper.
     dim: Option<MemoryRenderBuffer>,
@@ -993,8 +1061,8 @@ impl JffState {
                 .collect()
         };
         let ov = self.overview.as_mut()?;
-        while ov.wall_ids.len() < cells.len() {
-            ov.wall_ids.push(Id::new());
+        while ov.stage_ids.len() < cells.len() {
+            ov.stage_ids.push(Id::new());
         }
         while ov.stage_blur_ids.len() < cells.len() {
             ov.stage_blur_ids.push(Id::new());
@@ -1014,7 +1082,7 @@ impl JffState {
             })
             .clone();
         Some(WallPlan {
-            ids: ov.wall_ids.clone(),
+            ids: ov.stage_ids.clone(),
             labels: Vec::new(),
             thumbs,
             strips,
@@ -1286,7 +1354,11 @@ impl JffState {
                 .unwrap_or_else(|| leaves[0].0.clone());
             groups.push(Group {
                 id: container.id(),
-                label: container_view::label(container.name()),
+                // Outside the switcher the name is under the cell, see `captions`.
+                label: match ov.switcher {
+                    Some(_) => container_view::label(container.name()),
+                    None => String::new(),
+                },
                 area,
                 on_show: members
                     .iter()
@@ -1330,7 +1402,7 @@ impl JffState {
         let Some(ov) = self.overview.as_ref() else {
             return Vec::new();
         };
-        let cells = overview_arrangement(ov, self.config.switcher().thumbnail_height, groups).1;
+        let cells = overview_arrangement(ov, self.config.switcher().thumbnail_height, groups).cells;
         if ov.switcher.is_none() {
             return cells;
         }
@@ -1395,6 +1467,7 @@ impl JffState {
             plans.push(CellPlan {
                 rect: moved.rect(),
                 label,
+                carried: carried.is_some_and(|(id, _)| id == group.id),
                 id: ov.cell_ids[n].clone(),
                 blur_id: ov.cell_blur_ids[n].clone(),
             });
@@ -1436,6 +1509,7 @@ impl JffState {
             return;
         };
         let present = self.windows_on(output_rect(&ov.output));
+        let one_app = self.is_one_app(&present);
 
         let Some(ov) = self.overview.as_mut() else {
             return;
@@ -1445,6 +1519,11 @@ impl JffState {
             .as_ref()
             .and_then(|s| ov.windows.iter().position(|w| w == s));
         ov.windows.retain(|w| present.contains(w));
+        ov.one_app = one_app;
+        ov.opened_stack.retain(|w| present.contains(w));
+        if ov.opened_stack.len() < 2 {
+            ov.opened_stack.clear();
+        }
         for window in present {
             if !ov.windows.contains(&window) {
                 ov.windows.push(window);
@@ -1476,6 +1555,7 @@ impl JffState {
                 .as_ref()
                 .is_some_and(|ov| ov.search.version != version);
             self.refresh_search(false, apps_changed);
+            self.select_stack_front();
         }
     }
 }
@@ -1659,16 +1739,24 @@ fn stage_rect(monitor: Rect) -> Rect {
 /// switcher a row of fixed-size thumbnails that starts at the left edge. One thumbnail per
 /// visible window, the windows of a container (`groups`) inside the container's cell.
 fn overview_layout(ov: &Overview, thumbnail_height: Option<i32>, groups: &[Group]) -> Vec<Thumb> {
-    overview_arrangement(ov, thumbnail_height, groups).0
+    overview_arrangement(ov, thumbnail_height, groups).thumbs
 }
 
-/// [`overview_layout`], and the cell of every group in `groups` that is shown: its index there
-/// and where its cell is.
+/// Where everything in the overview goes.
+struct Arrangement {
+    /// One per visible window.
+    thumbs: Vec<Thumb>,
+    /// The cell of every group that is shown, with its index.
+    cells: Vec<(usize, Thumb)>,
+    /// The apps outside the containers, as they have a caption below them.
+    stacks: Vec<stacks::Stack>,
+}
+
 fn overview_arrangement(
     ov: &Overview,
     thumbnail_height: Option<i32>,
     groups: &[Group],
-) -> (Vec<Thumb>, Vec<(usize, Thumb)>) {
+) -> Arrangement {
     let rect = output_rect(&ov.output);
     let mut area = if ov.switcher.is_none() && !ov.search.active() {
         layout::grow(stage_rect(rect), -STAGE_PAD)
@@ -1693,7 +1781,10 @@ fn overview_arrangement(
     enum Item {
         Window(usize),
         Group(usize),
+        Stack(usize),
     }
+    let captioned = ov.captioned();
+    let mut stacks: Vec<stacks::Stack> = Vec::new();
     let mut items: Vec<Item> = Vec::new();
     let mut seen = vec![false; groups.len()];
     for (i, window) in ov.visible.iter().enumerate() {
@@ -1706,6 +1797,19 @@ fn overview_arrangement(
                 items.push(Item::Group(g));
             }
             Some(_) => {}
+            None if captioned => {
+                let app = app_id_of(window);
+                match stacks
+                    .iter_mut()
+                    .find(|stack| !app.is_empty() && stack.app == app)
+                {
+                    Some(stack) => stack.windows.push(i),
+                    None => {
+                        items.push(Item::Stack(stacks.len()));
+                        stacks.push(stacks::Stack::new(app, i));
+                    }
+                }
+            }
             None => items.push(Item::Window(i)),
         }
     }
@@ -1713,6 +1817,7 @@ fn overview_arrangement(
         .iter()
         .map(|item| match item {
             Item::Window(i) => window_size(&ov.visible[*i]),
+            Item::Stack(s) => window_size(&ov.visible[stacks[*s].windows[0]]),
             Item::Group(g) => {
                 let area = groups[*g].area;
                 container_view::cell_size((area.2, area.3), !groups[*g].label.is_empty())
@@ -1722,7 +1827,22 @@ fn overview_arrangement(
     let slots = if ov.switcher.is_some() {
         overview::strip(&sizes, area, GAP, thumbnail_height.unwrap_or(area.3 / 3))
     } else {
-        overview::arrange(&sizes, area, GAP)
+        // What is above and below each item: a title bar, the cards of a stack, a caption.
+        let extra: Vec<(i32, i32)> = items
+            .iter()
+            .map(|item| match item {
+                Item::Window(_) if ov.glass() => (GLASS_BAR, 0),
+                Item::Window(_) => (0, 0),
+                Item::Stack(s) => {
+                    let behind = stacks[*s].windows.len() - 1;
+                    let out = behind.min(overview::STACK_SHOWN) as i32 * stacks::STEP;
+                    (out, stacks::CAPTION_ROOM)
+                }
+                Item::Group(_) if captioned => (0, stacks::CAPTION_ROOM),
+                Item::Group(_) => (0, 0),
+            })
+            .collect();
+        overview::arrange_with(&sizes, &extra, area, GAP)
     };
 
     let nowhere = Thumb {
@@ -1734,8 +1854,17 @@ fn overview_arrangement(
     let mut cells = Vec::new();
     for (item, slot) in items.iter().zip(slots) {
         match item {
-            Item::Window(i) if ov.glass() => thumbs[*i] = overview::framed(slot, 0, GLASS_BAR),
             Item::Window(i) => thumbs[*i] = slot,
+            Item::Stack(s) => {
+                let stack = &mut stacks[*s];
+                stack.front = slot.rect();
+                for (depth, i) in stack.windows.iter().enumerate() {
+                    thumbs[*i] = match depth {
+                        0 => slot,
+                        _ => overview::cover(window_size(&ov.visible[*i]), stack.rect(depth)),
+                    };
+                }
+            }
             Item::Group(g) => {
                 let group = &groups[*g];
                 let rects: Vec<Rect> = group.leaves.iter().map(|(_, rect)| *rect).collect();
@@ -1771,7 +1900,11 @@ fn overview_arrangement(
             }
         }
     }
-    (thumbs, cells)
+    Arrangement {
+        thumbs,
+        cells,
+        stacks,
+    }
 }
 
 /// What is selected now, as a position in the lists as shown.
@@ -1868,7 +2001,9 @@ fn switcher_target(ov: &Overview, thumbnail_height: Option<i32>, groups: &[Group
         .as_ref()
         .and_then(|s| ov.visible.iter().position(|w| w == s))
         .unwrap_or(0);
-    let (mut thumbs, cells) = overview_arrangement(ov, thumbnail_height, groups);
+    let Arrangement {
+        mut thumbs, cells, ..
+    } = overview_arrangement(ov, thumbnail_height, groups);
     // A container is one stop: its cell goes in the middle, not the window of it selected.
     let cell = ov
         .selected

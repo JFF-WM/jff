@@ -8,6 +8,7 @@ use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 
 use super::{buffer_of, search_ui, Icon};
 use crate::feature::osd::{Fonts, FontsSlot};
+use crate::primitives::overview_grid::STACK_SHOWN;
 use crate::primitives::theme::{self, Palette};
 
 /// Room for this many of each kind before it starts over.
@@ -44,6 +45,9 @@ pub struct Pictures {
     badges: HashMap<BadgeKey, Badge>,
     /// The title bars, by what is on them.
     bars: HashMap<u64, MemoryRenderBuffer>,
+    /// The captions with their width, by what they say.
+    captions: HashMap<u64, (MemoryRenderBuffer, i32)>,
+    stack_cards: Option<[MemoryRenderBuffer; STACK_SHOWN]>,
     /// The search box before anything is typed, and what it was painted for.
     pub empty_box: Option<(u64, MemoryRenderBuffer)>,
 }
@@ -85,6 +89,28 @@ impl Pictures {
         self.urgent
             .entry(side)
             .or_insert_with(|| buffer_of(&search_ui::paint_urgent_badge(side)))
+            .clone()
+    }
+
+    /// A pixel for each card behind a stack, the nearest first: between the colours of a window
+    /// and of its text, so the edges show on any window.
+    pub fn stack_cards(&mut self) -> [MemoryRenderBuffer; STACK_SHOWN] {
+        self.stack_cards
+            .get_or_insert_with(|| {
+                let Palette { surface, text, .. } = theme::colors();
+                std::array::from_fn(|depth| {
+                    let share = 0.42 - 0.16 * depth as f32;
+                    let mut rgba = vec![255; 4];
+                    for (byte, (from, to)) in rgba.iter_mut().zip(surface.into_iter().zip(text)) {
+                        *byte = ((from + (to - from) * share) * 255.0).round() as u8;
+                    }
+                    buffer_of(&crate::feature::osd::Picture {
+                        rgba,
+                        width: 1,
+                        height: 1,
+                    })
+                })
+            })
             .clone()
     }
 
@@ -135,6 +161,24 @@ impl Pictures {
             .or_insert_with(|| {
                 crate::zone!("overview: paint title bar");
                 buffer_of(&paint())
+            })
+            .clone()
+    }
+
+    /// The caption `key` stands for and how wide it is, painted by `paint` the first time.
+    pub fn caption(
+        &mut self,
+        key: u64,
+        paint: impl FnOnce() -> crate::feature::osd::Picture,
+    ) -> (MemoryRenderBuffer, i32) {
+        if self.captions.len() > MAX_KEPT {
+            self.captions.clear();
+        }
+        self.captions
+            .entry(key)
+            .or_insert_with(|| {
+                let painted = paint();
+                (buffer_of(&painted), painted.width)
             })
             .clone()
     }

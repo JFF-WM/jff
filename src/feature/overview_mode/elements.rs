@@ -401,13 +401,13 @@ pub fn overview_ripple_elements(
 }
 
 /// What belongs to the containers' cells, front to back: the windows under the tabs of the
-/// strips on a side, the strips of tabbed containers, then the cells themselves. While a
-/// container is carried over the workspace wall all of this must go in front of the wall, like
-/// the carried windows do, or the wall's squares hide the strip and the cell and only the
-/// window shows.
+/// strips on a side, the strips of tabbed containers, then the cells themselves. Of the
+/// container being `carried`, which go in front of the workspace wall like its windows do, or
+/// of the others.
 fn container_cell_elements(
     renderer: &mut GlesRenderer,
     plan: &OverviewPlan,
+    carried: bool,
     origin: Point<i32, Logical>,
     blur: Option<config::Blur>,
     snapshot: Option<&WallpaperSnapshot>,
@@ -416,7 +416,11 @@ fn container_cell_elements(
     // Each strip with the windows under its tabs in front of it, so the windows of a container
     // behind do not cover the strip of the one in front. All in front of their cells and behind
     // the windows' labels.
-    for strip in &plan.tab_strips {
+    for strip in plan
+        .tab_strips
+        .iter()
+        .filter(|strip| strip.carried == carried)
+    {
         if strip.alpha <= 0.0 || private::hides_some_tabs() {
             continue;
         }
@@ -452,7 +456,7 @@ fn container_cell_elements(
         }
     }
 
-    cell_elements(renderer, plan, origin, blur, snapshot, out);
+    cell_elements(renderer, plan, carried, origin, blur, snapshot, out);
 }
 
 /// Thumbnails and highlight, front to back. `origin` is the monitor's top-left in the shared
@@ -514,39 +518,40 @@ pub fn overview_elements(
         .into_iter()
         .chain(plan.dragged_with.iter().copied())
         .collect();
-    // While a thumbnail is carried the others are hidden until it is dropped.
-    let carrying = plan.dragged.is_some();
     let order = front
         .iter()
         .copied()
-        .chain((0..plan.thumbs.len()).filter(|i| !carrying && !front.contains(i)));
-    let behind = plan.wall.as_ref().is_some_and(|wall| wall.behind);
-    let wall_at = if behind { usize::MAX } else { front.len() };
-    let mut cells_drawn = false;
+        .chain((0..plan.thumbs.len()).filter(|i| !front.contains(i)));
     for (n, i) in order.enumerate() {
-        if n == wall_at {
-            if carrying && !behind {
-                container_cell_elements(renderer, plan, origin, blur, snapshot, &mut out);
-                cells_drawn = true;
-            }
-            wall_elements(renderer, plan, origin, blur, snapshot, &mut out);
+        if n == front.len() {
+            carried_end(renderer, plan, origin, blur, snapshot, &mut out);
         }
         if plan.hidden_tabs.contains(&i) {
             continue;
         }
         let (window, thumb) = &plan.thumbs[i];
-        if plan.glass {
+        let stack_alpha = plan.stack_alpha(i);
+        if stack_alpha <= 0.01 {
+            continue;
+        }
+        if plan.glass && !plan.is_bare(i) {
             bar_elements(renderer, plan, i, origin, &mut out);
         } else {
             close_elements(renderer, plan, i, origin, &mut out);
             urgent_elements(renderer, plan, i, origin, &mut out);
-            badge_elements(renderer, plan, i, origin, &mut out);
+            if !plan.glass {
+                badge_elements(renderer, plan, i, origin, &mut out);
+            }
+        }
+        stack_card_elements(renderer, plan, i, origin, &mut out);
+        if card_share(plan, i) >= 0.99 {
+            continue;
         }
         // A window the desk leaves out behind the focused container fades with the overview.
         let alpha = if plan.behind_container.contains(&i) {
             plan.cell_alpha.clamp(0.0, 1.0)
         } else {
-            1.0
+            stack_alpha
         };
         let blur = plan.blur_windows.apply(blur, &app_id_of(window));
         if plan.glass {
@@ -555,42 +560,66 @@ pub fn overview_elements(
             thumb_elements_masked(
                 renderer, window, thumb, origin, blur, rounding, alpha, &mut out, snapshot,
             );
-            continue;
+        } else if let Some(clip) = plan.clips.get(i).copied().flatten() {
+            let rounding = thumb_rounding(renderer, clip, origin, plain_radius(plan, i).max(1));
+            thumb_elements_masked(
+                renderer, window, thumb, origin, blur, rounding, alpha, &mut out, snapshot,
+            );
+        } else {
+            thumb_elements_faded(
+                renderer,
+                window,
+                thumb,
+                origin,
+                blur,
+                plan.radius,
+                alpha,
+                &mut out,
+                snapshot,
+            );
         }
-        thumb_elements_faded(
-            renderer,
-            window,
-            thumb,
-            origin,
-            blur,
-            plan.radius,
-            alpha,
-            &mut out,
-            snapshot,
-        );
-    }
-    // Nothing came after the dragged thumbnail (or there are no thumbnails): the wall goes last.
-    if !behind && (carrying || plan.thumbs.len() <= wall_at) {
-        if carrying && !cells_drawn {
-            container_cell_elements(renderer, plan, origin, blur, snapshot, &mut out);
-            cells_drawn = true;
+        // Right behind it, in front of the rest of its stack.
+        if plan.selected == Some(i) {
+            selected_elements(renderer, plan, i, origin, &mut out);
         }
-        wall_elements(renderer, plan, origin, blur, snapshot, &mut out);
     }
-
-    // Behind the thumbnails, unless a container is carried in front of the wall: then these
-    // went in front of it already.
-    if !cells_drawn {
-        container_cell_elements(renderer, plan, origin, blur, snapshot, &mut out);
+    // Nothing came after the dragged thumbnail (or there are no thumbnails).
+    if plan.thumbs.len() <= front.len() {
+        carried_end(renderer, plan, origin, blur, snapshot, &mut out);
     }
+    caption_elements(renderer, plan, origin, &mut out);
+    container_cell_elements(renderer, plan, false, origin, blur, snapshot, &mut out);
 
-    // The highlight is pushed last so it's drawn behind: only its rim shows. It is a rounded
-    // outline following the thumbnail's corners (`radius` shrunk with the thumbnail, fullscreen
-    // windows are square), hollow so a translucent window shows no tint behind it.
+    highlight_elements(renderer, plan, false, origin, &mut out);
+    if let Some(stage) = &plan.stage {
+        wall_elements(renderer, plan, stage, origin, blur, snapshot, &mut out);
+    }
+    out
+}
+
+/// Corner radius of thumbnail `i` in the plain style: that of the window, shrunk with it.
+fn plain_radius(plan: &OverviewPlan, i: usize) -> i32 {
+    let (window, thumb) = &plan.thumbs[i];
+    if is_flush(window) {
+        0
+    } else {
+        (f64::from(plan.radius) * thumb.scale).round() as i32
+    }
+}
+
+/// What makes the `carried` thumbnails float in the glass style, or the others, and the outline of
+/// the container selected in the switcher.
+fn highlight_elements(
+    renderer: &mut GlesRenderer,
+    plan: &OverviewPlan,
+    carried: bool,
+    origin: Point<i32, Logical>,
+    out: &mut Vec<JffElement>,
+) {
     let (outline_width, outline_color) = plan.outline;
     if plan.glass {
-        glass_elements(renderer, plan, origin, &mut out);
-    } else if let Some(cell) = plan.selected_cell.filter(|_| outline_width > 0) {
+        glass_elements(renderer, plan, carried, origin, out);
+    } else if let Some(cell) = plan.selected_cell.filter(|_| outline_width > 0 && !carried) {
         let local = Rectangle::<i32, Logical>::new(
             (cell.0 - origin.x, cell.1 - origin.y).into(),
             (cell.2, cell.3).into(),
@@ -604,70 +633,205 @@ pub fn overview_elements(
         ) {
             out.push(JffElement::Ring(ring));
         }
-    } else if let Some((window, thumb)) = plan
-        .selected
-        .filter(|i| !carrying || front.contains(i))
-        .and_then(|i| plan.thumbs.get(i))
-        .filter(|_| outline_width > 0)
-    {
-        let radius = if is_flush(window) {
-            0
-        } else {
-            (f64::from(plan.radius) * thumb.scale).round() as i32
-        };
-        let thumb_rect = Rectangle::<i32, Logical>::new(
-            (thumb.pos.0 - origin.x, thumb.pos.1 - origin.y).into(),
-            (thumb.size.0, thumb.size.1).into(),
+    }
+}
+
+/// The outline of thumbnail `i`, the selected one.
+fn selected_elements(
+    renderer: &mut GlesRenderer,
+    plan: &OverviewPlan,
+    i: usize,
+    origin: Point<i32, Logical>,
+    out: &mut Vec<JffElement>,
+) {
+    let (outline_width, outline_color) = plan.outline;
+    if plan.glass {
+        glass_outline_elements(renderer, plan, i, origin, out);
+        return;
+    }
+    if outline_width <= 0 || plan.selected_cell.is_some() {
+        return;
+    }
+    // Pushed after the thumbnail so it's drawn behind: only its rim shows. It is a rounded
+    // outline following the thumbnail's corners (`radius` shrunk with the thumbnail, fullscreen
+    // windows are square), hollow so a translucent window shows no tint behind it.
+    let thumb = &plan.thumbs[i].1;
+    let radius = plain_radius(plan, i);
+    let thumb_rect = Rectangle::<i32, Logical>::new(
+        (thumb.pos.0 - origin.x, thumb.pos.1 - origin.y).into(),
+        (thumb.size.0, thumb.size.1).into(),
+    );
+    if let Some(ring) = ring_element(renderer, thumb_rect, outline_width, radius, outline_color) {
+        out.push(JffElement::Ring(ring));
+    } else {
+        // The outline shader is unavailable: a plain rectangle behind the thumbnail.
+        let geometry = Rectangle::<i32, Physical>::new(
+            (
+                thumb.pos.0 - origin.x - outline_width,
+                thumb.pos.1 - origin.y - outline_width,
+            )
+                .into(),
+            (
+                thumb.size.0 + 2 * outline_width,
+                thumb.size.1 + 2 * outline_width,
+            )
+                .into(),
         );
-        if let Some(ring) = ring_element(renderer, thumb_rect, outline_width, radius, outline_color)
-        {
-            out.push(JffElement::Ring(ring));
-        } else {
-            // The outline shader is unavailable: a plain rectangle behind the thumbnail.
-            let geometry = Rectangle::<i32, Physical>::new(
-                (
-                    thumb.pos.0 - origin.x - outline_width,
-                    thumb.pos.1 - origin.y - outline_width,
-                )
-                    .into(),
-                (
-                    thumb.size.0 + 2 * outline_width,
-                    thumb.size.1 + 2 * outline_width,
-                )
-                    .into(),
-            );
-            let [r, g, b, a] = outline_color;
-            out.push(JffElement::Solid(SolidColorRenderElement::new(
-                plan.highlight.clone(),
-                geometry,
-                CommitCounter::default(),
-                // Solid colours are premultiplied.
-                [r * a, g * a, b * a, a],
-                Kind::Unspecified,
-            )));
+        let [r, g, b, a] = outline_color;
+        out.push(JffElement::Solid(SolidColorRenderElement::new(
+            plan.highlight.clone(),
+            geometry,
+            CommitCounter::default(),
+            // Solid colours are premultiplied.
+            [r * a, g * a, b * a, a],
+            Kind::Unspecified,
+        )));
+    }
+}
+
+/// How much thumbnail `i` has turned into a plain card behind the front window of its stack.
+fn card_share(plan: &OverviewPlan, i: usize) -> f32 {
+    match plan.clips.get(i) {
+        Some(Some(_)) => plan.depths[i].clamp(0.0, 1.0),
+        _ => 0.0,
+    }
+}
+
+/// The card over thumbnail `i`: shrunk to a strip a few pixels tall a window is only noise.
+fn stack_card_elements(
+    renderer: &mut GlesRenderer,
+    plan: &OverviewPlan,
+    i: usize,
+    origin: Point<i32, Logical>,
+    out: &mut Vec<JffElement>,
+) {
+    let Some(clip) = plan.clips.get(i).copied().flatten() else {
+        return;
+    };
+    let radius = if plan.glass {
+        glass_radius(plan, &plan.thumbs[i].0)
+    } else {
+        plain_radius(plan, i)
+    };
+    let card = (plan.depths[i].ceil() as usize).clamp(1, plan.stack_cards.len()) - 1;
+    let alpha = card_share(plan, i) * plan.stack_alpha(i);
+    let color = &plan.stack_cards[card];
+    dim_elements(renderer, color, radius, &[clip], alpha, origin, out);
+}
+
+/// The captions below the apps and containers.
+fn caption_elements(
+    renderer: &mut GlesRenderer,
+    plan: &OverviewPlan,
+    origin: Point<i32, Logical>,
+    out: &mut Vec<JffElement>,
+) {
+    if plan.caption_alpha <= 0.01 {
+        return;
+    }
+    for caption in &plan.captions {
+        let at: Point<f64, Physical> = (
+            f64::from(caption.at.0 - origin.x),
+            f64::from(caption.at.1 - origin.y),
+        )
+            .into();
+        match MemoryRenderBufferRenderElement::from_buffer(
+            &mut *renderer,
+            at,
+            &caption.picture,
+            Some(plan.caption_alpha),
+            None,
+            None,
+            Kind::Unspecified,
+        ) {
+            Ok(element) => out.push(JffElement::Memory(element)),
+            Err(err) => tracing::warn!("error drawing a caption in the overview: {err:?}"),
         }
     }
-    if behind {
-        wall_elements(renderer, plan, origin, blur, snapshot, &mut out);
+}
+
+/// What goes between the carried thumbnail and the others: the rest of a carried container, the
+/// workspace wall, and what darkens the others.
+fn carried_end(
+    renderer: &mut GlesRenderer,
+    plan: &OverviewPlan,
+    origin: Point<i32, Logical>,
+    blur: Option<config::Blur>,
+    snapshot: Option<&WallpaperSnapshot>,
+    out: &mut Vec<JffElement>,
+) {
+    container_cell_elements(renderer, plan, true, origin, blur, snapshot, out);
+    if plan.dragged.is_some() {
+        highlight_elements(renderer, plan, true, origin, out);
     }
-    out
+    if let Some(wall) = &plan.wall {
+        wall_elements(renderer, plan, wall, origin, blur, snapshot, out);
+    }
+    if let (Some((_, carried)), Some(stage)) = (plan.badge_carry, &plan.stage) {
+        let alpha = CARRY_DIM_ALPHA * carried as f32 * plan.cell_alpha;
+        let shown = &stage.cells[..stage.cells.len().min(1)];
+        if let Some(dim) = &stage.dim {
+            dim_elements(renderer, dim, stage.radius, shown, alpha, origin, out);
+        }
+    }
+}
+
+/// Lay the pixel `dim` over `cells`, whose corners have `radius`.
+#[allow(clippy::too_many_arguments)]
+fn dim_elements(
+    renderer: &mut GlesRenderer,
+    dim: &MemoryRenderBuffer,
+    radius: i32,
+    cells: &[Rect],
+    alpha: f32,
+    origin: Point<i32, Logical>,
+    out: &mut Vec<JffElement>,
+) {
+    if alpha <= 0.0 {
+        return;
+    }
+    for cell in cells {
+        let local = Rectangle::<i32, Logical>::new(
+            (cell.0 - origin.x, cell.1 - origin.y).into(),
+            (cell.2, cell.3).into(),
+        );
+        let loc: Point<f64, Physical> = (f64::from(local.loc.x), f64::from(local.loc.y)).into();
+        match MemoryRenderBufferRenderElement::from_buffer(
+            &mut *renderer,
+            loc,
+            dim,
+            Some(alpha),
+            None,
+            Some((cell.2, cell.3).into()),
+            Kind::Unspecified,
+        ) {
+            Ok(element) => out.push(match Rounding::new(renderer, local, radius) {
+                Some(mask) => mask.wrap_memory(element),
+                None => JffElement::Memory(element),
+            }),
+            Err(err) => tracing::warn!("error darkening a workspace: {err:?}"),
+        }
+    }
 }
 
 /// How much the title bars show. They come last and go first: near the desk's size they are blown
 /// up and lie over the windows above them.
-fn bar_alpha(plan: &OverviewPlan) -> f32 {
+pub(super) fn bar_alpha(plan: &OverviewPlan) -> f32 {
     ((plan.cell_alpha - 0.7) / 0.3).clamp(0.0, 1.0)
 }
 
 /// Thumbnail `i` with its title bar. While the bar fades it counts for as much as it shows, so the
 /// corners of the window turn square under it bit by bit.
 fn glass_rect(plan: &OverviewPlan, i: usize) -> Rect {
-    let shown = bar_alpha(plan);
+    let shown = bar_alpha(plan) * (1.0 - card_share(plan, i));
     let bar = plan
         .bars
         .get(i)
         .map_or(0, |bar| (bar.height as f32 * shown).round() as i32);
-    overview::with_bar(plan.thumbs[i].1, bar).rect()
+    match plan.clips.get(i).copied().flatten() {
+        Some((x, y, w, h)) => (x, y - bar, w, h + bar),
+        None => overview::with_bar(plan.thumbs[i].1, bar).rect(),
+    }
 }
 
 /// Push the title bar of thumbnail `i`, right on top of it.
@@ -693,7 +857,7 @@ fn bar_elements(
         &mut *renderer,
         corner.to_f64(),
         picture,
-        Some(bar_alpha(plan)),
+        Some(bar_alpha(plan) * (1.0 - card_share(plan, i))),
         None,
         None,
         Kind::Unspecified,
@@ -715,11 +879,22 @@ fn glass_radius(plan: &OverviewPlan, window: &Window) -> i32 {
     }
 }
 
-/// What makes the windows of the glass style float: the outline and the rim of the selected one,
-/// then the shadows of all of them, so no shadow falls on a neighbour.
-fn glass_elements(
+/// Where the light and the shadow of thumbnail `i` go in the glass style, and its corner radius.
+fn glass_place(
+    plan: &OverviewPlan,
+    i: usize,
+    origin: Point<i32, Logical>,
+) -> (Rectangle<i32, Logical>, i32) {
+    let (x, y, w, h) = glass_rect(plan, i);
+    let rect = Rectangle::new((x - origin.x, y - origin.y).into(), (w, h).into());
+    (rect, glass_radius(plan, &plan.thumbs[i].0))
+}
+
+/// The outline of the selected window of the glass style, `i`, and the rim around it.
+fn glass_outline_elements(
     renderer: &mut GlesRenderer,
     plan: &OverviewPlan,
+    i: usize,
     origin: Point<i32, Logical>,
     out: &mut Vec<JffElement>,
 ) {
@@ -728,44 +903,50 @@ fn glass_elements(
         return;
     }
     let faded = |[r, g, b, a]: [f32; 4]| [r, g, b, a * shown];
-    let place = |i: usize| {
-        let (x, y, w, h) = glass_rect(plan, i);
-        let rect =
-            Rectangle::<i32, Logical>::new((x - origin.x, y - origin.y).into(), (w, h).into());
-        (rect, glass_radius(plan, &plan.thumbs[i].0))
-    };
-    // While a thumbnail is carried the others are hidden.
-    let drawn = |i: usize| {
-        !plan.hidden_tabs.contains(&i)
-            && (plan.dragged.is_none() || plan.dragged == Some(i) || plan.dragged_with.contains(&i))
-    };
     let (width, color) = plan.outline;
-    if let Some(i) = plan.selected.filter(|i| drawn(*i)) {
-        let (rect, radius) = place(i);
-        let still = RingMotion::default();
-        if width > 0 {
-            out.extend(
-                soft_ring(renderer, rect, width, radius, faded(color), still).map(JffElement::Ring),
-            );
-        }
-        let around = layout::grow((rect.loc.x, rect.loc.y, rect.size.w, rect.size.h), width);
-        let around = Rectangle::new((around.0, around.1).into(), (around.2, around.3).into());
-        let corner = if radius > 0 { radius + width } else { 0 };
+    let (rect, radius) = glass_place(plan, i, origin);
+    let still = RingMotion::default();
+    if width > 0 {
         out.extend(
-            soft_ring(
-                renderer,
-                around,
-                GLASS_RIM_WIDTH,
-                corner,
-                faded(GLASS_RIM),
-                still,
-            )
-            .map(JffElement::Ring),
+            soft_ring(renderer, rect, width, radius, faded(color), still).map(JffElement::Ring),
         );
     }
+    let around = layout::grow((rect.loc.x, rect.loc.y, rect.size.w, rect.size.h), width);
+    let around = Rectangle::new((around.0, around.1).into(), (around.2, around.3).into());
+    let corner = if radius > 0 { radius + width } else { 0 };
+    out.extend(
+        soft_ring(
+            renderer,
+            around,
+            GLASS_RIM_WIDTH,
+            corner,
+            faded(GLASS_RIM),
+            still,
+        )
+        .map(JffElement::Ring),
+    );
+}
+
+/// The shadows of the windows of the glass style. After all of the windows, so none falls on a
+/// neighbour.
+fn glass_elements(
+    renderer: &mut GlesRenderer,
+    plan: &OverviewPlan,
+    carried: bool,
+    origin: Point<i32, Logical>,
+    out: &mut Vec<JffElement>,
+) {
+    let shown = plan.cell_alpha.clamp(0.0, 1.0);
+    if shown <= 0.01 {
+        return;
+    }
+    let drawn = |i: usize| !plan.hidden_tabs.contains(&i) && plan.is_carried(i) == carried;
     for i in (0..plan.thumbs.len()).filter(|i| drawn(*i)) {
-        let (rect, radius) = place(i);
-        out.extend(floating_shadow(renderer, rect, radius, shown));
+        let alpha = shown * plan.stack_alpha(i);
+        if alpha > 0.01 {
+            let (rect, radius) = glass_place(plan, i, origin);
+            out.extend(floating_shadow(renderer, rect, radius, alpha));
+        }
     }
 }
 
@@ -870,6 +1051,7 @@ fn floating_shadow(
 pub(super) fn cell_elements(
     renderer: &mut GlesRenderer,
     plan: &OverviewPlan,
+    carried: bool,
     origin: Point<i32, Logical>,
     blur: Option<config::Blur>,
     snapshot: Option<&WallpaperSnapshot>,
@@ -880,7 +1062,7 @@ pub(super) fn cell_elements(
     }
     let alpha = plan.cell_alpha.clamp(0.0, 1.0);
     let radius = plan.cell_radius;
-    for cell in &plan.cells {
+    for cell in plan.cells.iter().filter(|cell| cell.carried == carried) {
         let local = Rectangle::<i32, Logical>::new(
             (cell.rect.0 - origin.x, cell.rect.1 - origin.y).into(),
             (cell.rect.2, cell.rect.3).into(),
@@ -963,18 +1145,16 @@ pub(super) fn cell_elements(
 }
 
 /// The squares of the workspace wall: the outline of the hovered one (and of the shown
-/// workspace's) in front, the fills behind. Nothing without a wall in the plan.
+/// workspace's) in front, the fills behind. Also the frames of the stage.
 pub(super) fn wall_elements(
     renderer: &mut GlesRenderer,
     plan: &OverviewPlan,
+    wall: &WallPlan,
     origin: Point<i32, Logical>,
     blur: Option<config::Blur>,
     snapshot: Option<&WallpaperSnapshot>,
     out: &mut Vec<JffElement>,
 ) {
-    let Some(wall) = &plan.wall else {
-        return;
-    };
     let radius = wall.radius;
     let (border_width, border_color) = plan.wall_border;
     for (i, cell) in wall.cells.iter().enumerate() {
@@ -1059,29 +1239,9 @@ pub(super) fn wall_elements(
             None,
         );
     }
+    let alpha = STAGE_DIM_ALPHA * plan.cell_alpha;
     if let Some(dim) = &wall.dim {
-        for cell in &wall.cells {
-            let local = Rectangle::<i32, Logical>::new(
-                (cell.0 - origin.x, cell.1 - origin.y).into(),
-                (cell.2, cell.3).into(),
-            );
-            let loc: Point<f64, Physical> = (f64::from(local.loc.x), f64::from(local.loc.y)).into();
-            match MemoryRenderBufferRenderElement::from_buffer(
-                &mut *renderer,
-                loc,
-                dim,
-                Some(STAGE_DIM_ALPHA * plan.cell_alpha),
-                None,
-                Some((cell.2, cell.3).into()),
-                Kind::Unspecified,
-            ) {
-                Ok(element) => out.push(match Rounding::new(renderer, local, wall.radius) {
-                    Some(mask) => mask.wrap_memory(element),
-                    None => JffElement::Memory(element),
-                }),
-                Err(err) => tracing::warn!("error darkening a workspace: {err:?}"),
-            }
-        }
+        dim_elements(renderer, dim, wall.radius, &wall.cells, alpha, origin, out);
     }
     // A wall of drag squares blurs what is behind each square and shows no wallpaper in it. The
     // frames of the stage keep their wallpaper as it is and the blur goes around them instead.
@@ -1178,7 +1338,7 @@ pub(super) fn wall_elements(
             Kind::Unspecified,
         )));
     }
-    if !backdrop_done {
+    if wall.behind && !backdrop_done {
         backdrop_element(plan, origin, out);
     }
 }
@@ -1193,7 +1353,7 @@ pub(super) fn backdrop_element(
     let Some(([r, g, b, a], id)) = &plan.backdrop else {
         return;
     };
-    if !plan.wall.as_ref().is_some_and(|wall| wall.behind) {
+    if plan.stage.is_none() {
         return;
     }
     let a = a * plan.cell_alpha.clamp(0.0, 1.0);

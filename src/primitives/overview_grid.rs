@@ -42,6 +42,12 @@ pub enum Dir {
 /// screen (within 10% of the best), the grid whose shape is closest to the area's wins. Rows
 /// that aren't full (the last one) are centered as a whole. One entry per size, in order.
 pub fn arrange(sizes: &[Size], area: Rect, gap: i32) -> Vec<Thumb> {
+    arrange_with(sizes, &[], area, gap)
+}
+
+/// [`arrange`] with room kept free above and below each window for what is written there, in
+/// pixels that don't shrink: one entry of `extra` per size, none for the ones past its end.
+pub fn arrange_with(sizes: &[Size], extra: &[(i32, i32)], area: Rect, gap: i32) -> Vec<Thumb> {
     let n = sizes.len();
     if n == 0 {
         return Vec::new();
@@ -52,7 +58,7 @@ pub fn arrange(sizes: &[Size], area: Rect, gap: i32) -> Vec<Thumb> {
     // (window area on screen, how far the grid's shape is from the area's, the thumbnails)
     let mut candidates: Vec<(f64, f64, Vec<Thumb>)> = Vec::new();
     for cols in 1..=n {
-        let thumbs = grid(&sizes, area, gap, cols);
+        let thumbs = grid(&sizes, extra, area, gap, cols);
         let covered: f64 = thumbs
             .iter()
             .map(|t| t.size.0 as f64 * t.size.1 as f64)
@@ -77,7 +83,7 @@ pub fn arrange(sizes: &[Size], area: Rect, gap: i32) -> Vec<Thumb> {
 const NEARLY_AS_MUCH: f64 = 0.9;
 
 /// The grid with exactly `cols` columns.
-fn grid(sizes: &[Size], area: Rect, gap: i32, cols: usize) -> Vec<Thumb> {
+fn grid(sizes: &[Size], extra: &[(i32, i32)], area: Rect, gap: i32, cols: usize) -> Vec<Thumb> {
     let n = sizes.len();
     let rows = n.div_ceil(cols);
     let gap_f = gap as f64;
@@ -100,11 +106,14 @@ fn grid(sizes: &[Size], area: Rect, gap: i32, cols: usize) -> Vec<Thumb> {
             let cell_x = row_x + col as f64 * (cell_w + gap_f);
             let cell_y = area.1 as f64 + row as f64 * (cell_h + gap_f);
 
-            let scale = (cell_w / w as f64).min(cell_h / h as f64).min(1.0);
+            let (above, below) = extra.get(i).copied().unwrap_or_default();
+            let (above, below) = (f64::from(above), f64::from(below));
+            let room_h = (cell_h - above - below).max(1.0);
+            let scale = (cell_w / w as f64).min(room_h / h as f64).min(1.0);
             let tw = (w as f64 * scale).round().max(1.0);
             let th = (h as f64 * scale).round().max(1.0);
             let x = cell_x + (cell_w - tw) / 2.0;
-            let y = cell_y + (cell_h - th) / 2.0;
+            let y = cell_y + above + (room_h - th) / 2.0;
             Thumb {
                 pos: (x.round() as i32, y.round() as i32),
                 size: (tw as i32, th as i32),
@@ -187,6 +196,60 @@ pub fn framed(slot: Thumb, pad: i32, bar: i32) -> Thumb {
         size,
         scale: slot.scale * ratio,
     }
+}
+
+/// How many windows of a stack stick out behind the front one.
+pub const STACK_SHOWN: usize = 2;
+
+/// The place of window `depth` of a stack whose front window is at `front`: its top edge `step` px
+/// above that of the one before it and a bit narrower, like a deck of cards seen from the front.
+/// The ones past [`STACK_SHOWN`] are right behind the last that sticks out.
+pub fn stack_rect(front: Rect, depth: usize, step: i32) -> Rect {
+    let depth = depth.min(STACK_SHOWN) as i32;
+    let side = front.2 * 7 * depth / 200;
+    let up = step * depth;
+    // It ends inside the front one, whose corners would show it otherwise.
+    let h = if depth == 0 {
+        front.3
+    } else {
+        (front.3 * 9 / 10 + up).max(1)
+    };
+    (front.0 + side, front.1 - up, (front.2 - 2 * side).max(1), h)
+}
+
+/// A window of real `size` shrunk to cover all of `rect`, whatever its shape: what is outside has
+/// to be cut off.
+pub fn cover(size: Size, rect: Rect) -> Thumb {
+    let (w, h) = (f64::from(size.0.max(1)), f64::from(size.1.max(1)));
+    let scale = (f64::from(rect.2) / w).max(f64::from(rect.3) / h);
+    Thumb {
+        pos: (rect.0, rect.1),
+        size: (
+            ((w * scale).round() as i32).max(1),
+            ((h * scale).round() as i32).max(1),
+        ),
+        scale,
+    }
+}
+
+/// What a container without a name is called: its apps in order, with how many windows when there
+/// are more ("Firefox + 3 kitty").
+pub fn app_list(apps: &[String]) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for app in apps {
+        match counts.iter_mut().find(|(name, _)| name == app) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((app, 1)),
+        }
+    }
+    let parts: Vec<String> = counts
+        .into_iter()
+        .map(|(name, count)| match count {
+            1 => name.to_owned(),
+            _ => format!("{count} {name}"),
+        })
+        .collect();
+    parts.join(" + ")
 }
 
 /// Room in a [`tab_column`]: `desk` px on the desk, which shrink with the window, and `outlines`
@@ -677,6 +740,17 @@ pub fn lerp_thumb(from: Thumb, to: Thumb, t: f64) -> Thumb {
     }
 }
 
+/// [`lerp_thumb`] for a plain rectangle.
+pub fn lerp_rect(from: Rect, to: Rect, t: f64) -> Rect {
+    let mix = |a: i32, b: i32| lerp(a.into(), b.into(), t).round() as i32;
+    (
+        mix(from.0, to.0),
+        mix(from.1, to.1),
+        mix(from.2, to.2),
+        mix(from.3, to.3),
+    )
+}
+
 /// Thumbnails whose short side is under this get no app icon: it would cover them.
 pub const BADGE_MIN_THUMB: i32 = 72;
 /// Smallest and biggest side of an app icon badge, in pixels.
@@ -742,5 +816,46 @@ mod arrange_tests {
         let thumbs = arrange(&[(1920, 1020), (1920, 1020)], (0, 0, 1477, 810), 24);
         assert_eq!(thumbs[0].pos.1, thumbs[1].pos.1);
         assert!(thumbs[0].pos.0 < thumbs[1].pos.0);
+    }
+
+    #[test]
+    fn room_for_a_caption_only_costs_height_that_is_needed() {
+        let sizes = [(1920, 1040), (1920, 1040)];
+        let area = (0, 0, 1480, 810);
+        // Side by side the width is what limits them, there is height to spare.
+        let plain = arrange(&sizes, area, 24);
+        let captioned = arrange_with(&sizes, &[(12, 60), (0, 60)], area, 24);
+        assert_eq!(plain[0].size, captioned[0].size);
+        // One alone is limited by the height, and stays clear of the room.
+        let one = arrange_with(&sizes[..1], &[(12, 60)], area, 24)[0].rect();
+        assert!(one.1 >= 12 && one.1 + one.3 <= 750);
+    }
+
+    #[test]
+    fn a_stack_sticks_out_at_the_top_and_stops() {
+        let front = (10, 100, 200, 120);
+        assert_eq!(stack_rect(front, 0, 14), front);
+        let (one, two) = (stack_rect(front, 1, 14), stack_rect(front, 2, 14));
+        assert_eq!((one.1, two.1), (86, 72));
+        assert!(two.0 > one.0 && one.0 > front.0);
+        for (x, y, w, h) in [one, two] {
+            assert!(x + w < 210 && y + h < 220);
+        }
+        assert_eq!(stack_rect(front, 7, 14), two);
+    }
+
+    #[test]
+    fn a_container_without_a_name_is_its_apps() {
+        let apps = ["Firefox", "kitty", "kitty", "kitty"].map(String::from);
+        assert_eq!(app_list(&apps), "Firefox + 3 kitty");
+        assert_eq!(app_list(&apps[..1]), "Firefox");
+    }
+
+    #[test]
+    fn a_covering_window_leaves_no_gap() {
+        for size in [(1920, 1080), (500, 1400), (300, 40)] {
+            let thumb = cover(size, (0, 0, 320, 200));
+            assert!(thumb.size.0 >= 320 && thumb.size.1 >= 200);
+        }
     }
 }

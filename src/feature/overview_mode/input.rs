@@ -72,10 +72,12 @@ impl JffState {
         let selected = ov.selected.clone()?;
         let glass = ov.glass();
         let slots = self.overview_slots();
-        if glass {
+        let bare = self.overview_bare();
+        if glass && !bare.contains(&selected) {
             // Every title bar has one.
             return slots
                 .into_iter()
+                .filter(|(window, _)| !bare.contains(window))
                 .filter(|(_, thumb)| {
                     let rect = overview::bar_close_rect(thumb.rect(), GLASS_BAR);
                     layout::contains(rect, (p.x, p.y))
@@ -94,7 +96,12 @@ impl JffState {
 
     /// The window whose thumbnail is under `p`.
     pub(super) fn overview_hit(&self, p: Point<f64, Logical>) -> Option<Window> {
-        let slots = self.overview_slots();
+        if let Some(front) = self.overview_stack_at(p) {
+            return Some(front);
+        }
+        let bare = self.overview_bare();
+        let mut slots = self.overview_slots();
+        slots.retain(|(window, _)| !bare.contains(window));
         let bar = if self.overview.as_ref().is_some_and(Overview::glass) {
             GLASS_BAR
         } else {
@@ -132,7 +139,13 @@ impl JffState {
         let groups = self.overview_groups();
         self.overview_cells(&groups)
             .into_iter()
-            .find(|(_, cell)| layout::contains(cell.rect(), (p.x, p.y)))
+            .find(|(_, cell)| {
+                let rect = match self.overview.as_ref().is_some_and(Overview::captioned) {
+                    true => stacks::captioned(cell.rect()),
+                    false => cell.rect(),
+                };
+                layout::contains(rect, (p.x, p.y))
+            })
             .map(|(g, _)| groups[g].focused.clone())
     }
 
@@ -260,6 +273,8 @@ impl JffState {
             Some((id, cell)) => (overview::anchor_in(&cell, (from.x, from.y)), Some(id)),
             None => (overview::anchor_in(thumb, (from.x, from.y)), None),
         };
+        let mut stack = self.overview_stack_of(&window);
+        stack.retain(|w| *w != window);
         let Some(ov) = self.overview.as_mut() else {
             return false;
         };
@@ -269,6 +284,7 @@ impl JffState {
             window,
             anchor,
             container,
+            stack,
         });
         true
     }
@@ -291,6 +307,10 @@ impl JffState {
         // with `follow-window` (the default) that workspace is shown, with the window focused.
         let cells = self.wall_cells();
         if let Some(workspace) = overview::wall_hit(&cells, (at.x, at.y)) {
+            // Back to front, so the stack is in the same order there.
+            for window in drag.stack.iter().rev() {
+                self.send_to_workspace(window, workspace);
+            }
             self.send_to_workspace(&drag.window, workspace);
             if self
                 .config
@@ -315,13 +335,38 @@ impl JffState {
             }
             return;
         }
+        let Some(target) = target else {
+            return;
+        };
+        // Back to front, each a bit further down than the one behind it.
+        for (n, window) in drag.stack.iter().enumerate().rev() {
+            let up = (n + 1) as f64 * STACK_DROP_STEP;
+            self.drop_on_monitor(window, drag.anchor, (at.x - up, at.y - up), source, target);
+        }
+        self.drop_on_monitor(&drag.window, drag.anchor, (at.x, at.y), source, target);
+        // Let go over a container of the other monitor: the windows join it, the same as
+        // after dragging one there on the desktop, and do not just float on top. Does
+        // nothing (and returns false) when there is no container under the pointer, the
+        // window is in a container already or is snapped/fullscreen, or the setting is off.
+        for window in std::iter::once(&drag.window).chain(&drag.stack) {
+            self.drop_into_container(window, at);
+        }
+    }
+
+    /// Put `window` on the monitor at `target`, held at `anchor` by the pointer at `at`.
+    fn drop_on_monitor(
+        &mut self,
+        window: &Window,
+        anchor: (f64, f64),
+        at: (f64, f64),
+        source: Rect,
+        target: Rect,
+    ) {
         let moving = self
             .desk
-            .find_by(|w| *w == drag.window)
+            .find_by(|w| w == window)
             .map(|entry| (entry.window.geometry().size, entry.restore));
-
-        if let (Some(target), Some((size, restore))) = (target, moving) {
-            let window = drag.window;
+        if let Some((size, restore)) = moving {
             let pos = if restore.is_some() {
                 // Maximized / fullscreen windows get fitted to the monitor right after, they
                 // only need to end up on the right one.
@@ -330,14 +375,14 @@ impl JffState {
                     target.1 + (target.3 - size.h) / 2,
                 )
             } else {
-                overview::drop_pos(drag.anchor, (at.x, at.y), (size.w, size.h), target)
+                overview::drop_pos(anchor, at, (size.w, size.h), target)
             };
-            let before = self.desk.pos_of(|w| *w == window);
-            self.desk.set_pos_where(|w| *w == window, pos);
-            self.desk.raise_where(|w| *w == window);
+            let before = self.desk.pos_of(|w| w == window);
+            self.desk.set_pos_where(|w| w == window, pos);
+            self.desk.raise_where(|w| w == window);
             // A floating member of a zone takes its zone along.
             if let (None, Some(before)) = (restore, before) {
-                self.zones_carry(&window, before);
+                self.zones_carry(window, before);
             }
             if let Some((restore_pos, restore_size)) = restore {
                 let carried = (
@@ -345,16 +390,11 @@ impl JffState {
                     restore_pos.1 + target.1 - source.1,
                 );
                 self.desk.set_restore_pos_where(
-                    |w| *w == window,
+                    |w| w == window,
                     layout::fit_into(carried, restore_size, target),
                 );
                 self.relayout_outputs();
             }
-            // Let go over a container of the other monitor: the window joins it, the same as
-            // after dragging it there on the desktop, and does not just float on top. Does
-            // nothing (and returns false) when there is no container under the pointer, the
-            // window is in a container already or is snapped/fullscreen, or the setting is off.
-            self.drop_into_container(&window, at);
         }
     }
 
@@ -495,7 +535,7 @@ impl JffState {
                     self.overview_hit(at)
                 };
                 match hit {
-                    Some(window) if button == BTN_LEFT => self.end_overview(Some(window)),
+                    Some(window) if button == BTN_LEFT => self.pick_window(window),
                     Some(window) if button == BTN_MIDDLE => {
                         if let Some(toplevel) = window.toplevel().cloned() {
                             self.request_close(&toplevel);
@@ -505,10 +545,15 @@ impl JffState {
                         // On to the next workspace, the last one wraps around to the first.
                         let count = self.workspace_count().max(1);
                         if let Some(from) = self.desk.workspace_of(|w| *w == window) {
-                            self.send_to_workspace(&window, (from + 1) % count);
+                            let mut stack = self.overview_stack_of(&window);
+                            stack.retain(|w| *w != window);
+                            for window in stack.iter().rev().chain([&window]) {
+                                self.send_to_workspace(window, (from + 1) % count);
+                            }
                         }
                     }
                     Some(_) => {}
+                    None if self.close_stack() => {}
                     None => self.end_overview(None),
                 }
             }
@@ -518,14 +563,14 @@ impl JffState {
     /// Carry out a key pressed while the overview is open.
     pub fn handle_overview_key(&mut self, key: OverviewKey) {
         match key {
-            // Escape first empties the search, then closes.
+            // Escape first empties the search, then closes the open stack, then leaves.
             OverviewKey::Cancel => {
                 if self.overview.as_ref().is_some_and(|ov| ov.search.active()) {
                     self.edit_query(|query| {
                         query.clear();
                         true
                     });
-                } else {
+                } else if !self.close_stack() {
                     self.end_overview(None);
                 }
             }
@@ -557,8 +602,10 @@ impl JffState {
         {
             return;
         }
-        let selected = self.overview.as_ref().and_then(|ov| ov.selected.clone());
-        self.end_overview(selected);
+        match self.overview.as_ref().and_then(|ov| ov.selected.clone()) {
+            Some(window) => self.pick_window(window),
+            None => self.end_overview(None),
+        }
     }
 
     pub(super) fn launch_app(&mut self, entry: &DesktopEntry) {
@@ -753,7 +800,10 @@ impl JffState {
     /// Move the selection to whatever `pick` returns, given the thumbnails and the current
     /// index.
     pub(super) fn select_with(&mut self, pick: impl FnOnce(&[Thumb], usize) -> Option<usize>) {
-        let slots = self.overview_slots();
+        let mut slots = self.overview_slots();
+        // A stack is one stop: its front window.
+        let behind = self.overview_behind();
+        slots.retain(|(window, _)| !behind.contains(window));
         if slots.is_empty() {
             return;
         }

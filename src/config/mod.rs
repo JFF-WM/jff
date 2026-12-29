@@ -1235,7 +1235,7 @@ pub const DEFAULT_CONTAINER_FONT_COLOR: [f32; 4] = [0.95, 0.95, 0.97, 1.0];
 /// `container-border-width` (px, 0 for none) and `container-border-color` draw the border of the
 /// cell, `container-radius` (px) rounds the corners of its border, fill and blur together, left
 /// out it is half of the windows' `radius`. `container-font-color` (same colour syntax) is the
-/// colour of the name written on the cell. `border` (px, 0 for none) and `border-color` draw the
+/// colour of the name written on the cell, in the switcher. `border` (px, 0 for none) and `border-color` draw the
 /// border around the squares of the workspaces the overview shows, the frames of the stage and
 /// the workspace wall's squares, left out the colour is a translucent light grey. The square the
 /// pointer is over keeps the `selection-*` outline. `backdrop-color` (same colour syntax) fills
