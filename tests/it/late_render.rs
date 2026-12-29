@@ -98,3 +98,46 @@ fn a_heavier_scene_costs_one_late_frame() {
     }
     assert_eq!(missed, 1);
 }
+
+/// Frames of a 165 Hz monitor, `misses` tells whether a held one comes late. Returns how many
+/// were held and how many of them were late.
+fn run_165(late: &mut LateRender, frames: u64, misses: impl Fn(u64) -> bool) -> (u32, u32) {
+    let (mut held, mut missed) = (0, 0);
+    for n in 0..frames {
+        let cycle = Cycle {
+            last_vblank: us(1_000_000 + n * 6060),
+            refresh: us(6060),
+            blank: us(230),
+        };
+        if late.start_at(cycle, cycle.last_vblank + us(50)).is_some() {
+            held += 1;
+            missed += u32::from(misses(n));
+            late.note_held(misses(n));
+        } else {
+            late.note_plain();
+        }
+        late.note_cost(us(700));
+    }
+    (held, missed)
+}
+
+#[test]
+fn waits_again_after_a_bad_start_on_a_fast_monitor() {
+    let mut late = measured(us(700));
+    for _ in 0..4 {
+        late.note_held(true);
+    }
+    // Too much room to wait at all at first, back within two minutes.
+    assert_eq!(run_165(&mut late, 1000, |_| false).0, 0);
+    run_165(&mut late, 165 * 120, |_| false);
+    assert_eq!(run_165(&mut late, 1000, |_| false).0, 1000);
+}
+
+#[test]
+fn a_monitor_that_always_misses_is_seldom_tried() {
+    let mut late = measured(us(700));
+    let hour = 165 * 3600;
+    run_165(&mut late, hour, |_| true);
+    let (_, missed) = run_165(&mut late, hour, |_| true);
+    assert!(missed <= 30, "{missed} late frames in an hour");
+}
