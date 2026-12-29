@@ -157,8 +157,10 @@ const STACK_DROP_STEP: f64 = 32.0;
 pub enum OverviewKey {
     /// Leave and restore the previous focus.
     Cancel,
-    /// Leave and focus the selected window.
+    /// Leave and focus the selected window, or that of the selected app.
     Select,
+    /// Leave and start the selected app again, or that of the selected window.
+    SelectNew,
     Move(Dir),
     /// Slide to the workspace on the left (`-1`) or right (`1`).
     Workspace(i32),
@@ -198,6 +200,16 @@ pub fn overview_key(sym: Keysym) -> Option<OverviewKey> {
         Some(OverviewKey::Backspace)
     } else {
         None
+    }
+}
+
+impl OverviewKey {
+    /// The key with Ctrl held or not: Ctrl+Enter opens another window.
+    pub fn with_ctrl(self, ctrl: bool) -> Self {
+        match self {
+            Self::Select if ctrl => Self::SelectNew,
+            key => key,
+        }
     }
 }
 
@@ -258,6 +270,8 @@ struct Search {
     /// The painted search box and app list, and what they were painted for.
     box_paint: Option<(u64, MemoryRenderBuffer)>,
     list_paint: Option<(u64, MemoryRenderBuffer)>,
+    /// The entry each app id belongs to, for this version of `entries`.
+    entry_of: (u64, HashMap<String, Option<usize>>),
 }
 
 impl Search {
@@ -265,6 +279,7 @@ impl Search {
         Self {
             query: Query::default(),
             entries,
+            entry_of: (version, HashMap::new()),
             version,
             apps: Vec::new(),
             app_selected: None,

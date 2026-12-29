@@ -984,6 +984,7 @@ impl JffState {
             background: style.search_background_color,
             font: style.search_font_color,
         };
+        let open_apps = self.open_apps();
         let ov = self.overview.as_mut().filter(|ov| ov.switcher.is_none())?;
         let alpha = ov.progress() as f32;
         let layout = search_layout(ov);
@@ -1020,8 +1021,9 @@ impl JffState {
                     .search
                     .apps
                     .iter()
-                    .filter_map(|&i| ov.search.entries.get(i))
-                    .map(|entry| Row {
+                    .filter_map(|&i| Some((i, ov.search.entries.get(i)?)))
+                    .map(|(i, entry)| Row {
+                        open: open_apps.contains(&i),
                         name: entry.name.clone(),
                         detail: entry.generic_name.clone(),
                         icon: crate::feature::app_icons::icon_for(&entry.icon),

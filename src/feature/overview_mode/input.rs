@@ -411,7 +411,7 @@ impl JffState {
     }
 
     /// Button event while the overview is open. A click counts on release, so nothing of it is
-    /// left over for the window that gets focused: left selects, middle closes, right sends the
+    /// left over for the window that gets focused: left selects, middle closes (or starts another one of an app of the list), right sends the
     /// window to the next workspace (the last wraps around to the first) or, on a tab, takes it
     /// out of its container, any button on empty
     /// space (or on another monitor) cancels. Left-drag on a thumbnail drags it, dropped on
@@ -533,6 +533,13 @@ impl JffState {
                         return;
                     }
                 }
+                if button == BTN_MIDDLE {
+                    if let Some(row) = self.overview_app_at(pointer.current_location()) {
+                        self.set_pick(Pick::App(row));
+                        self.select_new();
+                        return;
+                    }
+                }
                 if button == BTN_LEFT {
                     if let Some(steps) = self.overview_peek_at(pointer.current_location()) {
                         self.overview_navigate(steps);
@@ -594,6 +601,7 @@ impl JffState {
                 }
             }
             OverviewKey::Select => self.select_result(),
+            OverviewKey::SelectNew => self.select_new(),
             OverviewKey::Move(dir) => self.move_selection(dir),
             OverviewKey::Workspace(steps) => self.overview_navigate(steps),
             OverviewKey::Cycle { backwards } => self.cycle_selection(backwards),
@@ -602,14 +610,18 @@ impl JffState {
         }
     }
 
-    /// Enter: start the selected app, or leave and focus the selected window. With text typed
-    /// and nothing found it does nothing.
+    /// Enter: go to the window of the selected app or start it, or leave and focus the selected
+    /// window. With text typed and nothing found it does nothing.
     pub(super) fn select_result(&mut self) {
         let app = self
             .overview
             .as_ref()
             .and_then(|ov| ov.search.selected_entry());
         if let Some(entry) = app {
+            if let Some(window) = self.window_of_selected_app() {
+                self.pick_window(window);
+                return;
+            }
             self.launch_app(&entry);
             self.end_overview(None);
             return;

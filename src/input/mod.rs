@@ -620,6 +620,7 @@ impl JffState {
                             _ => {
                                 let sym = handle.modified_sym();
                                 overview_key(sym)
+                                    .map(|key| key.with_ctrl(mods.ctrl))
                                     .or_else(|| {
                                         typed_char(sym, mods.ctrl, mods.alt, mods.logo)
                                             .map(OverviewKey::Type)

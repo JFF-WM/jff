@@ -18,6 +18,9 @@ fn overview_keys() {
         Some(OverviewKey::Move(Dir::Left))
     );
     assert_eq!(overview_key(Keysym::a), None);
+    assert_eq!(OverviewKey::Select.with_ctrl(true), OverviewKey::SelectNew);
+    assert_eq!(OverviewKey::Select.with_ctrl(false), OverviewKey::Select);
+    assert_eq!(OverviewKey::Cancel.with_ctrl(true), OverviewKey::Cancel);
 }
 
 #[test]

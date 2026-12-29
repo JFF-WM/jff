@@ -40,6 +40,8 @@ const LIST_RADIUS: i32 = 26;
 const TILE_RADIUS: i32 = 16;
 /// Space from the top of a tile to its icon.
 const ICON_TOP: i32 = 12;
+/// From the bottom of a tile to the middle of the dot of an open app.
+const OPEN_DOT: i32 = 10;
 
 /// How much of the fill's opacity a translucent panel keeps.
 const TRANSLUCENT_FILL: f32 = 0.45;
@@ -155,6 +157,8 @@ pub struct Row {
     pub detail: String,
     /// The app's icon, `None` for the lettered badge.
     pub icon: Option<Arc<Icon>>,
+    /// It has a window open.
+    pub open: bool,
 }
 
 fn new_canvas(width: i32, height: i32) -> (Vec<Pixel>, i32, i32) {
@@ -515,6 +519,10 @@ pub fn paint_list(
             }
         }
 
+        if row.open {
+            let y = (top + TILE_H - OPEN_DOT) as f32;
+            disc(&mut canvas, cw, ch, center_x, y, 3.0, theme.accent);
+        }
         let Some(f) = fonts else {
             continue;
         };
