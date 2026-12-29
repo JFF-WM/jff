@@ -469,9 +469,12 @@ impl JffState {
             .iter()
             .enumerate()
             .filter(|(_, (window, _))| {
-                self.desk
-                    .find_by(|w| w == window)
-                    .is_some_and(|entry| self.desk.inactive_tab(entry))
+                // Typing finds a tab like any other window.
+                !ov.search.active()
+                    && self
+                        .desk
+                        .find_by(|w| w == window)
+                        .is_some_and(|entry| self.desk.inactive_tab(entry))
             })
             .map(|(i, _)| i)
             .collect();
@@ -585,6 +588,7 @@ impl JffState {
             depths,
             captions: Vec::new(),
             caption_alpha: 0.0,
+            places: Vec::new(),
             drop: None,
             stack_cards: self.overview_pictures.stack_cards(),
             hidden_tabs,
@@ -629,6 +633,7 @@ impl JffState {
             plan.title = self.selected_title(&plan);
         }
         plan.captions = self.captions(pan);
+        plan.places = self.search_places(&plan.thumbs);
         let carried = match group_drag {
             Some((_, _, carried, _)) => Some(overview::shifted(carried, pan).rect()),
             None => plan.dragged.map(|i| plan.thumbs[i].1.rect()),
@@ -935,9 +940,12 @@ impl JffState {
         };
         let pictures = &mut self.overview_pictures;
         pictures.refresh(self.osd.fonts_slot(), ov.search.version);
-        pictures.trim_badges(|key| ov.windows.iter().any(|window| badge_key(window) == *key));
+        pictures.trim_badges(|key| {
+            let mut windows = ov.windows.iter().chain(&ov.elsewhere);
+            windows.any(|window| badge_key(window) == *key)
+        });
         let fonts = self.osd.fonts();
-        for window in &ov.windows {
+        for window in ov.windows.iter().chain(&ov.elsewhere) {
             let key = badge_key(window);
             let (app_id, own_icon) = (key.0.as_str(), key.1 != 0);
             if (app_id.is_empty() && !own_icon) || pictures.badge(&key).is_some() {

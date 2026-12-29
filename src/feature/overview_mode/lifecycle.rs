@@ -264,6 +264,7 @@ impl JffState {
             output,
             style: self.config.overview().style,
             visible: windows.clone(),
+            elsewhere: Vec::new(),
             opened_stack: Vec::new(),
             one_app,
             moved_from: None,

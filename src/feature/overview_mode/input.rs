@@ -71,6 +71,7 @@ impl JffState {
             .filter(|ov| ov.shows_close_button())?;
         let selected = ov.selected.clone()?;
         let glass = ov.glass();
+        let searching = ov.search.active();
         let slots = self.overview_slots();
         let bare = self.overview_bare();
         if glass && !bare.contains(&selected) {
@@ -84,9 +85,11 @@ impl JffState {
                 })
                 .map(|(window, _)| window)
                 .find(|window| {
-                    self.desk
-                        .find_by(|w| w == window)
-                        .is_some_and(|entry| !self.desk.inactive_tab(entry))
+                    searching
+                        || self
+                            .desk
+                            .find_by(|w| w == window)
+                            .is_some_and(|entry| !self.desk.inactive_tab(entry))
                 });
         }
         let (_, thumb) = slots.iter().find(|(window, _)| *window == selected)?;
@@ -114,6 +117,10 @@ impl JffState {
         // The tabs behind the shown one fill the same place: they come after its windows, and
         // stand for the one with the focus.
         let behind = |window: &Window| {
+            // Typing finds them one by one.
+            if self.overview.as_ref().is_some_and(|ov| ov.search.active()) {
+                return None;
+            }
             self.desk
                 .find_by(|w| w == window)
                 .filter(|entry| self.desk.inactive_tab(entry))

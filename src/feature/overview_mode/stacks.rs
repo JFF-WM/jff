@@ -188,6 +188,14 @@ impl JffState {
 
     /// Leave with `window` picked, or first show the windows of its stack side by side.
     pub(super) fn pick_window(&mut self, window: Window) {
+        let elsewhere = self
+            .overview
+            .as_ref()
+            .is_some_and(|ov| ov.elsewhere.contains(&window));
+        if elsewhere {
+            self.pick_elsewhere(&window);
+            return;
+        }
         let windows = self.overview_stack_of(&window);
         if windows.is_empty() {
             self.end_overview(Some(window));

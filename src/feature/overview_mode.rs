@@ -95,6 +95,7 @@ mod input;
 mod lifecycle;
 pub mod pictures;
 mod plan;
+mod search;
 mod stacks;
 
 pub use self::elements::{overview_drag_elements, overview_elements, overview_ripple_elements};
@@ -478,8 +479,11 @@ pub struct Overview {
     /// go are appended or dropped, the rest never reshuffles, so raising a window on exit
     /// doesn't move thumbnails around during the closing animation.
     windows: Vec<Window>,
+    /// With something typed, the windows that are not in `windows`: on other workspaces and
+    /// monitors, or minimized.
+    elsewhere: Vec<Window>,
     /// The windows shown: all of `windows`, or with something typed the ones matching it. Same
-    /// order as `windows`.
+    /// order as `windows`, then those of `elsewhere`.
     visible: Vec<Window>,
     /// The windows of the stack that was opened: only these are shown, side by side. Empty with
     /// none open.
@@ -571,6 +575,7 @@ impl Overview {
             let query = self.search.query.as_str();
             self.windows
                 .iter()
+                .chain(&self.elsewhere)
                 .filter(|window| window_matches_query(window, query))
                 .cloned()
                 .collect()
@@ -724,6 +729,8 @@ pub struct OverviewPlan {
     /// What is written under the apps and containers.
     captions: Vec<stacks::CaptionPlan>,
     caption_alpha: f32,
+    /// Where the windows found somewhere else are, written on their thumbnails.
+    places: Vec<stacks::CaptionPlan>,
     /// Where the carried thumbnail would go in a container.
     drop: Option<drop::DropPlan>,
     /// A pixel of the colour of each card that sticks out behind a stack.
@@ -1530,6 +1537,7 @@ impl JffState {
         };
         let present = self.windows_on(output_rect(&ov.output));
         let one_app = self.is_one_app(&present);
+        let elsewhere = self.windows_elsewhere(&present);
 
         let Some(ov) = self.overview.as_mut() else {
             return;
@@ -1540,6 +1548,7 @@ impl JffState {
             .and_then(|s| ov.windows.iter().position(|w| w == s));
         ov.windows.retain(|w| present.contains(w));
         ov.one_app = one_app;
+        ov.elsewhere = elsewhere;
         ov.opened_stack.retain(|w| present.contains(w));
         if ov.opened_stack.len() < 2 {
             ov.opened_stack.clear();
@@ -1550,7 +1559,10 @@ impl JffState {
             }
         }
         // The selected window is gone: take the one that moved into its place.
-        let selected_alive = ov.selected.as_ref().is_some_and(|s| ov.windows.contains(s));
+        let selected_alive = ov
+            .selected
+            .as_ref()
+            .is_some_and(|s| ov.windows.contains(s) || ov.elsewhere.contains(s));
         if !selected_alive {
             let last = ov.windows.len().saturating_sub(1);
             ov.selected = ov.windows.get(old_index.unwrap_or(0).min(last)).cloned();
