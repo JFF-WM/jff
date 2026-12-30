@@ -32,7 +32,7 @@ pub const CELL_W: i32 = 44;
 pub const CELL_H: i32 = 58;
 pub const PAD: i32 = 8;
 /// Room on every side of the box, for the shadow.
-const SHADOW: i32 = 20;
+pub(crate) const SHADOW: i32 = 20;
 /// Between the text cursor and the box.
 const GAP: i32 = 6;
 const RADIUS: f32 = 12.0;
@@ -262,7 +262,7 @@ pub fn cell_index(area: Area, count: usize, x: f64, y: f64) -> Option<usize> {
 
 /// A canvas for a box of `width` x `height` with its shadow, the box painted in. Returns the
 /// canvas and its own width and height, which are the box's plus the room for the shadow.
-fn new_canvas(width: i32, height: i32) -> (Vec<Pixel>, i32, i32) {
+pub(crate) fn new_canvas(width: i32, height: i32) -> (Vec<Pixel>, i32, i32) {
     let theme = theme::colors();
     let (cw, ch) = (width + 2 * SHADOW, height + 2 * SHADOW);
     let mut canvas: Vec<Pixel> = vec![[0.0; 4]; (cw * ch) as usize];
@@ -315,7 +315,7 @@ fn paint_selection(canvas: &mut [Pixel], cw: i32, left: i32, top: i32, w: i32, h
     }
 }
 
-fn to_picture(canvas: &[Pixel], cw: i32, ch: i32) -> Picture {
+pub(crate) fn to_picture(canvas: &[Pixel], cw: i32, ch: i32) -> Picture {
     let mut rgba = Vec::with_capacity(canvas.len() * 4);
     for p in canvas {
         for c in p {

@@ -880,6 +880,8 @@ pub enum Request {
     HoldKey(String, Option<u64>),
     /// `release-key [KEY]`: let go of a key `hold-key` holds without a time, every one without a KEY.
     ReleaseKey(Option<String>),
+    /// `control WHAT`: use the computer in place of the user, who has to allow it.
+    Control(crate::feature::control::ControlCmd),
     /// `watch [GROUP...]`: keep the connection and stream events. No groups means all of them.
     /// Only the accept loop can carry this out (see `serve`).
     Watch(Vec<Group>),
@@ -888,7 +890,7 @@ pub enum Request {
 impl Request {
     /// Whether answering changes nothing on screen, so the reply costs no redraw. `cursor-position`
     /// is not one: it nudges the pointer by zero, and `stats` starts the overlay's counting.
-    pub(super) fn leaves_screen_alone(&self) -> bool {
+    pub(crate) fn leaves_screen_alone(&self) -> bool {
         matches!(
             self,
             Request::Ping
@@ -909,6 +911,7 @@ impl Request {
                 | Request::Hwga(_)
                 | Request::WindowStreams
                 | Request::PhoneCasts
+                | Request::Control(_)
         )
     }
 }

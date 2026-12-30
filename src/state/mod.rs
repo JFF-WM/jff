@@ -237,6 +237,8 @@ pub struct JffState {
     pub tab_scroll_acc: crate::primitives::scroll_steps::ScrollSteps,
     /// The accent popup, drawn by the compositor (see `feature/key_popup.rs`).
     pub key_popup: crate::feature::key_popup::KeyPopup,
+    /// The permission to use the computer over IPC (see `feature/control.rs`).
+    pub control: crate::feature::control::Control,
     /// The worker behind the spell and grammar suggestions (`feature/spell.rs`), idle until used.
     pub spell: crate::feature::spell::Spell,
     /// `close-kill`: windows asked to close and the processes that are never killed (see
@@ -832,6 +834,7 @@ impl JffState {
             accent: Default::default(),
             tab_scroll_acc: Default::default(),
             key_popup: crate::feature::key_popup::KeyPopup::default(),
+            control: crate::feature::control::Control::default(),
             spell,
             close_watch: crate::feature::close_watch::CloseWatch::default(),
             xwayland: crate::feature::xwayland::Xwayland::default(),

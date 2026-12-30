@@ -179,8 +179,16 @@ impl JffState {
             InputEvent::PointerAxis { event } => Some(Event::time(event)),
             _ => None,
         };
+        let aims = self.control.is_asking()
+            && matches!(
+                event,
+                InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. }
+            );
         self.process_input_event_inner(event);
         self.input_hw_time = None;
+        if aims {
+            self.control_aimed();
+        }
     }
 
     fn process_input_event_inner<B: InputBackend>(&mut self, event: InputEvent<B>) {
@@ -192,6 +200,9 @@ impl JffState {
         // Monitors `jff msg dpms off` switched off come back with the next input.
         if self.output_power.waits_for_input() && wakes_monitors(&event) {
             self.wake_dpms_outputs();
+        }
+        if self.control_listens() && self.control_input(&event) {
+            return;
         }
         // A key pressed on the real keyboard lets go of the keys `hold-key` holds, so a hold
         // that was forgotten cannot leave the keyboard stuck. The key itself goes on as usual.

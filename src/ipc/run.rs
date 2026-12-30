@@ -85,7 +85,7 @@ impl JffState {
         self.move_cursor_injected((from.x + dx, from.y + dy))
     }
 
-    pub(super) fn ipc_reply(&mut self, request: Request) -> String {
+    pub(crate) fn ipc_reply(&mut self, request: Request) -> String {
         match self.run_request(request) {
             Ok(reply) => reply,
             Err(message) => error_reply(&message),
@@ -855,6 +855,7 @@ impl JffState {
                 let (x, y) = self.move_cursor_rel(f64::from(dx), f64::from(dy));
                 Ok(format!("{{\"ok\":true,\"x\":{x},\"y\":{y}}}\n"))
             }
+            Request::Control(cmd) => self.control_request(cmd, None),
             Request::Ping => Ok("{\"ok\":true,\"pong\":true}\n".to_string()),
             Request::CursorPosition => {
                 let (x, y) = self.move_cursor_rel(0.0, 0.0);

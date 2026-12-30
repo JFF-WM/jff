@@ -332,7 +332,7 @@ impl JffState {
     }
 
     /// Process id of the client that owns `window`, if the socket can tell.
-    fn window_pid(&self, window: &Window) -> Option<u32> {
+    pub(crate) fn window_pid(&self, window: &Window) -> Option<u32> {
         // The pid of a client does not change, and asking the socket is a system call.
         if let Some(known) = window.user_data().get::<KnownPid>() {
             return Some(known.0);

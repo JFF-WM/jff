@@ -317,8 +317,8 @@ impl JffState {
                 locked,
                 zoomed: zoom.is_some(),
                 popups: !input_popups.is_empty(),
-                toasts: !self.osd.is_empty(),
-                damage_view: self.damage_view.on(),
+                toasts: !self.osd.is_empty() || self.control.shown(),
+                damage_view: self.damage_view.on() || self.control.shown(),
                 tabs: &self.tab_strips,
                 anim_now,
                 slide,
@@ -340,6 +340,13 @@ impl JffState {
             let fonts = self.osd.fonts();
             self.key_popup
                 .elements(&mut *renderer, &lit.output, fonts, &mut popup);
+            elements.splice(osd_at..osd_at, popup);
+        }
+        if !locked && self.control.shown() {
+            let mut popup = Vec::new();
+            let fonts = self.osd.fonts();
+            self.control
+                .elements(&mut *renderer, &lit.output, pointer, fonts, &mut popup);
             elements.splice(osd_at..osd_at, popup);
         }
         // the stats overlay, above the toasts

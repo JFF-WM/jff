@@ -620,6 +620,20 @@ impl JffState {
                     elements.splice(osd_at..osd_at, toasts);
                 }
             }
+            if !locked && self.control.shown() {
+                if let Some(output) = &layer_output {
+                    let mut popup = Vec::new();
+                    let pointer = self
+                        .seat
+                        .get_pointer()
+                        .map(|p| p.current_location())
+                        .unwrap_or_default();
+                    let fonts = self.osd.fonts();
+                    self.control
+                        .elements(&mut *renderer, output, pointer, fonts, &mut popup);
+                    elements.splice(osd_at..osd_at, popup);
+                }
+            }
             if !locked && frozen.is_none() && self.key_popup.is_open() {
                 if let Some(output) = &layer_output {
                     let mut popup = Vec::new();

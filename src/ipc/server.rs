@@ -321,6 +321,9 @@ fn serve(handle: &LoopHandle<'static, JffState>, stream: UnixStream) {
                             );
                             return Ok(PostAction::Remove);
                         }
+                        Ok(Request::Control(cmd)) => state
+                            .control_request(cmd, crate::state::peer_pid(conn))
+                            .unwrap_or_else(|message| error_reply(&message)),
                         Ok(parsed) => {
                             let quiet = parsed.leaves_screen_alone();
                             let reply = state.ipc_reply(parsed);

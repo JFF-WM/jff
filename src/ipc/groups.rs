@@ -157,6 +157,13 @@ pub const GROUPS: &[Group] = &[
         is("layout", "next|prev|N|CODE", "switch-layout", "use another keyboard layout"),
         is("hotkeys", "", "hotkeys", "the global hotkeys programs have"),
     ] },
+    Group { name: "control", about: "let a program use the computer, after you allow it", commands: &[
+        is("ask", "NAME [MINUTES]", "control-ask", "ask on the screen, for 15 minutes when none are said"),
+        is("status", "", "control-status", "whether it is allowed"),
+        is("stop", "", "control-stop", "take the permission back"),
+        is("do", "REQUEST", "control-do", "a request for the mouse, the keyboard or windows, if allowed"),
+        is("open", "APP", "control-open", "start an installed app, if allowed"),
+    ] },
     Group { name: "debug", about: "statistics, what is drawn, timings", commands: &[
         is("stats", "", "stats", "frame statistics"),
         is("overlay", "", "toggle-stats", "show or hide the statistics on screen"),

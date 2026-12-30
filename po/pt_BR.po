@@ -13,6 +13,11 @@ msgstr ""
 msgid "Add to {name} as a tab"
 msgstr "Adicionar a {name} como aba"
 
+msgid "Allow for {count} minute"
+msgid_plural "Allow for {count} minutes"
+msgstr[0] "Permitir por {count} minuto"
+msgstr[1] "Permitir por {count} minutos"
+
 msgid "Container, {count} tab"
 msgid_plural "Container, {count} tabs"
 msgstr[0] "Contêiner, {count} aba"
@@ -21,11 +26,20 @@ msgstr[1] "Contêiner, {count} abas"
 msgid "Container, {count} tiled"
 msgstr "Contêiner, {count} lado a lado"
 
-msgid "In a tab"
-msgstr "Em uma aba"
+msgid "Don't allow"
+msgstr "Não permitir"
 
 msgid "In a tab of {name}"
 msgstr "Em uma aba de {name}"
+
+msgid "In a tab"
+msgstr "Em uma aba"
+
+msgid "It can see the screen, click, type and open apps, in every window. {keys} stops it at any time."
+msgstr "Pode ver a tela, clicar, digitar e abrir aplicativos, em todas as janelas. {keys} interrompe a qualquer momento."
+
+msgid "Let {name} control the computer?"
+msgstr "Permitir que {name} controle o computador?"
 
 msgid "Minimized"
 msgstr "Minimizada"
@@ -57,7 +71,15 @@ msgstr "Digite para pesquisar"
 msgid "Workspace {number}"
 msgstr "Área de trabalho {number}"
 
+msgid "{count} minute left, click here to stop"
+msgid_plural "{count} minutes left, click here to stop"
+msgstr[0] "falta {count} minuto, clique aqui para parar"
+msgstr[1] "faltam {count} minutos, clique aqui para parar"
+
 msgid "{count} window"
 msgid_plural "{count} windows"
 msgstr[0] "{count} janela"
 msgstr[1] "{count} janelas"
+
+msgid "{name} controls the computer"
+msgstr "{name} controla o computador"

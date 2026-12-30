@@ -231,6 +231,7 @@ impl SessionLockHandler for JffState {
         self.cancel_screenshot();
         self.abort_overview();
         self.dismiss_popups();
+        self.control_end("locked");
         if let Some(pointer) = self.seat.get_pointer() {
             if pointer.is_grabbed() {
                 pointer.unset_grab(

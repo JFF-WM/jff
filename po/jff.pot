@@ -12,6 +12,11 @@ msgstr ""
 msgid "Add to {name} as a tab"
 msgstr ""
 
+msgid "Allow for {count} minute"
+msgid_plural "Allow for {count} minutes"
+msgstr[0] ""
+msgstr[1] ""
+
 msgid "Container, {count} tab"
 msgid_plural "Container, {count} tabs"
 msgstr[0] ""
@@ -20,10 +25,19 @@ msgstr[1] ""
 msgid "Container, {count} tiled"
 msgstr ""
 
+msgid "Don't allow"
+msgstr ""
+
 msgid "In a tab"
 msgstr ""
 
 msgid "In a tab of {name}"
+msgstr ""
+
+msgid "It can see the screen, click, type and open apps, in every window. {keys} stops it at any time."
+msgstr ""
+
+msgid "Let {name} control the computer?"
 msgstr ""
 
 msgid "Minimized"
@@ -56,7 +70,15 @@ msgstr ""
 msgid "Workspace {number}"
 msgstr ""
 
+msgid "{count} minute left, click here to stop"
+msgid_plural "{count} minutes left, click here to stop"
+msgstr[0] ""
+msgstr[1] ""
+
 msgid "{count} window"
 msgid_plural "{count} windows"
 msgstr[0] ""
 msgstr[1] ""
+
+msgid "{name} controls the computer"
+msgstr ""
