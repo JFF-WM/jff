@@ -564,6 +564,8 @@ pub struct JffState {
     pub popup_grab: Option<PopupGrabState>,
     /// The fingers on a touchscreen (see `input/touch.rs`).
     pub fingers: crate::primitives::touch::Fingers<smithay::backend::input::TouchSlot, WlSurface>,
+    /// A client got a touch event that no `wl_touch.frame` followed yet.
+    pub touch_sent: bool,
     /// What the first finger is for an app without touch (see `primitives/touch_mouse.rs`).
     pub touch_mouse: crate::primitives::touch_mouse::TouchMouse,
     /// The three-finger swipe on a touchscreen, when one is going on.
@@ -951,6 +953,7 @@ impl JffState {
             swipe: Default::default(),
             swipe_axis: Default::default(),
             touch_mouse: Default::default(),
+            touch_sent: false,
             ws_slide: None,
             ws_pill: Default::default(),
             tile_anim: Default::default(),

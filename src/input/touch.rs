@@ -216,6 +216,7 @@ impl JffState {
         let mut any = false;
         for finger in fingers.iter().filter(|finger| finger.forwarded) {
             // Smithay cancels only the touches with an event since the last frame: give it one.
+            self.touch_sent = true;
             touch.motion(
                 self,
                 None,
@@ -228,6 +229,8 @@ impl JffState {
             any = true;
         }
         if any {
+            // That was their frame too.
+            self.touch_sent = false;
             touch.cancel(self);
         }
     }
@@ -449,6 +452,7 @@ impl JffState {
         }
         self.input_serials
             .note(serial, under.as_ref().map(|(surface, _)| surface));
+        self.touch_sent = true;
         touch.down(
             self,
             under,
@@ -537,6 +541,7 @@ impl JffState {
             self.stamp_touch(surface, time);
         }
         let under = self.pointer_focus_under(pos);
+        self.touch_sent = true;
         touch.motion(
             self,
             under,
@@ -599,6 +604,7 @@ impl JffState {
                 }
                 let serial = SERIAL_COUNTER.next_serial();
                 self.input_serials.note(serial, finger.target.as_ref());
+                self.touch_sent = true;
                 touch.up(self, &UpEvent { slot, serial, time });
             }
         }
@@ -628,6 +634,7 @@ impl JffState {
             return;
         }
         if let Some(touch) = self.seat.get_touch() {
+            self.touch_sent = true;
             touch.shape(self, &ShapeEvent { slot, major, minor });
         }
     }
@@ -638,6 +645,7 @@ impl JffState {
             return;
         }
         if let Some(touch) = self.seat.get_touch() {
+            self.touch_sent = true;
             touch.orientation(self, &OrientationEvent { slot, orientation });
         }
     }
@@ -645,6 +653,10 @@ impl JffState {
     /// The end of a batch of finger events that belong together.
     pub(crate) fn touch_frame(&mut self) {
         self.player_touch_frame();
+        // Fingers jff keeps or passes on as a mouse are no news to a client's touch.
+        if !std::mem::take(&mut self.touch_sent) {
+            return;
+        }
         if let Some(touch) = self.seat.get_touch() {
             touch.frame(self);
         }

@@ -50,6 +50,8 @@ pub struct PlayerSeat {
     told: Told,
     /// The fingers on the game. One is a mouse when the game takes no touches.
     fingers: Vec<Finger>,
+    /// The game got a touch event that no `wl_touch.frame` followed yet.
+    touch_sent: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -74,6 +76,7 @@ pub fn player_seats(state: &mut SeatState<JffState>, display: &DisplayHandle) ->
             cursor: CursorImageStatus::default_named(),
             told: Told::default(),
             fingers: Vec::new(),
+            touch_sent: false,
         }
     };
     (1..=SEATS).map(player).collect()
@@ -781,6 +784,7 @@ impl JffState {
                 serial: SERIAL_COUNTER.next_serial(),
                 time,
             };
+            self.player_seats[i].touch_sent = true;
             touch.down(self, under, &event);
         } else if self.player_seats[i].fingers.is_empty() {
             let Some(pointer) = seat.get_pointer() else {
@@ -821,6 +825,7 @@ impl JffState {
                     location: at,
                     time,
                 };
+                self.player_seats[i].touch_sent = true;
                 touch.motion(self, under, &event);
             }
             (true, _, Some(pointer)) => self.player_motion(&pointer, i, at),
@@ -840,6 +845,7 @@ impl JffState {
         match (mouse, self.player_seats[i].seat.get_touch()) {
             (false, Some(touch)) => {
                 let serial = SERIAL_COUNTER.next_serial();
+                self.player_seats[i].touch_sent = true;
                 touch.up(self, &UpEvent { slot, serial, time });
             }
             (true, _) => self.player_button(i, BTN_LEFT, ButtonState::Released),
@@ -854,6 +860,9 @@ impl JffState {
             return;
         }
         for i in 0..self.player_seats.len() {
+            if !std::mem::take(&mut self.player_seats[i].touch_sent) {
+                continue;
+            }
             if let Some(touch) = self.player_seats[i].seat.get_touch() {
                 touch.frame(self);
             }
@@ -887,6 +896,7 @@ impl JffState {
                 cancel = true;
             }
             if cancel {
+                self.player_seats[i].touch_sent = false;
                 touch.cancel(self);
             }
         }
