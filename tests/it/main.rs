@@ -100,6 +100,7 @@ mod toplevel_icon;
 mod touch;
 mod touch_mouse;
 mod virtual_touch;
+mod wake;
 mod watchdog;
 mod window_anim;
 mod window_rules;

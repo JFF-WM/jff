@@ -74,6 +74,7 @@ pub mod touch;
 pub mod touch_mouse;
 pub mod view_scale;
 pub mod virtual_touch;
+pub mod wake;
 pub mod ws_slide;
 pub mod yuv;
 pub mod zone;

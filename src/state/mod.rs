@@ -568,6 +568,8 @@ pub struct JffState {
     pub touch_sent: bool,
     /// What the first finger is for an app without touch (see `primitives/touch_mouse.rs`).
     pub touch_mouse: crate::primitives::touch_mouse::TouchMouse,
+    /// When the machine last came back from suspend.
+    pub wake: crate::primitives::wake::Wake,
     /// The app under the pointer that was told which modifiers are held.
     pub pointer_mods:
         crate::primitives::pointer_mods::PointerMods<smithay::reexports::wayland_server::Client>,
@@ -958,6 +960,7 @@ impl JffState {
             touch_mouse: Default::default(),
             touch_sent: false,
             pointer_mods: Default::default(),
+            wake: Default::default(),
             ws_slide: None,
             ws_pill: Default::default(),
             tile_anim: Default::default(),

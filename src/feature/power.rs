@@ -5,12 +5,19 @@
 //! (suspend by default). The lock is held by a small child process, `systemd-inhibit ... sleep
 //! infinity`, which the kernel kills when jff goes away, so the system is never left without
 //! someone to handle the button.
+//!
+//! The press that wakes the machine up comes in like any other. It is ignored, or it would
+//! suspend it again (see `primitives/wake.rs`).
 
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use rustix::time::{clock_gettime, ClockId};
 
 use crate::config::PowerKey;
+use crate::state::JffState;
 
 /// XF86PowerOff, what xkb makes of KEY_POWER.
 pub const XF86_POWER_OFF: u32 = 0x1008_FF2A;
@@ -68,6 +75,16 @@ pub fn sync(mode: PowerKey, session: bool) {
             }
         }
         _ => {}
+    }
+}
+
+impl JffState {
+    /// Keep track of suspends. Once per loop turn, and before the power button is looked at.
+    pub(crate) fn note_wake(&mut self) {
+        let clock = |id| Duration::try_from(clock_gettime(id)).unwrap_or_default();
+        let awake = clock(ClockId::Monotonic);
+        let asleep = clock(ClockId::Boottime).saturating_sub(awake);
+        self.wake.look(asleep, Instant::now());
     }
 }
 

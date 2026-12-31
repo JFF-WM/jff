@@ -615,6 +615,13 @@ impl JffState {
                     if (0x1008FE01..=0x1008FE0C).contains(&raw) {
                         return Bind::Vt((raw - 0x1008FE01 + 1) as i32);
                     }
+                    // The press that woke the machine up, whatever the button is for.
+                    if raw == crate::feature::power::XF86_POWER_OFF {
+                        state.note_wake();
+                        if state.wake.just_woke(std::time::Instant::now()) {
+                            return Bind::Swallow;
+                        }
+                    }
                     // The PC's power button, unless a binding already uses the key. It works while locked or
                     // inhibited too: logind no longer handles it.
                     let power_sym = handle.raw_latin_sym_or_raw_current_sym();
