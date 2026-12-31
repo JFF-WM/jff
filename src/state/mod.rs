@@ -530,6 +530,8 @@ pub struct JffState {
     /// The keymap of a virtual keyboard that is on the seat right now, `None` while the seat
     /// has the configured one (`protocol/virtual_keyboard.rs`).
     pub active_virtual_keymap: Option<smithay::input::keyboard::KeymapFileId>,
+    /// The virtual keyboard that holds modifiers without a key.
+    pub virtual_modifiers: Option<smithay::wayland::virtual_keyboard::VirtualKeyboardDevice>,
     /// Who the seat's keyboard was given to last (see `focus.rs`).
     pub keyboard_focus: KeyboardFocus,
     /// The window the user works in, as picked by a click, a new window, or a request. The
@@ -957,6 +959,7 @@ impl JffState {
             key_glue: crate::input::key_glue::KeyGlue::new(key_engine_config),
             forwarded_keys: Default::default(),
             active_virtual_keymap: None,
+            virtual_modifiers: None,
             keyboard_focus: KeyboardFocus::Nobody,
             focused_window: None,
             warped_focus: None,

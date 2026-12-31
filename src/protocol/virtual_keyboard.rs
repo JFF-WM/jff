@@ -12,12 +12,17 @@
 //! virtual keyboard. Those skip the bindings and the xkb state (the grab saw the real key
 //! already) and go to the focused client past the grab, see `forward_key_bypassing_grab`.
 //!
+//! Modifiers can come without a key (`wtype -M ctrl`, wayvnc): they are put on the seat as they
+//! are, for the bindings as for the clients.
+//!
 //! The global is hidden from sandboxed clients, see `JffState::new`.
 
 use smithay::backend::input::{Event, InputEvent, KeyboardKeyEvent};
 use smithay::input::keyboard::KeymapFile;
 use smithay::wayland::input_method::InputMethodSeat;
-use smithay::wayland::virtual_keyboard::{VirtualKeyboardBackend, VirtualKeyboardHandler};
+use smithay::wayland::virtual_keyboard::{
+    VirtualKeyboardBackend, VirtualKeyboardHandler, VirtualKeyboardSpecialEvent,
+};
 
 use crate::state::JffState;
 
@@ -50,8 +55,32 @@ impl VirtualKeyboardHandler for JffState {
                     Event::time(&event),
                 );
             }
-            // The keyboard is gone, so is its keymap.
+            InputEvent::Special(VirtualKeyboardSpecialEvent::Modifiers {
+                device,
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+            }) => {
+                // An input method repeats what its grab was told, the seat has that already.
+                let grab_client = self.seat.input_method().keyboard_grab_client();
+                if grab_client.is_some() && grab_client == device.client() {
+                    return;
+                }
+                let held = mods_depressed | mods_latched != 0;
+                self.activate_virtual_keymap(device.keymap());
+                self.set_seat_modifiers(mods_depressed, mods_latched, mods_locked, group);
+                self.virtual_modifiers = held.then_some(device);
+            }
+            // The keyboard is gone, so are its keymap and the modifiers it held.
             InputEvent::DeviceRemoved { device } => {
+                if self.virtual_modifiers.as_ref() == Some(&device) {
+                    self.virtual_modifiers = None;
+                    if let Some(keyboard) = self.seat.get_keyboard() {
+                        let now = keyboard.modifier_state().serialized;
+                        self.set_seat_modifiers(0, 0, now.locked, now.layout_effective);
+                    }
+                }
                 self.restore_seat_keymap();
                 self.process_input_event::<VirtualKeyboardBackend>(InputEvent::DeviceRemoved {
                     device,
@@ -63,6 +92,15 @@ impl VirtualKeyboardHandler for JffState {
 }
 
 impl JffState {
+    /// Masks and layout as the keymap on the seat counts them. The focused client is told.
+    fn set_seat_modifiers(&mut self, depressed: u32, latched: u32, locked: u32, group: u32) {
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.with_xkb_state(self, |mut context| {
+                context.set_modifier_mask(depressed, latched, locked, group)
+            });
+        }
+    }
+
     /// Make the seat read keycodes with `keymap`, a virtual keyboard's own. `None` is a keyboard
     /// that uses the seat's keymap, so the configured one is put back.
     fn activate_virtual_keymap(&mut self, keymap: Option<KeymapFile>) {
@@ -96,7 +134,8 @@ impl JffState {
         if let Err(err) = keyboard.set_xkb_config(self, config.xkb_config()) {
             tracing::warn!("keyboard layout not restored: {err:?}");
         }
-        // A new keymap starts with every lock off.
+        // A new keymap starts with every lock off, and only with what real keys hold.
+        self.virtual_modifiers = None;
         self.apply_numlock();
     }
 }
