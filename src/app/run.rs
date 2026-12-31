@@ -704,6 +704,7 @@ fn end_of_pass(state: &mut JffState) {
     // Last, so the frame is made from the state the steps above settled. A monitor draws
     // here only if something asked for it (commit, input, animation, vblank).
     state.redraw_queued_outputs();
+    state.free_unused_gpu_memory();
     crate::zone!("flush_clients");
     let _ = state.display_handle.flush_clients();
 }

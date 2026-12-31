@@ -356,6 +356,15 @@ impl JffState {
         self.tile_anim.retain_seen(&seen);
     }
 
+    /// Whether the monitor `name` shows anything. A picture made for one that is off would only
+    /// take memory until it is on again.
+    fn monitor_seen(&self, name: &str) -> bool {
+        self.outputs
+            .iter()
+            .find(|output| output.name() == name)
+            .is_none_or(|output| self.output_seen(output))
+    }
+
     /// Whether a minimize or restore picture of `window` can be drawn: animations are on, the
     /// overview is closed, the window is not fullscreen and is shown (or about to be) on a
     /// workspace that is shown.
@@ -363,22 +372,21 @@ impl JffState {
         self.config.window_animations()
             && self.overview.is_none()
             && !is_fullscreen(window)
-            && self
-                .desk
-                .find_by(|w| w == window)
-                .is_some_and(|entry| entry.workspace == self.desk.current_on(&entry.output))
+            && self.desk.find_by(|w| w == window).is_some_and(|entry| {
+                entry.workspace == self.desk.current_on(&entry.output)
+                    && self.monitor_seen(&entry.output)
+            })
     }
 
     /// Keep a fading picture of `window` (at `pos`, on `workspace`) for when it's removed.
     /// No-op when there's nothing to show: a fullscreen window, the overview open, a window on
-    /// a workspace that isn't shown, or a surface that's already gone.
+    /// a workspace that isn't shown or a monitor that is off, or a surface that's already gone.
     pub fn start_close_fade(&mut self, window: &Window, pos: (i32, i32), workspace: usize) {
         if !self.config.window_animations()
             || self.overview.is_some()
-            || !self
-                .desk
-                .find_by(|w| w == window)
-                .is_some_and(|entry| self.desk.is_visible(entry))
+            || !self.desk.find_by(|w| w == window).is_some_and(|entry| {
+                self.desk.is_visible(entry) && self.monitor_seen(&entry.output)
+            })
             || is_fullscreen(window)
         {
             return;

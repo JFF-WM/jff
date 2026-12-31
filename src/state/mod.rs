@@ -568,6 +568,8 @@ pub struct JffState {
     pub touch_sent: bool,
     /// What the first finger is for an app without touch (see `primitives/touch_mouse.rs`).
     pub touch_mouse: crate::primitives::touch_mouse::TouchMouse,
+    /// When the renderers last freed what they had no use for.
+    pub gpu_freed: std::time::Instant,
     /// When the machine last came back from suspend.
     pub wake: crate::primitives::wake::Wake,
     /// The app under the pointer that was told which modifiers are held.
@@ -961,6 +963,7 @@ impl JffState {
             touch_sent: false,
             pointer_mods: Default::default(),
             wake: Default::default(),
+            gpu_freed: std::time::Instant::now(),
             ws_slide: None,
             ws_pill: Default::default(),
             tile_anim: Default::default(),

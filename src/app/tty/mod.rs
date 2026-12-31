@@ -51,8 +51,9 @@ use smithay::backend::renderer::element::{
     RenderElementStates,
 };
 use smithay::backend::renderer::utils::CommitCounter;
-use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::gles::{GlesError, GlesRenderer};
 use smithay::backend::renderer::ImportDma;
+use smithay::backend::renderer::Renderer;
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev;
@@ -791,6 +792,22 @@ pub struct Tty {
     primary: GpuDevice,
 }
 
+impl Tty {
+    /// [`Backend::free_unused`] on every GPU.
+    pub(super) fn free_unused(&mut self) -> Result<(), GlesError> {
+        let secondary = self
+            .secondary
+            .iter_mut()
+            .flatten()
+            .filter_map(|gpu| gpu.renderer.as_mut());
+        // One that fails does not keep the others from it.
+        std::iter::once(&mut self.renderer)
+            .chain(secondary)
+            .map(|renderer| renderer.cleanup_texture_cache())
+            .fold(Ok(()), Result::and)
+    }
+}
+
 /// The name a monitor goes by, taken into `names`. Connector names count per GPU, so `DP-1`
 /// exists on each of them: the first GPU to ask keeps it, the others get `card1-DP-1`. `None`
 /// when that is taken too.
@@ -1293,6 +1310,15 @@ impl JffState {
         for ((dev, crtc), _) in queued {
             self.render_crtc(dev, crtc, &fullscreen);
         }
+    }
+
+    /// Whether anybody can see `output`: it is on, and no other VT is in front.
+    pub fn output_seen(&self, output: &Output) -> bool {
+        let in_front = match &self.backend {
+            Backend::Tty(tty) => tty.session.is_active(),
+            _ => true,
+        };
+        in_front && self.output_powered(output)
     }
 
     pub fn output_powered(&self, output: &Output) -> bool {
