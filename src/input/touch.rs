@@ -201,6 +201,7 @@ impl JffState {
     /// The compositor takes every finger down for its own gesture: the client's touch is
     /// cancelled, and presses held on the pointer side are let go.
     fn touch_begin_gesture(&mut self, time: InputTime) {
+        self.overview_forget_press();
         let owed = self.fingers.settle_all();
         self.touch_send_cancel(&owed);
         for finger in owed {

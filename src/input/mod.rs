@@ -105,8 +105,12 @@ impl JffState {
     fn swipe_moved(&mut self, (dx, dy): (f64, f64), swipe: Option<Swipe>, touchscreen: bool) {
         let known = self.swipe_axis.axis().is_some();
         if let Lock::Horizontal(dx) = self.swipe_axis.feed(dx, dy) {
-            if !known {
+            // In the overview its workspaces go along, it stays open.
+            if !known && !self.overview_swipe_begin(touchscreen) {
                 self.slide_begin(touchscreen);
+            }
+            if self.overview_swipe_drag(dx, touchscreen) {
+                return;
             }
             if touchscreen {
                 self.slide_drag_touch(dx);

@@ -300,6 +300,7 @@ impl JffState {
             slide: Slide::still(0),
             carry: Carry::new(),
             pan: None,
+            swipe: None,
             stage_dim: None,
             backdrop_id: Id::new(),
             cell_fill_pixel: None,

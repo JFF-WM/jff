@@ -238,6 +238,9 @@ impl JffState {
     /// now and the picture carries on to it with the speed of the fingers, otherwise it goes
     /// back to where it was.
     pub fn slide_release(&mut self) {
+        if self.overview_swipe_release() {
+            return;
+        }
         let Some(slide) = self.ws_slide.as_mut() else {
             return;
         };

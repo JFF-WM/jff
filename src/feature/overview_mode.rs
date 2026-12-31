@@ -76,6 +76,7 @@ use crate::primitives::geom::Size;
 use crate::primitives::layout::{self, Rect};
 use crate::primitives::overview_grid::{self as overview, Dir, Held, Thumb};
 use crate::primitives::theme;
+use crate::primitives::ws_slide::{self, Motion, Side};
 use crate::protocol::layer_shell::{layer_body_elements, ABOVE_WINDOWS, BELOW_WINDOWS};
 use crate::protocol::toplevel_icon;
 use crate::render::effects::background_effect::render_for_surface_faded;
@@ -563,6 +564,8 @@ pub struct Overview {
     carry: Carry,
     /// When the slide from the previous workspace started and how far sideways it began.
     pan: Option<(Instant, f64)>,
+    /// Three fingers move the workspaces sideways.
+    swipe: Option<Swiped>,
     /// The black pixel that darkens the workspaces' wallpaper, made when first needed.
     stage_dim: Option<MemoryRenderBuffer>,
     /// Stable id of the backdrop behind the stage's frames (`backdrop-color`).
@@ -626,6 +629,9 @@ impl Overview {
 
     /// How far sideways everything is still shifted by the slide between workspaces, in pixels.
     fn pan_offset(&self) -> i32 {
+        if let Some(swipe) = &self.swipe {
+            return swipe.offset(self.pan_distance());
+        }
         match self.pan {
             Some((since, distance)) => {
                 let t = overview::ease_overview(overview::progress(since.elapsed(), PAN_DURATION));
@@ -633,6 +639,11 @@ impl Overview {
             }
             None => 0,
         }
+    }
+
+    /// From the frame of one workspace to that of the next, in pixels.
+    fn pan_distance(&self) -> f64 {
+        f64::from(stage_rect(output_rect(&self.output)).2 + STAGE_GAP)
     }
 
     /// Whether the selected thumbnail carries its close button now: not in the switcher, while
@@ -881,6 +892,36 @@ const WALL_GAP: i32 = 12;
 const WALL_BOTTOM_GAP: i32 = 24;
 /// Most windows drawn in one square, the topmost ones: every one is drawn again.
 const WALL_MAX_THUMBS: usize = 12;
+
+/// A sideways swipe of three fingers in the overview.
+struct Swiped {
+    motion: Motion,
+    /// How far the workspaces were shifted when it began, in pixels.
+    from: f64,
+    /// Whether there is a workspace on that side.
+    prev: bool,
+    next: bool,
+}
+
+impl Swiped {
+    fn has(&self, side: Side) -> bool {
+        match side {
+            Side::Prev => self.prev,
+            Side::Next => self.next,
+        }
+    }
+
+    fn offset(&self, distance: f64) -> i32 {
+        let pos = self.motion.pos(Instant::now());
+        // Past the first or the last one it only gives a little.
+        let give = if self.has(Side::of(pos)) { 1.0 } else { 0.2 };
+        (self.from + pos * give * distance).round() as i32
+    }
+
+    fn leads_to(&self, now: Instant) -> Option<Side> {
+        self.motion.would_commit(now).filter(|side| self.has(*side))
+    }
+}
 
 /// The painted search box and app list, placed in the shared space (shadow margin included).
 pub struct SearchPlan {
@@ -1164,7 +1205,7 @@ impl JffState {
         if target == before {
             return;
         }
-        let distance = f64::from(stage_rect(output_rect(&output)).2 + STAGE_GAP);
+        let distance = self.overview.as_ref().map_or(0.0, Overview::pan_distance);
         let at = self.seat.get_pointer().map(|p| p.current_location());
         self.switch_workspace_on(&name, target);
         // With the overview gone for a moment the new workspace's topmost window takes the
@@ -1182,6 +1223,83 @@ impl JffState {
                 Instant::now(),
                 f64::from(carried) + f64::from(steps.signum()) * distance,
             ));
+        }
+    }
+
+    /// Three fingers began to move sideways. False when that is not the overview's: it is not
+    /// open, or on another monitor.
+    pub(crate) fn overview_swipe_begin(&mut self, touchscreen: bool) -> bool {
+        if !self.overview_active() || self.overview_pointer_elsewhere() {
+            return false;
+        }
+        let sides = self.overview_peeks();
+        let side = |wanted: i32| sides.iter().any(|(dir, ..)| *dir == wanted);
+        let Some(ov) = self.overview.as_mut() else {
+            return false;
+        };
+        // The switcher and the results of a search are of every workspace.
+        if ov.switcher.is_some() || ov.search.active() || ov.drag.is_some() {
+            return true;
+        }
+        let now = Instant::now();
+        ov.swipe = Some(Swiped {
+            from: f64::from(ov.pan_offset()),
+            motion: if touchscreen {
+                Motion::on_touchscreen(now)
+            } else {
+                Motion::new(now)
+            },
+            prev: side(-1),
+            next: side(1),
+        });
+        ov.pan = None;
+        true
+    }
+
+    /// The fingers moved sideways by `dx`. False when the overview does not follow them.
+    pub(crate) fn overview_swipe_drag(&mut self, dx: f64, touchscreen: bool) -> bool {
+        let Some(ov) = self.overview.as_mut().filter(|ov| ov.swipe.is_some()) else {
+            return false;
+        };
+        // On a touchscreen the frames stay under the fingers.
+        let dx = if touchscreen {
+            dx * ws_slide::TRAVEL / ov.pan_distance()
+        } else {
+            dx
+        };
+        if let Some(swipe) = ov.swipe.as_mut() {
+            swipe.motion.drag(dx, Instant::now());
+        }
+        self.queue_redraw_all();
+        true
+    }
+
+    /// The fingers lifted: on to the neighbour, or back. False when the overview did not follow
+    /// them.
+    pub(crate) fn overview_swipe_release(&mut self) -> bool {
+        let Some(ov) = self.overview.as_mut().filter(|ov| ov.swipe.is_some()) else {
+            return false;
+        };
+        let now = Instant::now();
+        let offset = ov.pan_offset();
+        let side = ov.swipe.take().and_then(|swipe| swipe.leads_to(now));
+        // From where the fingers left it.
+        ov.pan = Some((now, f64::from(offset)));
+        match side {
+            Some(Side::Prev) => self.overview_navigate(-1),
+            Some(Side::Next) => self.overview_navigate(1),
+            None => {}
+        }
+        self.queue_redraw_all();
+        true
+    }
+
+    /// More fingers came: the press of the first one is no click.
+    pub(crate) fn overview_forget_press(&mut self) {
+        if let Some(ov) = self.overview.as_mut().filter(|ov| ov.drag.is_none()) {
+            ov.pressed = None;
+            ov.press_on_close = false;
+            ov.press_origin = None;
         }
     }
 
