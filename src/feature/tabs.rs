@@ -316,8 +316,17 @@ impl TabStrips {
             };
             let before = self.painted.remove(&container.id());
             let same = before.as_ref().is_some_and(|p| p.key == key);
+            // The room of the picture is most of a card, and a title or the focus is not in it.
+            let titles_only = same
+                && tabs.position.vertical()
+                && tabs.height >= ICON_SIDE as i32 + 4
+                && before
+                    .as_ref()
+                    .and_then(|p| p.glass.as_ref())
+                    .is_some_and(|glass| glass.key == cards_key);
             let canvas = &mut self.canvas;
-            let (width, height) = paint(canvas, fonts, &labels, &icons, &look, &changed);
+            let (width, height) =
+                paint(canvas, fonts, &labels, &icons, &look, &changed, titles_only);
             let (front, glass) = match before {
                 Some(before) => (Some(before.front).filter(|_| same), before.glass),
                 None => (None, None),
@@ -329,7 +338,9 @@ impl TabStrips {
                         .iter()
                         .zip(&changed)
                         .filter(|(_, changed)| **changed)
-                        .filter_map(|(rect, _)| look.pixels_of(*rect, (width, height)));
+                        .filter_map(|(rect, _)| {
+                            look.pixels_of(look.painted(*rect, titles_only), (width, height))
+                        });
                     copy_areas(&mut front, canvas, width, areas.collect());
                     front
                 }
@@ -635,6 +646,16 @@ struct Look<'a> {
 }
 
 impl Look<'_> {
+    /// What is painted of the tab at `rect`: all of it, or the row of its title alone, which
+    /// ends before the edge of the picture.
+    fn painted(&self, rect: Rect, title_only: bool) -> Rect {
+        if title_only {
+            (rect.0, rect.1, rect.2, self.tabs.height.min(rect.3) - 1)
+        } else {
+            rect
+        }
+    }
+
     /// `rect` in the pixels of the picture, which has `size`. `None` when it is outside.
     fn pixels_of(&self, rect: Rect, size: (i32, i32)) -> Option<Rect> {
         let at = |v: i32| v as f32 * self.scale;
@@ -943,7 +964,7 @@ fn paint_glass(
 
 /// The strip as premultiplied RGBA at the scale of `look`. Of a glass strip only what is in
 /// front of the cards: the icons, the titles and the room of the pictures. The tabs that are not
-/// `wanted` are left out.
+/// `wanted` are left out, and of the others all but the titles with `titles_only`.
 fn paint(
     canvas: &mut Vec<Pixel>,
     fonts: Option<&Fonts>,
@@ -951,6 +972,7 @@ fn paint(
     icons: &[Option<Arc<Icon>>],
     look: &Look<'_>,
     wanted: &[bool],
+    titles_only: bool,
 ) -> (i32, i32) {
     let (strip, tabs, style, scale) = (look.strip, look.tabs, look.style, look.scale);
     let is_glass = tabs.style == TabStyle::Glass;
@@ -962,10 +984,11 @@ fn paint(
         over(&mut empty, [r, g, b], a);
     }
     canvas.resize((cw * ch) as usize, empty);
-    if wanted.contains(&false) {
+    if titles_only || wanted.contains(&false) {
         // Only what is painted is read again.
         for (rect, _) in look.rects.iter().zip(wanted).filter(|(_, wanted)| **wanted) {
-            let Some((x, y, w, h)) = look.pixels_of(*rect, (cw, ch)) else {
+            let Some((x, y, w, h)) = look.pixels_of(look.painted(*rect, titles_only), (cw, ch))
+            else {
                 continue;
             };
             for row in y..y + h {
@@ -980,7 +1003,7 @@ fn paint(
         if label.hidden || !wanted {
             continue;
         }
-        if is_glass {
+        if is_glass && !titles_only {
             // Seen around a picture of another shape, and through a translucent window.
             if let Some(room) = tab_strip::thumb_area(*rect, tabs) {
                 Card {

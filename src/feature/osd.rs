@@ -434,15 +434,22 @@ pub fn elide(text: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
     if width(&text) <= max {
         return text;
     }
-    let mut chars: Vec<char> = text.chars().collect();
-    while chars.pop().is_some() {
-        let kept: String = chars.iter().collect();
-        let candidate = format!("{}…", kept.trim_end());
-        if width(&candidate) <= max {
-            return candidate;
+    let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    let cut = |kept: usize| format!("{}…", text[..ends[kept]].trim_end());
+    // More letters are never narrower.
+    let (mut fits, mut wide) = (0, ends.len());
+    while wide - fits > 1 {
+        let middle = (fits + wide) / 2;
+        if width(&cut(middle)) <= max {
+            fits = middle;
+        } else {
+            wide = middle;
         }
     }
-    "…".to_owned()
+    if ends.is_empty() {
+        return "…".to_owned();
+    }
+    cut(fits)
 }
 
 pub struct Picture {
