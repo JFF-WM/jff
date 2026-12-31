@@ -47,6 +47,8 @@ use smithay::input::touch::{DownEvent, MotionEvent, OrientationEvent, ShapeEvent
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{Logical, Point, Serial, SERIAL_COUNTER};
+use smithay::wayland::compositor::{get_parent, get_role};
+use smithay::wayland::shell::xdg::XDG_POPUP_ROLE;
 
 use super::BTN_LEFT;
 use crate::feature::outputs::output_rect;
@@ -148,6 +150,23 @@ impl JffState {
         };
         self.pointer_focus_under(pos)
             .is_some_and(|(surface, _)| surface.id().same_client_as(&grab.root.id()))
+    }
+
+    /// `pos` is on the client whose menu is open, but not on a menu. The client is supposed to
+    /// close it then, and some only do that for a mouse (Firefox).
+    fn touch_beside_popup(&self, pos: Point<f64, Logical>) -> bool {
+        let Some(grab) = self.popup_grab.as_ref() else {
+            return false;
+        };
+        self.pointer_focus_under(pos).is_some_and(|(surface, _)| {
+            surface.id().same_client_as(&grab.root.id()) && {
+                let mut root = surface;
+                while let Some(parent) = get_parent(&root) {
+                    root = parent;
+                }
+                get_role(&root) != Some(XDG_POPUP_ROLE)
+            }
+        })
     }
 
     /// Whether the client that owns `surface` has a `wl_touch` object. Asked of the protocol
@@ -278,6 +297,12 @@ impl JffState {
         if self.touch_gesture.begin(self.fingers.positions(), allowed) {
             self.swipe_axis.reset();
             self.touch_begin_gesture(time);
+            return;
+        }
+
+        // The tap closes the menu and does nothing else.
+        if primary && !modal && self.touch_beside_popup(pos) {
+            self.end_popup_grab();
             return;
         }
 
