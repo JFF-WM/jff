@@ -364,6 +364,9 @@ impl JffState {
                 );
             }
         }
+        if let (true, KeyboardFocus::Window(surface)) = (focus_changed, &focus) {
+            self.note_x11_focus(surface);
+        }
         let before = std::mem::replace(&mut self.keyboard_focus, focus.clone());
         keyboard.set_focus(self, focus.into_surface(), SERIAL_COUNTER.next_serial());
         // Modifiers can change while no client has the keyboard: the Alt release that opened

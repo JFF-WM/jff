@@ -67,8 +67,11 @@ impl XdgShellHandler for JffState {
         crate::zone!("new_toplevel");
         // Let the client pick its own size, but hint how much room there is (toolkits that
         // understand bounds, like GTK4 and Qt, pick a size that fits).
-        // Which monitor it opens on: the pointer's, unless a window fills that one already.
-        let placement = self.placement_output_index();
+        // Which monitor it opens on: the pointer's, unless a window fills that one already. An
+        // X11 window has no choice.
+        let placement = self
+            .x11_placement(surface.wl_surface())
+            .or_else(|| self.placement_output_index());
         let placed_rect = placement
             .and_then(|i| self.output_rects().get(i).copied())
             .unwrap_or_else(|| self.rect_at_pointer());
@@ -151,6 +154,7 @@ impl XdgShellHandler for JffState {
         crate::zone!("toplevel_destroyed");
         // Save it as it was, while it is still on the desk.
         self.session_toplevel_gone(surface.wl_surface());
+        self.note_x11_closed(surface.wl_surface());
         // Take the last picture of the window while it can still be drawn.
         let closing = self
             .desk

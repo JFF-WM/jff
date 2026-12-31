@@ -55,6 +55,11 @@ workspace-wall {
 // Windows
 // ---------------------------------------------------------------------------------------------
 
+// A new window opens on the monitor the pointer is on, or on the closest free one when a window
+// fills that. An X11 window (Steam and most games) opens on the monitor of the X11 window used
+// last: to play on another monitor, move Steam there first. A window-rule can still send a game
+// elsewhere, but then its mouse may not work.
+
 // Maximize new windows when they open (on by default). A window-rule can override it.
 maximize-new-windows #true
 

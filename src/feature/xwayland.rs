@@ -19,11 +19,14 @@ use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::process::{
     pidfd_open, pidfd_send_signal, waitid, Pid, PidfdFlags, Signal, WaitId, WaitIdOptions,
 };
+use smithay::desktop::Window;
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{Interest, Mode, PostAction};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::Resource;
 
-use crate::state::JffState;
+use crate::state::{is_window_for, JffState};
 
 const PROGRAM: &str = "xwayland-satellite";
 
@@ -47,6 +50,17 @@ pub struct Xwayland {
     wayland_display: String,
     /// When it was started again after it died.
     again: Vec<Instant>,
+    /// The X11 window that had the keyboard last.
+    used: Option<Used>,
+}
+
+struct Used {
+    /// Its satellite.
+    pid: u32,
+    /// `None` once it closed.
+    window: Option<Window>,
+    /// The monitor it was on when it closed.
+    monitor: String,
 }
 
 /// It is not started again when it died this often within `WINDOW`.
@@ -65,6 +79,69 @@ pub fn free_display() -> Option<u32> {
 }
 
 impl JffState {
+    /// The satellite `surface` comes from, `None` when it is not an X11 window.
+    fn satellite_of(&self, surface: &WlSurface) -> Option<u32> {
+        let pid = self.client_pid(&surface.client()?)?;
+        self.close_watch.is_protected(pid).then_some(pid)
+    }
+
+    /// The keyboard went to `surface`.
+    pub(crate) fn note_x11_focus(&mut self, surface: &WlSurface) {
+        let Some(pid) = self.satellite_of(surface) else {
+            return;
+        };
+        let window = self.desk.find_by(|w| is_window_for(w, surface));
+        if let Some(window) = window.map(|entry| entry.window.clone()) {
+            self.xwayland.used = Some(Used {
+                pid,
+                window: Some(window),
+                monitor: String::new(),
+            });
+        }
+    }
+
+    /// The window of `surface` closes, it is still on the desk.
+    pub(crate) fn note_x11_closed(&mut self, surface: &WlSurface) {
+        let Some(used) = &self.xwayland.used else {
+            return;
+        };
+        let Some(window) = used.window.as_ref().filter(|w| is_window_for(w, surface)) else {
+            return;
+        };
+        let monitor = self.monitor_showing(window);
+        if let Some(used) = &mut self.xwayland.used {
+            used.window = None;
+            used.monitor = monitor.unwrap_or_default();
+        }
+    }
+
+    /// The monitor a new X11 window of `surface` has to open on, as an index into `outputs`.
+    ///
+    /// The satellite makes the monitor of the X11 window used last the primary one. A game lays
+    /// itself out for that before we hear of its window, and Wine keeps the pointer in that place
+    /// also when the window opens elsewhere: no click would reach the game.
+    pub(crate) fn x11_placement(&self, surface: &WlSurface) -> Option<usize> {
+        let used = self.xwayland.used.as_ref()?;
+        if self.satellite_of(surface)? != used.pid {
+            return None;
+        }
+        let monitor = match &used.window {
+            Some(window) => self.monitor_showing(window)?,
+            None => used.monitor.clone(),
+        };
+        self.outputs
+            .iter()
+            .position(|o| o.name() == monitor && !self.transient_outputs.contains(o))
+    }
+
+    fn monitor_showing(&self, window: &Window) -> Option<String> {
+        let entry = self.desk.find_by(|w| w == window)?;
+        let size = entry.window.geometry().size;
+        let rect = self.rect_for_window(entry.pos, (size.w, size.h));
+        let at = self.output_rects().iter().position(|r| *r == rect)?;
+        Some(self.outputs.get(at)?.name())
+    }
+
     /// X11 for this session: the satellite an earlier jff left with `keep-alive`, else a new one.
     /// Exports `DISPLAY` for anything we start later. Has to run after `WAYLAND_DISPLAY` is set,
     /// the satellite connects back to us.
