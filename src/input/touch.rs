@@ -302,6 +302,7 @@ impl JffState {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        self.sync_pointer_mods();
         let mut frame = AxisFrame::new(time).source(AxisSource::Finger);
         if dx != 0.0 {
             frame = frame.value(Axis::Horizontal, -dx);

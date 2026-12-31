@@ -52,6 +52,7 @@ pub mod osk;
 pub mod overview_grid;
 pub mod pip;
 pub mod pixel_snap;
+pub mod pointer_mods;
 pub mod preferred_buffer;
 pub mod private_dir;
 pub mod rate_detect;

@@ -568,6 +568,9 @@ pub struct JffState {
     pub touch_sent: bool,
     /// What the first finger is for an app without touch (see `primitives/touch_mouse.rs`).
     pub touch_mouse: crate::primitives::touch_mouse::TouchMouse,
+    /// The app under the pointer that was told which modifiers are held.
+    pub pointer_mods:
+        crate::primitives::pointer_mods::PointerMods<smithay::reexports::wayland_server::Client>,
     /// The three-finger swipe on a touchscreen, when one is going on.
     pub touch_gesture: crate::primitives::touch::TouchGesture<smithay::backend::input::TouchSlot>,
     /// The swipe out of a monitor's top-left corner that opens the overview (touch hot corner).
@@ -954,6 +957,7 @@ impl JffState {
             swipe_axis: Default::default(),
             touch_mouse: Default::default(),
             touch_sent: false,
+            pointer_mods: Default::default(),
             ws_slide: None,
             ws_pill: Default::default(),
             tile_anim: Default::default(),

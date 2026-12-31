@@ -6,6 +6,7 @@ pub mod inject;
 pub mod key_glue;
 mod pick_list;
 pub mod player_seat;
+mod pointer_mods;
 pub mod repeat;
 pub mod serials;
 pub mod shared_pointer;
@@ -340,6 +341,7 @@ impl JffState {
                 if !self.take_pointer(self.user_of::<B, _>(&event)) {
                     return;
                 }
+                self.sync_pointer_mods();
                 self.hotkey_input_seen(None);
                 let pointer = self.pointer();
                 let source = event.source();
@@ -1102,6 +1104,7 @@ impl JffState {
         time: InputTime,
         serial: Serial,
     ) {
+        self.sync_pointer_mods();
         self.shared_pointer.button(button, state);
         self.cursor_pointer_activity();
         self.hotkey_input_seen(None);
