@@ -59,6 +59,15 @@ pub(super) struct Negotiated {
     pub modifiers: Vec<Modifier>,
 }
 
+impl Negotiated {
+    /// Whether the buffers have to be asked for as linear. `Invalid` is in the list of every GPU
+    /// and leaves the layout to the driver: with nothing else in common the other GPU cannot know
+    /// which one it was. A shared modifier goes with the buffer, that needs no flag.
+    fn linear_flag(&self) -> bool {
+        matches!(self.modifiers[..], [Modifier::Linear] | [Modifier::Invalid])
+    }
+}
+
 /// What the primary can draw into (`render`) and the secondary can sample from (`texture`), in
 /// the best of `wanted`.
 pub(super) fn negotiate(
@@ -114,7 +123,7 @@ pub(super) struct Chain {
 impl Chain {
     fn new(gbm: &GbmDevice<DeviceFd>, size: (i32, i32), scale: f64, format: Negotiated) -> Self {
         let mut flags = GbmBufferFlags::RENDERING;
-        if format.modifiers == [Modifier::Linear] {
+        if format.linear_flag() {
             flags |= GbmBufferFlags::LINEAR;
         }
         let allocator = GbmAllocator::new(gbm.clone(), flags);
@@ -422,6 +431,26 @@ mod tests {
                 modifiers: vec![Modifier::Linear]
             })
         );
+    }
+
+    #[test]
+    fn a_layout_the_other_gpu_cannot_know_is_linear() {
+        let tiled = Modifier::from(0x0100_0000_0000_0001u64);
+        let code = Fourcc::Xrgb8888;
+        let flag = |render: &[Modifier], texture: &[Modifier]| {
+            let of = |list: &[Modifier]| set(&list.iter().map(|m| (code, *m)).collect::<Vec<_>>());
+            negotiate(&of(render), &of(texture), &CROSS_FORMATS)
+                .expect("a format is shared")
+                .linear_flag()
+        };
+        let unknown = Modifier::Invalid;
+        assert!(flag(&[unknown], &[Modifier::Linear, unknown]));
+        assert!(flag(&[tiled, unknown], &[unknown]));
+        assert!(!flag(&[tiled, unknown], &[tiled, unknown]));
+        assert!(!flag(
+            &[Modifier::Linear, tiled, unknown],
+            &[Modifier::Linear, unknown]
+        ));
     }
 
     #[test]
