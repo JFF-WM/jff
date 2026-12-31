@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
@@ -122,6 +123,39 @@ Files:
     )
 }
 
+/// How much may wait for a client that does not read.
+const CLIENT_BUFFER: usize = 1024 * 1024;
+
+/// A game that loads does not read its events for a while. Unless told otherwise libwayland
+/// drops it once 4 KiB wait, which is a moment of moving the mouse. Asked for by name: it is new
+/// in libwayland 1.23, and jff has to start with an older one too.
+fn allow_busy_clients(display: &Display<JffState>) {
+    type SetMax = unsafe extern "C" fn(*mut c_void, usize);
+    let name = c"wl_display_set_default_max_buffer_size";
+    // SAFETY: a lookup in the library that is loaded already, which stays loaded.
+    let found = unsafe {
+        let flags = libc::RTLD_LAZY | libc::RTLD_NOLOAD;
+        let library = libc::dlopen(c"libwayland-server.so.0".as_ptr(), flags);
+        if library.is_null() {
+            library
+        } else {
+            libc::dlsym(library, name.as_ptr())
+        }
+    };
+    if found.is_null() {
+        tracing::info!("libwayland is older than 1.23: apps that hang can lose their connection");
+        return;
+    }
+    // SAFETY: that is its signature, and the display outlives the call.
+    unsafe {
+        let set_max = std::mem::transmute::<*mut c_void, SetMax>(found);
+        set_max(
+            display.handle().backend_handle().display_ptr().cast(),
+            CLIENT_BUFFER,
+        );
+    }
+}
+
 pub fn run() -> anyhow::Result<()> {
     install_panic_hook();
 
@@ -181,6 +215,7 @@ pub fn run() -> anyhow::Result<()> {
 
     let mut event_loop: EventLoop<JffState> = EventLoop::try_new()?;
     let display: Display<JffState> = Display::new()?;
+    allow_busy_clients(&display);
 
     // SIGTERM (what `wayland-logout` and a service manager send), SIGINT and SIGHUP end the
     // event loop, so what comes after it runs: the satellite is stopped, the session and the
