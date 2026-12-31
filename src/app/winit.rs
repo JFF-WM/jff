@@ -398,8 +398,14 @@ impl JffState {
                 .as_ref()
                 .and_then(|output| self.screenshot.as_ref().filter(|ui| ui.shows(output)));
             if locked {
-                // locked: lock surface only
+                // locked: lock surface only, and what types into it
                 if let Some(output) = &layer_output {
+                    elements.extend(crate::protocol::session_lock::lock_keyboard_elements(
+                        &mut *renderer,
+                        &self.session_lock,
+                        output,
+                        scale,
+                    ));
                     elements.extend(crate::protocol::session_lock::lock_surface_elements(
                         &mut *renderer,
                         &self.session_lock,

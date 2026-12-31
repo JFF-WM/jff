@@ -10,6 +10,12 @@
 //! on a black background: no window, no panel, no popup, no overview, no input-method popup. A
 //! monitor without a lock surface yet is black.
 //!
+//! The on-screen keyboard. With `on-screen-keyboard` in the config a tap on the lock screen starts
+//! it, or a machine with only a touchscreen could not be unlocked. Its panel is the one other
+//! thing that is drawn and can be reached: a layer surface made while the session is locked, by
+//! the very process jff started for it. One from before the lock is ended, and no other client's
+//! counts, whatever it calls itself. A command that starts the keyboard has to `exec` it.
+//!
 //! Nothing else gets input. The keyboard goes to a lock surface, the pointer can only reach one.
 //! Key and mouse bindings are off, with one exception: `Ctrl+Alt+F1..F12` (virtual terminal
 //! switching) still works, since it's the way out when a locker misbehaves.
@@ -32,10 +38,11 @@ use smithay::backend::renderer::element::surface::{
 };
 use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::desktop::{layer_map_for_output, LayerSurface, WindowSurfaceType};
 use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::reexports::wayland_server::DisplayHandle;
+use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use smithay::utils::{Logical, Physical, Point, Scale, SERIAL_COUNTER};
 use smithay::wayland::session_lock::{
     LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
@@ -60,6 +67,8 @@ pub struct SessionLock {
     awaiting: Vec<Output>,
     /// The lock surfaces, and the monitor each one covers.
     surfaces: Vec<(LockSurface, Output)>,
+    /// The panels of the on-screen keyboard jff started since the lock, and their monitors.
+    keyboard: Vec<(LayerSurface, Output)>,
 }
 
 impl SessionLock {
@@ -73,6 +82,7 @@ impl SessionLock {
             confirmation: None,
             awaiting: Vec::new(),
             surfaces: Vec::new(),
+            keyboard: Vec::new(),
         }
     }
 
@@ -127,7 +137,78 @@ pub fn lock_surface_elements(
     out
 }
 
+/// Render elements of the on-screen keyboard on the locked `output`. In front of the lock surface.
+pub fn lock_keyboard_elements(
+    renderer: &mut GlesRenderer,
+    lock: &SessionLock,
+    output: &Output,
+    scale: Scale<f64>,
+) -> Vec<JffElement> {
+    let mut out = Vec::new();
+    for (panel, on) in &lock.keyboard {
+        if on != output || !lock.locked {
+            continue;
+        }
+        let Some(geo) = layer_map_for_output(output).layer_geometry(panel) else {
+            continue;
+        };
+        let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+            render_elements_from_surface_tree(
+                &mut *renderer,
+                panel.wl_surface(),
+                geo.loc.to_physical_precise_round(scale),
+                scale,
+                1.0,
+                Kind::Unspecified,
+            );
+        crate::render::effects::gamut::wrap_surfaces(
+            &mut *renderer,
+            panel.wl_surface(),
+            elements,
+            &mut out,
+        );
+    }
+    out
+}
+
 impl JffState {
+    /// A panel was made. While locked it is let through when it is the on-screen keyboard's.
+    pub(crate) fn lock_new_panel(&mut self, panel: &LayerSurface, output: &Output) {
+        if !self.session_lock.locked {
+            return;
+        }
+        let pid = panel
+            .wl_surface()
+            .client()
+            .and_then(|client| client.get_credentials(&self.display_handle).ok())
+            .map(|creds| creds.pid);
+        if pid.is_some() && pid == self.osk_pid() {
+            self.session_lock
+                .keyboard
+                .push((panel.clone(), output.clone()));
+        }
+    }
+
+    /// The on-screen keyboard was ended.
+    pub(crate) fn lock_forget_keyboard(&mut self) {
+        self.session_lock.keyboard.clear();
+    }
+
+    /// The surface of the on-screen keyboard under `pos` and its origin, while locked.
+    fn lock_keyboard_under(
+        &self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        self.session_lock.keyboard.iter().find_map(|(panel, on)| {
+            let rect = output_rect(on);
+            let geo = layer_map_for_output(on).layer_geometry(panel)?;
+            let origin = Point::<i32, Logical>::from((rect.0, rect.1)) + geo.loc;
+            let (surface, at) =
+                panel.surface_under(pos - origin.to_f64(), WindowSurfaceType::TOPLEVEL)?;
+            Some((surface, (origin + at).to_f64()))
+        })
+    }
+
     /// Whether the session is locked.
     pub fn session_locked(&self) -> bool {
         self.session_lock.locked
@@ -149,11 +230,14 @@ impl JffState {
     }
 
     /// The lock surface under `pos` and its origin, while the session is locked: the only thing
-    /// the pointer can reach then.
+    /// the pointer can reach then, but for the on-screen keyboard in front of it.
     pub fn lock_surface_under(
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        if let Some(found) = self.lock_keyboard_under(pos) {
+            return Some(found);
+        }
         self.session_lock
             .surfaces
             .iter()
@@ -232,6 +316,7 @@ impl SessionLockHandler for JffState {
         self.abort_overview();
         self.dismiss_popups();
         self.control_end("locked");
+        self.osk_stop();
         if let Some(pointer) = self.seat.get_pointer() {
             if pointer.is_grabbed() {
                 pointer.unset_grab(
@@ -261,6 +346,7 @@ impl SessionLockHandler for JffState {
             return;
         }
         tracing::info!("session unlocked");
+        self.osk_stop();
         self.session_lock.locked = false;
         crate::app::supervise::note_locked(false);
         self.session_lock.confirmation = None;

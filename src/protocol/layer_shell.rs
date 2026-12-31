@@ -617,12 +617,14 @@ impl WlrLayerShellHandler for JffState {
             output.name()
         );
 
-        let result =
-            layer_map_for_output(&output).map_layer(&LayerSurface::new(surface.clone(), namespace));
+        let panel = LayerSurface::new(surface.clone(), namespace);
+        let result = layer_map_for_output(&output).map_layer(&panel);
         if let Err(err) = result {
             tracing::warn!("could not map the layer surface: {err:?}");
             surface.send_close();
+            return;
         }
+        self.lock_new_panel(&panel, &output);
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {

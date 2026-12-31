@@ -138,7 +138,13 @@ pub(super) fn collect_scene_elements(
         .clone()
         .filter(|_| config.blur().layers_wallpaper_only);
     if locked {
-        // locked: lock surface only
+        // locked: lock surface only, and what types into it
+        elements.extend(crate::protocol::session_lock::lock_keyboard_elements(
+            &mut *renderer,
+            session_lock,
+            &lit.output,
+            scale,
+        ));
         elements.extend(crate::protocol::session_lock::lock_surface_elements(
             &mut *renderer,
             session_lock,

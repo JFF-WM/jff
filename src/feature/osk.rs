@@ -4,6 +4,8 @@
 //! (wvkbd). It is started to show it and ended to hide it, which works for any of them. It opens
 //! on the monitor that was touched, like every panel that names none.
 //!
+//! On the lock screen every tap brings it, see `protocol/session_lock.rs`.
+//!
 //! Apps tell about their text fields with `zwp_text_input_v3`, and Smithay listens only while
 //! there is an input method. jff stands in for one, see `sync_compositor_input_method`.
 
@@ -30,6 +32,8 @@ enum Field {
     App(ClientId),
     /// The search box of the overview.
     Search,
+    /// The lock screen, all of it: lockers do not tell about a field.
+    Lock,
 }
 
 #[derive(Default)]
@@ -91,16 +95,18 @@ impl JffState {
             if !matches!(program.try_wait(), Ok(None)) {
                 self.osk.program = None;
                 self.osk.when.gone();
+                self.lock_forget_keyboard();
             }
         }
-        if self.config.on_screen_keyboard().is_none() || self.session_locked() {
-            self.osk.when.gone();
-            self.osk_end();
+        if self.config.on_screen_keyboard().is_none() {
+            self.osk_stop();
             return;
         }
         let now = Instant::now();
         let mut current = None;
-        if self.overview_active() {
+        if self.session_locked() {
+            current = self.lock_keyboard_surface().map(|_| Field::Lock);
+        } else if self.overview_active() {
             current = Some(Field::Search);
         } else {
             self.seat.text_input().with_active_text_input(|_, surface| {
@@ -110,6 +116,7 @@ impl JffState {
         let on_caret = self.osk.when.tapped(now).is_some_and(|at| match current {
             Some(Field::Search) => self.overview_search_at(at.into()),
             Some(Field::App(_)) => self.osk_on_caret(at),
+            Some(Field::Lock) => true,
             None => false,
         });
         let tapped = on_caret || self.osk.when.tap_got_field();
@@ -187,7 +194,21 @@ impl JffState {
         }
     }
 
+    /// End it, and forget the tap that brought it.
+    pub(crate) fn osk_stop(&mut self) {
+        self.osk.when.gone();
+        self.osk_end();
+    }
+
+    /// The process that is the keyboard. It is ours until it was waited for, so no other one can
+    /// have this id.
+    pub(crate) fn osk_pid(&self) -> Option<i32> {
+        let program = self.osk.program.as_ref()?;
+        i32::try_from(program.id()).ok()
+    }
+
     fn osk_end(&mut self) {
+        self.lock_forget_keyboard();
         let Some(mut program) = self.osk.program.take() else {
             return;
         };

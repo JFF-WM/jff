@@ -132,7 +132,8 @@ warp-mouse-to-focus #true
 // The keyboard for touchscreens: a program (wvkbd here) that a tap on a text field starts on
 // that monitor. It goes when the field is left, or when a real keyboard is typed on. A mouse
 // click never brings it. None by default. Some apps do not tell about their text fields, for
-// those there is `toggle-on-screen-keyboard`, for a bind or `jff msg`.
+// those there is `toggle-on-screen-keyboard`, for a bind or `jff msg`. On the lock screen a tap
+// anywhere brings it. A script that starts the keyboard has to `exec` it, or it stays hidden there.
 // on-screen-keyboard "wvkbd-mobintl" "-L" "300"
 
 // The GPU that draws everything (read at startup). By default it is the primary one, the GPU
