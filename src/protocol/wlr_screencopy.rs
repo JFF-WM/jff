@@ -80,6 +80,16 @@ struct PendingFrame {
     with_damage: bool,
 }
 
+/// However the copy ended, the buffer is the client's again. Some wait for that and not for
+/// `ready` alone.
+impl Drop for PendingFrame {
+    fn drop(&mut self) {
+        if self.buffer.is_alive() {
+            self.buffer.release();
+        }
+    }
+}
+
 /// Everything the protocol keeps between requests.
 pub struct WlrScreencopy {
     #[allow(dead_code)]
