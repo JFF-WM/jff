@@ -37,6 +37,8 @@ pub struct OnScreenKeyboard {
     pub when: Osk,
     program: Option<Child>,
     tapped: Option<Field>,
+    /// The field that is on is a terminal: all of its window takes the keys.
+    pub terminal: bool,
     /// A finger has been on a screen, maybe one without a device (a virtual touchscreen).
     touched: bool,
 }
@@ -134,16 +136,22 @@ impl JffState {
         }
     }
 
-    /// Whether `at` is about where the text cursor of the active field is.
+    /// Whether `at` is about where the text cursor of the active field is, or anywhere in a
+    /// terminal.
     fn osk_on_caret(&self, at: (f64, f64)) -> bool {
         let text_input = self.seat.text_input();
-        let (Some(caret), Some(surface)) = (text_input.cursor_rectangle(), text_input.focus())
-        else {
+        let Some(surface) = text_input.focus() else {
             return false;
         };
         let Some(window) =
             crate::protocol::text_input::surface_rect(&self.desk, &self.outputs, &surface)
         else {
+            return false;
+        };
+        if self.osk.terminal {
+            return window.to_f64().contains(at);
+        }
+        let Some(caret) = text_input.cursor_rectangle() else {
             return false;
         };
         let mut caret = caret.to_f64();

@@ -107,6 +107,8 @@ pub(crate) fn surface_rect(
 impl TextInputActivation for JffState {
     fn activated(&mut self, content_type: Option<(ContentHint, ContentPurpose)>) {
         self.osk.when.field_on();
+        self.osk.terminal =
+            content_type.is_some_and(|(_, purpose)| purpose == ContentPurpose::Terminal);
         self.key_glue.sensitive = content_type.is_some_and(|(hint, purpose)| {
             hint.contains(ContentHint::SensitiveData)
                 || matches!(purpose, ContentPurpose::Password | ContentPurpose::Pin)
