@@ -17,11 +17,13 @@
 //!
 //! The global is hidden from sandboxed clients, see `JffState::new`.
 
-use smithay::backend::input::{Event, InputEvent, KeyboardKeyEvent};
+use smithay::backend::input::{Event, InputEvent, KeyState, KeyboardKeyEvent};
 use smithay::input::keyboard::KeymapFile;
+use smithay::reexports::wayland_server::Client;
 use smithay::wayland::input_method::InputMethodSeat;
 use smithay::wayland::virtual_keyboard::{
-    VirtualKeyboardBackend, VirtualKeyboardHandler, VirtualKeyboardSpecialEvent,
+    VirtualKeyboardBackend, VirtualKeyboardHandler, VirtualKeyboardKeyEvent,
+    VirtualKeyboardSpecialEvent,
 };
 
 use crate::state::JffState;
@@ -39,7 +41,10 @@ impl VirtualKeyboardHandler for JffState {
                 // sent through the grab again they would loop, and being held by two sources
                 // at once the press never reached the client at all.
                 let grab_client = self.seat.input_method().keyboard_grab_client();
-                if grab_client.is_some() && grab_client == device.client() {
+                let client = device.client();
+                let has_grab = grab_client.is_some() && grab_client == client;
+                if has_grab || self.passed_on_release(client.as_ref(), &event) {
+                    self.note_passed_on(client, &event);
                     self.forward_key_bypassing_grab(
                         event.key_code(),
                         event.state(),
@@ -92,6 +97,30 @@ impl VirtualKeyboardHandler for JffState {
 }
 
 impl JffState {
+    /// A quick tap that leaves the text field ends the grab before the input method passes the
+    /// release on. The app has to get it, or it repeats the key forever.
+    fn passed_on_release(&self, client: Option<&Client>, event: &VirtualKeyboardKeyEvent) -> bool {
+        let focus = self.seat.get_keyboard().and_then(|k| k.current_focus());
+        event.state() == KeyState::Released
+            && self
+                .passed_on_keys
+                .get(&event.key_code())
+                .is_some_and(|(by, to)| Some(by) == client && Some(to) == focus.as_ref())
+    }
+
+    fn note_passed_on(&mut self, client: Option<Client>, event: &VirtualKeyboardKeyEvent) {
+        let focus = self.seat.get_keyboard().and_then(|k| k.current_focus());
+        match (event.state(), client, focus) {
+            (KeyState::Pressed, Some(client), Some(focus)) => {
+                self.passed_on_keys
+                    .insert(event.key_code(), (client, focus));
+            }
+            _ => {
+                self.passed_on_keys.remove(&event.key_code());
+            }
+        }
+    }
+
     /// Masks and layout as the keymap on the seat counts them. The focused client is told.
     fn set_seat_modifiers(&mut self, depressed: u32, latched: u32, locked: u32, group: u32) {
         if let Some(keyboard) = self.seat.get_keyboard() {
