@@ -1,6 +1,6 @@
-//! The workspace slide that follows the fingers: three fingers sideways on the touchpad move the
-//! workspaces along with them, and on release the slide either finishes with inertia or snaps
-//! back.
+//! The workspace slide that follows the fingers: three fingers sideways on the touchpad or a
+//! touchscreen move the workspaces along with them, and on release the slide either finishes
+//! with inertia or snaps back.
 //!
 //! The position is a fraction of the monitor width: `0.0` shows the workspace as it is, `0.4`
 //! has pushed it 40% of the width to the right so the previous workspace shows on the left,
@@ -24,6 +24,8 @@ const LOCK_SLOP: f64 = 12.0;
 const PROJECTION: f64 = 0.18;
 /// How much of the width the projected position needs to have moved to commit.
 const COMMIT: f64 = 0.5;
+/// The same on a touchscreen, where the picture goes only as far as the fingers.
+const TOUCH_COMMIT: f64 = 0.12;
 /// The fastest the fingers count as moving, in widths per second.
 const MAX_SPEED: f64 = 6.0;
 /// Fingers that rested this long before lifting have no speed.
@@ -148,6 +150,7 @@ enum Phase {
 #[derive(Clone, Debug)]
 pub struct Motion {
     phase: Phase,
+    commit: f64,
     /// Recent positions of the fingers, for their speed.
     samples: VecDeque<(Instant, f64)>,
 }
@@ -157,7 +160,16 @@ impl Motion {
     pub fn new(now: Instant) -> Self {
         Self {
             phase: Phase::Drag { pos: 0.0 },
+            commit: COMMIT,
             samples: VecDeque::from([(now, 0.0)]),
+        }
+    }
+
+    /// [`Motion::new`] for fingers on a touchscreen.
+    pub fn on_touchscreen(now: Instant) -> Self {
+        Self {
+            commit: TOUCH_COMMIT,
+            ..Self::new(now)
         }
     }
 
@@ -257,7 +269,7 @@ impl Motion {
             speed.signum()
         };
         let ahead = pos + speed * PROJECTION;
-        let commit = side != 0.0 && ahead.signum() == side && ahead.abs() >= COMMIT;
+        let commit = side != 0.0 && ahead.signum() == side && ahead.abs() >= self.commit;
         if !commit {
             self.phase = Phase::Settle {
                 since: now,

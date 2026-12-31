@@ -154,7 +154,7 @@ impl JffState {
     /// Three fingers began to move sideways: the workspaces start to follow them. Fingers that
     /// come down on a slide still settling take hold of it where it is. Does nothing with one
     /// workspace.
-    pub fn slide_begin(&mut self) {
+    pub fn slide_begin(&mut self, touchscreen: bool) {
         let now = Instant::now();
         self.slide_step(now);
         if let Some(slide) = self.ws_slide.as_mut() {
@@ -170,7 +170,11 @@ impl JffState {
         self.ws_slide = Some(WorkspaceSlide {
             output: self.desk.per_output().then(|| output.clone()),
             base: self.desk.current_on(&output),
-            motion: Motion::new(now),
+            motion: if touchscreen {
+                Motion::on_touchscreen(now)
+            } else {
+                Motion::new(now)
+            },
         });
     }
 
@@ -181,6 +185,15 @@ impl JffState {
         };
         slide.motion.drag(dx, Instant::now());
         self.queue_redraw_all();
+    }
+
+    /// The fingers moved sideways by `dx` pixels of the monitor they are on: the picture stays
+    /// under them.
+    pub fn slide_drag_touch(&mut self, dx: f64) {
+        let width = self
+            .output_at_pointer()
+            .map_or(1, |output| output_rect(&output).2.max(1));
+        self.slide_drag(dx * ws_slide::TRAVEL / f64::from(width));
     }
 
     /// The fingers lifted. When the slide counts, the neighbour becomes the shown workspace right

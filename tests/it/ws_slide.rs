@@ -190,3 +190,14 @@ fn a_vertical_swipe_stays_vertical() {
     lock.reset();
     assert_eq!(lock.axis(), None);
 }
+
+#[test]
+fn a_touchscreen_does_not_need_half_the_monitor() {
+    let t0 = Instant::now();
+    let mut touch = Motion::on_touchscreen(t0);
+    let end = swipe(&mut touch, t0, -TRAVEL * 0.25, 30, 30);
+    assert_eq!(touch.release(end), Release::Commit(Side::Next));
+    let mut touch = Motion::on_touchscreen(t0);
+    let end = swipe(&mut touch, t0, -TRAVEL * 0.08, 30, 30);
+    assert_eq!(touch.release(end), Release::Cancel);
+}

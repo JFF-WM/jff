@@ -366,6 +366,21 @@ fn three_fingers_moving_sideways_swipe() {
 }
 
 #[test]
+fn the_middle_of_the_fingers_can_be_followed() {
+    let mut g = G::default();
+    g.begin(three(FLAT), true);
+    let mut far = 0.0;
+    for (slot, (x, y)) in three(FLAT) {
+        g.moved(slot, (x + 30.0, y));
+        far += g.delta().0;
+    }
+    assert!((far - 30.0).abs() < 1e-9);
+    // One that is not of the gesture moves nothing.
+    g.moved(9, (500.0, 100.0));
+    assert_eq!(g.delta(), (0.0, 0.0));
+}
+
+#[test]
 fn a_swipe_counts_once() {
     let mut g = G::default();
     g.begin(three(FLAT), true);

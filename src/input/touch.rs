@@ -18,7 +18,7 @@
 //! `absolute_on_output`, which undoes the turn on the position the panel reports.
 //!
 //! Three fingers down are the compositor's own gesture (`primitives::touch::TouchGesture`),
-//! like the three-finger touchpad swipe: sideways switches workspace, up opens the overview,
+//! like the three-finger touchpad swipe: sideways the workspaces follow them, up opens the overview,
 //! down closes it. When the third finger lands, the client gets `wl_touch.cancel`, a press
 //! the first finger made on the pointer side is let go, and every finger belongs to the
 //! gesture until all are up. That also means a client never sees a three-finger pinch.
@@ -51,7 +51,7 @@ use smithay::utils::{Logical, Point, Serial, SERIAL_COUNTER};
 use super::BTN_LEFT;
 use crate::feature::outputs::output_rect;
 use crate::primitives::layout;
-use crate::primitives::touch::{touch_output_mapped, Finger, Screen};
+use crate::primitives::touch::{touch_output_mapped, Finger, Screen, GESTURE_FINGERS};
 use crate::state::JffState;
 
 impl JffState {
@@ -276,6 +276,7 @@ impl JffState {
         }
         let allowed = !self.session_locked() && self.screenshot.is_none();
         if self.touch_gesture.begin(self.fingers.positions(), allowed) {
+            self.swipe_axis.reset();
             self.touch_begin_gesture(time);
             return;
         }
@@ -367,8 +368,10 @@ impl JffState {
             finger.at = (pos.x, pos.y);
         }
         if self.touch_gesture.is_active() {
-            if let Some(swipe) = self.touch_gesture.moved(slot, (pos.x, pos.y)) {
-                self.run_swipe(swipe);
+            let swipe = self.touch_gesture.moved(slot, (pos.x, pos.y));
+            // Once a finger lifted, the slide goes on by itself.
+            if self.fingers.len() >= GESTURE_FINGERS {
+                self.swipe_moved(self.touch_gesture.delta(), swipe, true);
             }
             return;
         }
@@ -423,6 +426,7 @@ impl JffState {
         self.touch_settle(slot, finger, time);
         if self.touch_gesture.is_active() {
             self.touch_gesture.lift(slot);
+            self.slide_release();
             if self.fingers.is_empty() {
                 self.touch_gesture.end();
             }
@@ -498,6 +502,9 @@ impl JffState {
     /// The device dropped every touch (a palm, a suspend): clients get a cancel, and a press
     /// the compositor still holds for the primary finger is let go.
     pub(crate) fn touch_cancel(&mut self, time: InputTime) {
+        if self.touch_gesture.is_active() {
+            self.slide_release();
+        }
         self.touch_gesture.end();
         let fingers = self.fingers.clear();
         self.touch_send_cancel(&fingers);
@@ -522,6 +529,7 @@ impl JffState {
             for finger in &gone {
                 self.touch_gesture.lift(finger.slot);
             }
+            self.slide_release();
             if self.fingers.is_empty() {
                 self.touch_gesture.end();
             }

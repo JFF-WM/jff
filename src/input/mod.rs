@@ -99,6 +99,28 @@ impl JffState {
 }
 
 impl JffState {
+    /// The fingers of a swipe jff keeps moved. Sideways, the workspaces follow them right away,
+    /// the swipe up and down that opens and closes the overview counts once it has gone far
+    /// enough (`swipe`).
+    fn swipe_moved(&mut self, (dx, dy): (f64, f64), swipe: Option<Swipe>, touchscreen: bool) {
+        let known = self.swipe_axis.axis().is_some();
+        if let Lock::Horizontal(dx) = self.swipe_axis.feed(dx, dy) {
+            if !known {
+                self.slide_begin(touchscreen);
+            }
+            if touchscreen {
+                self.slide_drag_touch(dx);
+            } else {
+                self.slide_drag(dx);
+            }
+        }
+        if self.swipe_axis.axis() == Some(SwipeAxis::Vertical) {
+            if let Some(swipe) = swipe {
+                self.run_swipe(swipe);
+            }
+        }
+    }
+
     fn run_swipe(&mut self, swipe: Swipe) {
         match swipe {
             Swipe::Left => self.goto_workspace(Goto::Next),
@@ -390,20 +412,8 @@ impl JffState {
             InputEvent::GestureSwipeUpdate { event } => {
                 if self.swipe.is_kept() {
                     let delta = event.delta();
-                    // Sideways, the workspaces follow the fingers right away, the swipe up and
-                    // down that opens and closes the overview counts once it has gone far enough.
-                    let known = self.swipe_axis.axis().is_some();
-                    if let Lock::Horizontal(dx) = self.swipe_axis.feed(delta.x, delta.y) {
-                        if !known {
-                            self.slide_begin();
-                        }
-                        self.slide_drag(dx);
-                    }
-                    if let Some(swipe) = self.swipe.update(delta.x, delta.y) {
-                        if self.swipe_axis.axis() == Some(SwipeAxis::Vertical) {
-                            self.run_swipe(swipe);
-                        }
-                    }
+                    let swipe = self.swipe.update(delta.x, delta.y);
+                    self.swipe_moved((delta.x, delta.y), swipe, false);
                     return;
                 }
                 let pointer = self.pointer();

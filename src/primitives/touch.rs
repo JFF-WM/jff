@@ -213,6 +213,8 @@ pub struct TouchGesture<S> {
     swipe: super::swipe::SwipeTracker,
     points: Vec<(S, (f64, f64))>,
     centroid: (f64, f64),
+    /// How far the last move took the middle.
+    delta: (f64, f64),
 }
 
 impl<S> Default for TouchGesture<S> {
@@ -222,6 +224,7 @@ impl<S> Default for TouchGesture<S> {
             swipe: Default::default(),
             points: Vec::new(),
             centroid: (0.0, 0.0),
+            delta: (0.0, 0.0),
         }
     }
 }
@@ -270,6 +273,7 @@ impl<S: Copy + PartialEq> TouchGesture<S> {
     /// A finger moved. Gives the direction once the middle of the fingers went far enough
     /// (once per gesture).
     pub fn moved(&mut self, slot: S, at: (f64, f64)) -> Option<super::swipe::Swipe> {
+        self.delta = (0.0, 0.0);
         if !self.active {
             return None;
         }
@@ -277,7 +281,13 @@ impl<S: Copy + PartialEq> TouchGesture<S> {
         let now = centroid_of(&self.points);
         let (dx, dy) = (now.0 - self.centroid.0, now.1 - self.centroid.1);
         self.centroid = now;
+        self.delta = (dx, dy);
         self.swipe.update(dx, dy)
+    }
+
+    /// How far the last [`TouchGesture::moved`] took the middle of the fingers.
+    pub fn delta(&self) -> (f64, f64) {
+        self.delta
     }
 
     /// A finger lifted: the middle moves to the fingers left, which is not a swipe.
