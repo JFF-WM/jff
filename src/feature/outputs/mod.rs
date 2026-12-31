@@ -53,7 +53,7 @@ pub fn advertise_output(
     })
 }
 
-const EDGE_MARGIN: f64 = 2.0;
+pub(crate) const EDGE_MARGIN: f64 = 2.0;
 
 /// The longest an unplugged monitor's global stays around for clients to react first.
 pub const GLOBAL_GRACE: Duration = Duration::from_secs(10);
@@ -366,14 +366,23 @@ impl JffState {
     }
 
     pub fn edge_drop_mode(&self, at: Point<f64, Logical>) -> Option<WindowMode> {
+        self.edge_drop_mode_within(at, EDGE_MARGIN)
+    }
+
+    /// [`JffState::edge_drop_mode`] with an edge `margin` px wide.
+    pub fn edge_drop_mode_within(
+        &self,
+        at: Point<f64, Logical>,
+        margin: f64,
+    ) -> Option<WindowMode> {
         let rects = self.output_rects();
         let i = layout::nearest((at.x, at.y), &rects)?;
-        match geom::edge_at(rects[i], (at.x, at.y), EDGE_MARGIN) {
+        match geom::edge_at(rects[i], (at.x, at.y), margin) {
             Some(side @ (Side::Left | Side::Right)) => Some(WindowMode::Snapped(side)),
             Some(_) => Some(WindowMode::Maximized),
             // The bottom edge makes tabs, where containers are on.
             None if self.config.tiling_containers()
-                && geom::at_bottom_edge(rects[i], (at.x, at.y), EDGE_MARGIN) =>
+                && geom::at_bottom_edge(rects[i], (at.x, at.y), margin) =>
             {
                 Some(WindowMode::Snapped(Side::Bottom))
             }

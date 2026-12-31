@@ -15,9 +15,15 @@ use smithay::input::SeatHandler;
 use smithay::utils::{Logical, Point};
 
 use crate::desk::{Pos, WindowMode};
+use crate::feature::outputs::EDGE_MARGIN;
 use crate::primitives::geom;
 use crate::protocol::xx_zones::ZoneDrag;
 use crate::state::JffState;
+
+/// How far down (px) a finger pulls a maximized window before it comes loose.
+const PULL: f64 = 40.0;
+/// The edge of the monitor for a finger, which does not get to the last pixels.
+const TOUCH_EDGE: f64 = 16.0;
 
 pub struct MoveGrab {
     start_data: GrabStartData<JffState>,
@@ -33,6 +39,12 @@ pub struct MoveGrab {
     moved: bool,
     /// The zone that moves along (Alt+drag on a member of a zone).
     zone: Option<ZoneDrag>,
+    /// A finger drags it, not the mouse.
+    touch: bool,
+    /// Still maximized: it comes loose once it is pulled down far enough.
+    held: bool,
+    /// It was maximized when the drag began.
+    loosened: bool,
 }
 
 impl MoveGrab {
@@ -46,6 +58,24 @@ impl MoveGrab {
             saved_restore: None,
             moved: false,
             zone: None,
+            touch: false,
+            held: false,
+            loosened: false,
+        }
+    }
+
+    /// A finger drags it.
+    pub fn with_touch(mut self) -> Self {
+        self.touch = true;
+        self
+    }
+
+    /// A finger is on the title bar of a maximized window.
+    pub fn new_held(start_data: GrabStartData<JffState>, window: Window) -> Self {
+        Self {
+            touch: true,
+            held: true,
+            ..Self::new(start_data, window, (0, 0))
         }
     }
 
@@ -70,6 +100,11 @@ impl MoveGrab {
     }
 }
 
+/// Whether a maximized window comes loose when a finger went from `start` to `now`.
+pub fn pulled_loose(start: Point<f64, Logical>, now: Point<f64, Logical>) -> bool {
+    now.y - start.y >= PULL
+}
+
 /// Window position after the pointer travels from `start` to `now`.
 pub fn dragged_pos(initial: Pos, start: Point<f64, Logical>, now: Point<f64, Logical>) -> Pos {
     (
@@ -89,6 +124,21 @@ pub fn shrunk_geometry(
     )
 }
 
+impl MoveGrab {
+    /// How wide the edges of the monitor are for this drag. A finger that began within the wide
+    /// one only wanted to move the window along it.
+    fn edge_margin(&self, data: &JffState) -> f64 {
+        let began_there = data
+            .edge_drop_mode_within(self.start_data.location, TOUCH_EDGE)
+            .is_some();
+        if self.touch && (self.loosened || !began_there) {
+            TOUCH_EDGE
+        } else {
+            EDGE_MARGIN
+        }
+    }
+}
+
 impl PointerGrab<JffState> for MoveGrab {
     fn motion(
         &mut self,
@@ -102,6 +152,17 @@ impl PointerGrab<JffState> for MoveGrab {
 
         let window = self.window.clone();
         self.last = event.location;
+        if self.held {
+            if !pulled_loose(self.start_data.location, self.last) {
+                return;
+            }
+            let Some(pos) = data.pull_loose(&window, self.start_data.location) else {
+                return;
+            };
+            self.initial_pos = pos;
+            self.held = false;
+            self.loosened = true;
+        }
         self.moved |= event.location != self.start_data.location;
         let pos = dragged_pos(self.initial_pos, self.start_data.location, self.last);
         data.desk.set_pos_where(|w| *w == window, pos);
@@ -228,8 +289,12 @@ impl PointerGrab<JffState> for MoveGrab {
         let Some(toplevel) = window.toplevel().cloned() else {
             return;
         };
+        // Never pulled far enough: nothing changed.
+        if self.held {
+            return;
+        }
         let at_edge = if self.moved {
-            data.edge_drop_mode(self.last)
+            data.edge_drop_mode_within(self.last, self.edge_margin(data))
         } else {
             None
         };

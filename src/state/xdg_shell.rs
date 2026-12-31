@@ -203,10 +203,16 @@ impl XdgShellHandler for JffState {
         else {
             return;
         };
-        let draggable = matches!(
-            self.desk.mode_of(|w| *w == window),
-            WindowMode::Floating | WindowMode::Snapped(_)
-        );
+        let mode = self.desk.mode_of(|w| *w == window);
+        // A finger pulls a maximized window off by its title bar.
+        if mode == WindowMode::Maximized
+            && !self.fingers.is_empty()
+            && self.start_pull(&window, start_data.clone(), serial)
+        {
+            self.touch_taken_by_grab(serial);
+            return;
+        }
+        let draggable = matches!(mode, WindowMode::Floating | WindowMode::Snapped(_));
         if draggable && self.start_move(&window, start_data, serial) {
             // A finger that started this drag belongs to the grab now, not to the client.
             self.touch_taken_by_grab(serial);

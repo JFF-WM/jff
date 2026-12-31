@@ -1523,6 +1523,9 @@ impl JffState {
             }
             None => MoveGrab::new(start_data, window.clone(), initial_pos),
         };
+        if !self.fingers.is_empty() {
+            grab = grab.with_touch();
+        }
         if let (Some(zone), true) = (zone, floated) {
             self.zone_drag_begin(&zone);
             grab = grab.with_zone(zone);
@@ -1530,6 +1533,54 @@ impl JffState {
         self.dragging_window = window.user_data().get::<WindowId>().map(|id| id.0);
         pointer.set_grab(self, grab, serial, Focus::Clear);
         true
+    }
+
+    /// A finger landed on the title bar of the maximized `window`: once it has pulled far enough
+    /// the window comes loose and goes along.
+    pub(crate) fn start_pull(
+        &mut self,
+        window: &Window,
+        start_data: GrabStartData<JffState>,
+        serial: smithay::utils::Serial,
+    ) -> bool {
+        let tied = self.desk.container_of(|w| w == window).is_some()
+            || self.desk.is_parked(|w| w == window);
+        let Some(pointer) = self.seat.get_pointer().filter(|_| !tied) else {
+            return false;
+        };
+        self.dragging_window = window.user_data().get::<WindowId>().map(|id| id.0);
+        let grab = MoveGrab::new_held(start_data, window.clone());
+        pointer.set_grab(self, grab, serial, Focus::Clear);
+        true
+    }
+
+    /// Float the maximized `window` with the size it had before, under `at` where the finger
+    /// took it. Returns its position, `None` when it is not maximized anymore.
+    pub(crate) fn pull_loose(
+        &mut self,
+        window: &Window,
+        at: Point<f64, Logical>,
+    ) -> Option<(i32, i32)> {
+        if self.desk.mode_of(|w| w == window) != WindowMode::Maximized {
+            return None;
+        }
+        let toplevel = window.toplevel()?.clone();
+        let (pos, full) = self
+            .desk
+            .find_by(|w| w == window)
+            .map(|e| (e.pos, e.window.geometry().size))?;
+        let monitor = self.rect_for_window(pos, (full.w, full.h));
+        let restore = self.desk.float_in_place_where(|w| w == window);
+        // One that filled the monitor before it was maximized would not look any looser.
+        let size = restore
+            .map(|(_, size)| size)
+            .filter(|size| size.0 < full.w && size.1 < full.h)
+            .unwrap_or_else(|| shrunk_geometry(monitor, at).1);
+        // The title bar keeps its height, so the finger stays on it.
+        let (x, _) = geom::pointer_anchored_pos((pos.0, pos.1, full.w, full.h), size, (at.x, at.y));
+        self.desk.set_pos_where(|w| w == window, (x, pos.1));
+        configure_mode(&toplevel, WindowMode::Floating, false, Some(size));
+        Some((x, pos.1))
     }
 
     /// Put the pointer at `pos` in the shared space, clamped to the monitors, as if the mouse
