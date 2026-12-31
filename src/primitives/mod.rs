@@ -70,6 +70,7 @@ pub mod theme;
 pub mod tile_anim;
 pub mod tile_tree;
 pub mod touch;
+pub mod touch_mouse;
 pub mod view_scale;
 pub mod virtual_touch;
 pub mod ws_slide;

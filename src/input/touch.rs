@@ -24,9 +24,10 @@
 //! gesture until all are up. That also means a client never sees a three-finger pinch.
 //!
 //! A client that never bound `wl_touch` would be deaf to all of this, so the primary finger
-//! over such a client is passed on as `wl_pointer` events: the pointer gets focus on the
-//! client's surface, follows the finger and presses the left button. Other fingers are not
-//! emulated, and the pointer leaves the client when the finger lifts.
+//! over such a client is passed on as `wl_pointer` events: a tap clicks, a drag scrolls, a long
+//! press is a right click and a tap followed by a drag holds the left button (see
+//! `primitives/touch_mouse.rs`). Other fingers are not emulated, and the pointer leaves the
+//! client when the finger lifts.
 //!
 //! A finger that starts in the top-left corner of a monitor and swipes diagonally away from it
 //! opens the overview, the touchscreen's hot corner (`hot-corner { touch-size }`). The app has
@@ -38,23 +39,32 @@
 //!
 //! Not done yet: Alt+drag keeping its first press from the client.
 
+use std::time::Instant;
+
 use smithay::backend::input::{
-    AbsolutePositionEvent, ButtonState, Device, Event, InputBackend, InputTime, TouchEvent,
-    TouchSlot,
+    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, Event, InputBackend, InputTime,
+    TouchEvent, TouchSlot,
 };
-use smithay::input::pointer::{GrabStartData, MotionEvent as PointerMotionEvent};
+use smithay::backend::renderer::utils::with_renderer_surface_state;
+use smithay::input::pointer::{AxisFrame, GrabStartData, MotionEvent as PointerMotionEvent};
 use smithay::input::touch::{DownEvent, MotionEvent, OrientationEvent, ShapeEvent, UpEvent};
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{Logical, Point, Serial, SERIAL_COUNTER};
 use smithay::wayland::compositor::{get_parent, get_role};
 use smithay::wayland::shell::xdg::XDG_POPUP_ROLE;
 
-use super::BTN_LEFT;
+use super::{BTN_LEFT, BTN_RIGHT};
+use crate::desk::WindowMode;
 use crate::feature::outputs::output_rect;
 use crate::primitives::layout;
 use crate::primitives::touch::{touch_output_mapped, Finger, Screen, GESTURE_FINGERS};
+use crate::primitives::touch_mouse::{Lifted, Moved, LONG_PRESS};
 use crate::state::JffState;
+
+/// A subsurface no thicker than this (px) is a title bar or an edge an app draws around itself.
+const DECORATION: i32 = 64;
 
 impl JffState {
     /// The monitor the touchscreen called `device` covers, as an index into the outputs.
@@ -234,8 +244,85 @@ impl JffState {
             );
         }
         if finger.emulated {
+            let lifted = self.touch_mouse.cancel();
+            self.touch_scroll_end(lifted, time);
             self.touch_move_pointer(Point::from(finger.at), time, None);
         }
+    }
+
+    /// Whether a drag on `surface` of an app without touch is one of the mouse: on the title bar
+    /// or the edge it draws itself, in fullscreen (a game), or with a modifier held.
+    fn touch_wants_button(&self, surface: &WlSurface) -> bool {
+        let held = self
+            .seat
+            .get_keyboard()
+            .map(|keyboard| keyboard.modifier_state())
+            .is_some_and(|mods| mods.ctrl || mods.alt || mods.shift || mods.logo);
+        if held {
+            return true;
+        }
+        if get_parent(surface).is_some() {
+            let size = with_renderer_surface_state(surface, |state| state.surface_size()).flatten();
+            return size.is_some_and(|size| size.w.min(size.h) <= DECORATION);
+        }
+        self.desk
+            .find_by(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface))
+            .is_some_and(|entry| entry.mode == WindowMode::Fullscreen)
+    }
+
+    /// Look again when the finger has rested long enough for a right click.
+    fn touch_wait_long_press(&mut self) {
+        let timer = Timer::from_duration(LONG_PRESS);
+        let added = self.loop_handle.insert_source(timer, |_, _, state| {
+            if state.touch_mouse.long_press(Instant::now()) {
+                // Not a tap on a text field.
+                state.osk.when.cancel_tap();
+                state.touch_click(BTN_RIGHT, InputTime::now());
+            }
+            TimeoutAction::Drop
+        });
+        if let Err(err) = added {
+            tracing::warn!("no timer for a long press: {}", err.error);
+        }
+    }
+
+    /// Click `button` where the finger is.
+    fn touch_click(&mut self, button: u32, time: InputTime) {
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            self.pointer_button_with(button, state, time, SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    /// Scroll what is under the pointer so that it goes along with the finger.
+    fn touch_scroll(&mut self, dx: f64, dy: f64, time: InputTime) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let mut frame = AxisFrame::new(time).source(AxisSource::Finger);
+        if dx != 0.0 {
+            frame = frame.value(Axis::Horizontal, -dx);
+        }
+        if dy != 0.0 {
+            frame = frame.value(Axis::Vertical, -dy);
+        }
+        pointer.axis(self, frame);
+        pointer.frame(self);
+    }
+
+    /// The finger that scrolled is gone: the client may let the content roll on.
+    fn touch_scroll_end(&mut self, lifted: Lifted, time: InputTime) {
+        let (Lifted::ScrollEnd { across }, Some(pointer)) = (lifted, self.seat.get_pointer())
+        else {
+            return;
+        };
+        let axis = if across {
+            Axis::Horizontal
+        } else {
+            Axis::Vertical
+        };
+        let frame = AxisFrame::new(time).source(AxisSource::Finger).stop(axis);
+        pointer.axis(self, frame);
+        pointer.frame(self);
     }
 
     pub(crate) fn touch_down<B: InputBackend>(&mut self, event: &B::TouchDownEvent) {
@@ -316,10 +403,22 @@ impl JffState {
         };
         if primary {
             self.touch_move_pointer(pos, time, emulated.clone());
+            if emulated.is_some() {
+                // The first one only enters. kitty has no use for a click before a move.
+                self.touch_move_pointer(pos, time, emulated.clone());
+            }
             // The overview and the screenshot selection act on the press themselves. An open
             // menu keeps a tap on itself to the menu alone (see `touch_in_popup_grab`),
             // unless the client is getting a pointer, which sees the tap as it is.
-            if modal || emulated.is_some() || !self.touch_in_popup_grab(pos) {
+            let direct = emulated
+                .as_ref()
+                .is_none_or(|(surface, _)| self.touch_wants_button(surface));
+            let press = self
+                .touch_mouse
+                .down((pos.x, pos.y), direct, Instant::now());
+            if !press {
+                self.touch_wait_long_press();
+            } else if modal || emulated.is_some() || !self.touch_in_popup_grab(pos) {
                 self.pointer_button_with(BTN_LEFT, ButtonState::Pressed, time, serial);
                 if let Some(finger) = self.fingers.get_mut(slot) {
                     finger.pressed = true;
@@ -410,6 +509,17 @@ impl JffState {
             return;
         }
         if self.fingers.is_primary(slot) {
+            let moved = self.touch_mouse.moved((pos.x, pos.y));
+            if emulated {
+                match moved {
+                    Moved::Pointer => {}
+                    Moved::Nothing => return,
+                    Moved::Scroll(dx, dy) => {
+                        self.touch_scroll(dx, dy, time);
+                        return;
+                    }
+                }
+            }
             let focus = if emulated {
                 self.pointer_focus_under(pos)
             } else {
@@ -446,11 +556,24 @@ impl JffState {
         if self.player_touch_up(slot, time) {
             return;
         }
+        let primary = self.fingers.is_primary(slot);
         let Some(finger) = self.fingers.up(slot) else {
             return;
         };
-        self.osk.when.up(std::time::Instant::now());
+        let now = Instant::now();
+        self.osk.when.up(now);
         self.touch_corner.cancel();
+        if primary {
+            let rested = self.touch_mouse.rested(now);
+            let lifted = self.touch_mouse.up(now);
+            if finger.emulated && lifted == Lifted::Click {
+                self.touch_click(BTN_LEFT, time);
+            }
+            self.touch_scroll_end(lifted, time);
+            if rested && finger.pressed && self.overview_active() {
+                self.overview_long_press(finger.at.into(), time);
+            }
+        }
         self.touch_settle(slot, finger, time);
         if self.touch_gesture.is_active() {
             self.touch_gesture.lift(slot);

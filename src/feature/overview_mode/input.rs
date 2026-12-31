@@ -598,6 +598,18 @@ impl JffState {
         }
     }
 
+    /// A finger rested at `p` and lifted: what a right click on a window or a tab does. Nothing on
+    /// empty space, where a right click closes the overview.
+    pub(crate) fn overview_long_press(&mut self, p: Point<f64, Logical>, time: InputTime) {
+        if self.overview_layer_under(p).is_some()
+            || (self.overview_tab_hit(p).is_none() && self.overview_hit(p).is_none())
+        {
+            return;
+        }
+        self.overview_button(BTN_RIGHT, ButtonState::Pressed, time);
+        self.overview_button(BTN_RIGHT, ButtonState::Released, time);
+    }
+
     /// Carry out a key pressed while the overview is open.
     pub fn handle_overview_key(&mut self, key: OverviewKey) {
         match key {

@@ -97,6 +97,7 @@ mod tile_anim;
 mod tile_tree;
 mod toplevel_icon;
 mod touch;
+mod touch_mouse;
 mod virtual_touch;
 mod watchdog;
 mod window_anim;

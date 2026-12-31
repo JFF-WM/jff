@@ -66,9 +66,10 @@ To read the script before running it, download it first:
   fingers belong to jff: swipe sideways to change workspace, up to open the
   overview, down to close it, just like on a touchpad. Pick which monitor each
   touchscreen covers, rotated and scaled screens line up on their own, and apps
-  that have never heard of touch still get your taps as clicks. Tap a text field
-  and the on-screen keyboard of your choice comes up. Pens and graphics tablets
-  work too.
+  that have never heard of touch still work with a finger: tap to click, drag to
+  scroll, hold for a right click, tap and drag to select. Tap a text field and
+  the on-screen keyboard of your choice comes up. Pens and graphics tablets work
+  too.
 - **Multi-monitor:** positions, modes, hotplug, rotation, scaling, adaptive sync,
   HDR, and an ICC calibration profile per monitor. Works with wlr-randr and
   kanshi.

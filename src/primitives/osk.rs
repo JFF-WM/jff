@@ -66,6 +66,11 @@ impl Osk {
         }
     }
 
+    /// The finger does something else.
+    pub fn cancel_tap(&mut self) {
+        self.tap = None;
+    }
+
     pub fn up(&mut self, now: Instant) {
         if let Some(tap) = self.tap.as_mut() {
             tap.lifted.get_or_insert(now);
