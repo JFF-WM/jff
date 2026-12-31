@@ -128,6 +128,12 @@ warp-mouse-to-focus #true
 // that toast. A toast for an error (the freeze failed) is still shown.
 // freeze-toast #false
 
+// The keyboard for touchscreens: a program (wvkbd here) that a tap on a text field starts on
+// that monitor. It goes when the field is left, or when a real keyboard is typed on. A mouse
+// click never brings it. None by default. Some apps do not tell about their text fields, for
+// those there is `toggle-on-screen-keyboard`, for a bind or `jff msg`.
+// on-screen-keyboard "wvkbd-mobintl" "-L" "300"
+
 // The GPU that draws everything (read at startup). By default it is the primary one, the GPU
 // the machine booted on. Every other GPU is opened too and lights the monitors wired to it, with
 // no setting needed: they are named and set up in `outputs` like any other monitor. A name

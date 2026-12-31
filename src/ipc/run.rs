@@ -632,6 +632,10 @@ impl JffState {
                     windows
                 ))
             }
+            Request::ToggleOnScreenKeyboard => {
+                let shown = self.toggle_osk()?;
+                Ok(format!("{{\"ok\":true,\"shown\":{shown}}}\n"))
+            }
             Request::ToggleOverview => {
                 // Same as the key binding. It can decline (a move or resize is going on), so the
                 // reply says what state it ended in.

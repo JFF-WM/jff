@@ -692,6 +692,7 @@ fn end_of_pass(state: &mut JffState) {
     state.idle_dpms_tick();
     state.service_session_lock();
     state.auto_open_overview();
+    state.osk_tick();
     state.share_window_list();
     state.publish_paced();
     state.stop_sharing_window_list();

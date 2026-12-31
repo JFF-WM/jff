@@ -749,6 +749,9 @@ impl JffState {
         // wait in the connection and all arrive at once when it thaws (see `is_frozen`). The
         // xkb state was updated in step 1, so the modifiers stay right for the next window.
         // A key that changed a modifier (Shift, Caps Lock) does not repeat.
+        if source == KeyboardSource::MAIN && pressed && !mods_changed {
+            self.osk_real_key();
+        }
         let info = key_typed
             .take()
             .map_or(key_glue::KeyInfo::OTHER, |(sym, mods)| {
@@ -1324,6 +1327,11 @@ impl JffState {
             Action::MoveToScratchpad => self.move_to_scratchpad_focused(),
             Action::Scratchpad => self.toggle_scratchpad(),
             Action::Overview => self.toggle_overview(),
+            Action::ToggleOnScreenKeyboard => {
+                if let Err(err) = self.toggle_osk() {
+                    self.show_error("On-screen keyboard", &err);
+                }
+            }
             Action::SwitchWindow { backwards } => self.open_switcher(backwards),
             Action::Workspace(goto) => self.goto_workspace(goto),
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),

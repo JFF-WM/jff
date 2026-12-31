@@ -573,6 +573,11 @@ impl Config {
         self.freeze_toast
     }
 
+    /// The program that is the keyboard on a touchscreen (`on-screen-keyboard`, none by default).
+    pub fn on_screen_keyboard(&self) -> Option<&[String]> {
+        self.on_screen_keyboard.as_deref()
+    }
+
     /// Whether the window under the pointer gets the keyboard (`focus-follows-mouse`, off by
     /// default).
     pub fn focus_follows_mouse(&self) -> bool {

@@ -279,6 +279,7 @@ impl JffState {
         if let Some(finger) = self.fingers.get_mut(slot) {
             finger.at = (pos.x, pos.y);
         }
+        self.osk_touch_down(pos, primary && !modal);
         // Only a lone finger can swipe out of the corner.
         if primary && !modal && self.screenshot.is_none() {
             let inside = self.touch_corner_at(pos);
@@ -385,6 +386,7 @@ impl JffState {
         let Some(finger) = self.fingers.get(slot) else {
             return;
         };
+        self.osk.when.moved((at.x, at.y));
         let (forwarded, target, emulated) =
             (finger.forwarded, finger.target.clone(), finger.emulated);
         let pos: Point<f64, Logical> =
@@ -447,6 +449,7 @@ impl JffState {
         let Some(finger) = self.fingers.up(slot) else {
             return;
         };
+        self.osk.when.up(std::time::Instant::now());
         self.touch_corner.cancel();
         self.touch_settle(slot, finger, time);
         if self.touch_gesture.is_active() {

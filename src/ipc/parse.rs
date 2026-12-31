@@ -202,7 +202,7 @@ pub(crate) fn parse_window_fps(words: &[&str]) -> Result<Request, String> {
 pub const COMMANDS: &str =
     "windows, status, outputs, focused, window-info, close, toggle-freeze, maximize, unmaximize, toggle-maximize, \
      output, open-on, minimize, unminimize, show-desktop, move-to-scratchpad, scratchpad, fullscreen, unfullscreen, window-scale, window-fps, always-on-top, not-always-on-top, toggle-always-on-top, sticky, unsticky, toggle-sticky, focus, focus-urgent, containers, move-to-container, container-with, leave-container, layout-save, layout-apply, layout-list, layout-delete, tag, untag, workspaces, workspace, move-to-workspace, focus-monitor, move-to-monitor, move-workspace-to-monitor, spawn, spawn-sh, nested-x, run-on-seat, seat, \
-     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, output-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, cursor-image, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, type-key-only, hold-key, release-key, click-hold, click-release, toggle-overview, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, pick-list, pick-list-step, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, toggle-damage-view, hwga, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, control-ask, control-status, control-stop, control-do, control-open, watch";
+     screenshot-area, screenshot-fullscreen, screenshot-window, window-thumbnail, window-stream, output-stream, window-streams, window-stream-stop, phone-cast, phone-casts, phone-cast-stop, move-cursor, move-cursor-rel, cursor-position, cursor-image, ping, pointer-stream, cursor-size, click, scroll, zoom, type-key, type-key-only, hold-key, release-key, click-hold, click-release, toggle-overview, toggle-on-screen-keyboard, layer-all, dpms, clipboard-history, clipboard-select, clipboard-clear, pick-list, pick-list-step, hdr, sdr-white, hdr-set, hdr-reset, hdr-get, stats, toggle-stats, toggle-damage-view, hwga, quit, restart, brightness, hotkeys, theme, keyboard-layouts, switch-layout, control-ask, control-status, control-stop, control-do, control-open, watch";
 
 /// The size `output create` was given: `1920x1080`, or the two numbers apart (`1920 1080`).
 fn parse_output_size(words: &[&str]) -> Result<(i32, i32), String> {
@@ -502,6 +502,10 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         ("show-desktop", _) => return Err("show-desktop takes no arguments".to_string()),
         ("toggle-overview", []) => return Ok(Request::ToggleOverview),
         ("toggle-overview", _) => return Err("toggle-overview takes no arguments".to_string()),
+        ("toggle-on-screen-keyboard", []) => return Ok(Request::ToggleOnScreenKeyboard),
+        ("toggle-on-screen-keyboard", _) => {
+            return Err("toggle-on-screen-keyboard takes no arguments".to_string())
+        }
         ("stats", []) => return Ok(Request::Stats),
         ("stats", _) => return Err("stats takes no arguments".to_string()),
         ("hwga", []) => return Ok(Request::Hwga(HwgaOp::Get)),

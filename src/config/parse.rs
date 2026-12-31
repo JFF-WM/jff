@@ -12,6 +12,18 @@ pub(super) fn parse_flag(doc: &KdlDocument, name: &str, default: bool) -> anyhow
     }
 }
 
+/// `on-screen-keyboard "PROGRAM" "ARG" …`.
+pub(super) fn parse_on_screen_keyboard(doc: &KdlDocument) -> anyhow::Result<Option<Vec<String>>> {
+    let Some(node) = doc.get("on-screen-keyboard") else {
+        return Ok(None);
+    };
+    let argv = string_args(node)?;
+    if argv.first().is_none_or(|program| program.is_empty()) {
+        bail!("on-screen-keyboard needs a program");
+    }
+    Ok(Some(argv))
+}
+
 pub(super) fn flag_value(node: &KdlNode) -> anyhow::Result<bool> {
     let name = node.name().value();
     match positional(node).as_slice() {
@@ -1988,6 +2000,7 @@ pub(super) fn parse_action(node: &KdlNode) -> anyhow::Result<Action> {
         "toggle-stats" => no_args(Action::ToggleStats),
         "toggle-damage-view" => no_args(Action::ToggleDamageView),
         "toggle-freeze" => no_args(Action::ToggleFreeze),
+        "toggle-on-screen-keyboard" => no_args(Action::ToggleOnScreenKeyboard),
         "toggle-pointer-hold" => no_args(Action::TogglePointerHold),
         "zoom-in" => no_args(Action::ZoomIn),
         "zoom-out" => no_args(Action::ZoomOut),

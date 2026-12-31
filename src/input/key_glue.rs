@@ -720,13 +720,14 @@ impl JffState {
 
     /// Makes the compositor act as the input method while a picker is configured, so that
     /// `zwp_text_input_v3` requests are accepted even when no real input method (fcitx5, ibus)
-    /// is running. Without this the text-input never becomes active, `text_input_enabled` stays
+    /// is running. The on-screen keyboard needs them too. Without this the text-input never becomes active, `text_input_enabled` stays
     /// false and `is_gaming_bypass` switches the accent and emoji pickers off for every window.
     /// The popup font is loaded in the same breath, so it is there when the first popup opens.
     /// Cheap and idempotent: the seat ignores a call that does not change anything.
     pub(super) fn sync_compositor_input_method(&mut self) {
         let wanted = self.key_glue.engine.pickers_enabled() || self.key_glue.pick_list.wanted;
-        self.seat.text_input().set_compositor_input_method(wanted);
+        let fields = wanted || self.osk_wanted();
+        self.seat.text_input().set_compositor_input_method(fields);
         if wanted {
             self.osd.preload_fonts();
         }

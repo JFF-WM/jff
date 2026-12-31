@@ -67,6 +67,7 @@ mod layout_template;
 mod list_picker;
 mod logging;
 mod osd;
+mod osk;
 mod output_management;
 mod outputs;
 mod overview_grid;

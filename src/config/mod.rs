@@ -32,6 +32,8 @@
 //!
 //! `freeze-toast` makes `toggle-freeze` show a toast saying what it froze or thawed. `freeze-toast #false` hides that toast (an error toast, when the freeze fails, is still shown). On by default.
 //!
+//! `on-screen-keyboard "PROGRAM" "ARG" …`: the keyboard for touchscreens. A tap on a text field starts the program on that monitor, and it is ended when the field is left or a key of a real keyboard is typed. A mouse click never starts it. It needs an app that tells about its text fields (`zwp_text_input_v3`), for the others there is the `toggle-on-screen-keyboard` action. Off by default.
+//!
 //! `input { … }` sets up pointer devices: `touchpad { … }` and `mouse { … }` for every device of that kind, and `device "NAME" { … }` for the one with that libinput name (jff logs the name of every device it sees, at info level), which wins over the two. Inside: `tap`, `tap-button-map "left-right-middle"|"left-middle-right"`, `drag`, `natural-scroll`, `accel-speed N` (-1 to 1), `accel-profile "flat"|"adaptive"`, `scroll-method "none"|"two-finger"|"edge"|"on-button-down"`, `scroll-button "middle"|CODE`, `disable-while-typing`, `click-method "button-areas"|"clickfinger"`, `middle-emulation`, `left-handed`, `off` and `disable-on-external-mouse`. A setting that is not there stays at the device's own default, except `tap` on a touchpad, which is on. Applied when a device is plugged in and on reload, only on the TTY backend. A setting a device doesn't support is skipped. `touchscreen { map-to-output "DP-1" }` makes every touchscreen cover that monitor (`jff msg outputs` lists the names), `touchscreen "NAME" { map-to-output "DP-1" }` only the touchscreen with that libinput name (jff logs touchscreens at info level too), which wins. Without a mapping, or when the monitor is not connected, a touchscreen covers the monitor it is built into (jff compares the model and the size), else the built-in panel, else the first monitor. Three fingers on a touchscreen are jff's own, like on a touchpad: sideways switches workspace, up opens the overview and down closes it, and the client under the fingers gets a `wl_touch` cancel. A client that never bound `wl_touch` gets a touch with one finger as pointer events (move, left button).
 //!
 //! `cursor { … }` sets the pointer image: `theme "NAME"` (an XCursor theme, else `$XCURSOR_THEME`, else `default`), `size N` (1 to 512, else `$XCURSOR_SIZE`, else 24), `hide-when-typing` (the cursor hides on a key press and comes back when the pointer moves, off by default) and `hide-after-ms N` (it hides after the pointer rests that long, 0 is off, off by default) and `hide-after-idle N` (like `hide-after-ms`, in seconds, but only while the focused window is fullscreen and nothing of jff's own, like the overview or a window drag, needs the cursor, 0 is off, off by default). The theme and size are exported to the apps jff starts, and apply to a running session on reload.
@@ -241,6 +243,7 @@ pub const TOP_LEVEL_NODES: &[&str] = &[
     "end-session-on-deadlock",
     "freeze-sigstop-fallback",
     "freeze-toast",
+    "on-screen-keyboard",
     "focus-follows-mouse",
     "edge-warp",
     "pointer-on-transient-outputs",
@@ -388,6 +391,8 @@ pub enum Action {
     /// run again. A cgroup freeze when the app has a cgroup of its own, else `SIGSTOP` for its
     /// process tree. See `feature/freeze.rs`.
     ToggleFreeze,
+    /// Show the on-screen keyboard, or hide it. See `feature/osk.rs`.
+    ToggleOnScreenKeyboard,
     /// Let the focused nested-x game go of the pointer, or hold it again. See `nested_hold_area`.
     TogglePointerHold,
     /// Focus the first tiling container with this name on the current workspace, or show an
@@ -2169,6 +2174,8 @@ pub struct Config {
     /// `freeze-toast`: `toggle-freeze` shows a toast saying what it froze or thawed. Off hides that
     /// toast, an error toast is still shown. On by default.
     freeze_toast: bool,
+    /// `on-screen-keyboard "PROGRAM" "ARG" …`: what a tap on a text field starts.
+    on_screen_keyboard: Option<Vec<String>>,
     /// `focus-follows-mouse`: the window under the pointer gets the keyboard. Off by default.
     focus_follows_mouse: bool,
     /// `edge-warp`: a pointer pushed against a monitor edge that has no monitor in front of it
@@ -2460,6 +2467,7 @@ impl Default for Config {
                 end_session_on_deadlock: false,
                 freeze_sigstop_fallback: true,
                 freeze_toast: true,
+                on_screen_keyboard: None,
                 focus_follows_mouse: false,
                 edge_warp: false,
                 pointer_on_transient_outputs: false,
@@ -2812,6 +2820,7 @@ impl Config {
         let end_session_on_deadlock = parse_flag(&doc, "end-session-on-deadlock", false)?;
         let freeze_sigstop_fallback = parse_flag(&doc, "freeze-sigstop-fallback", true)?;
         let freeze_toast = parse_flag(&doc, "freeze-toast", true)?;
+        let on_screen_keyboard = parse_on_screen_keyboard(&doc)?;
         let focus_follows_mouse = parse_flag(&doc, "focus-follows-mouse", false)?;
         let edge_warp = parse_flag(&doc, "edge-warp", false)?;
         let pointer_on_transient_outputs = parse_flag(&doc, "pointer-on-transient-outputs", false)?;
@@ -3077,6 +3086,7 @@ impl Config {
             end_session_on_deadlock,
             freeze_sigstop_fallback,
             freeze_toast,
+            on_screen_keyboard,
             focus_follows_mouse,
             edge_warp,
             pointer_on_transient_outputs,

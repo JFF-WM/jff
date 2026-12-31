@@ -48,6 +48,7 @@ pub mod layout;
 pub mod layout_memory;
 pub mod layout_template;
 pub mod list_picker;
+pub mod osk;
 pub mod overview_grid;
 pub mod pip;
 pub mod pixel_snap;

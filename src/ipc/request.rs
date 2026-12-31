@@ -68,6 +68,7 @@
 //! click-release [left|right|middle]  let go of a button `click-hold` holds, every one held without a button, and cancel its timer, reply `{"ok":true,"released":["left"]}` (`[]` when nothing was held, so it is safe to run again)
 //! show-desktop               minimize every shown window on the monitor in use, again brings those windows back
 //! toggle-overview            open the window overview, or close it when it is open
+//! toggle-on-screen-keyboard  show the `on-screen-keyboard` of the config, or hide it, reply `{"ok":true,"shown":true}`. Shown this way it stays until it is hidden this way
 //! layer-all hide             hide every mapped layer-shell surface but the wallpaper (panels, bars, launchers, notifications) and give the room their exclusive zones held to the windows, as if the panels were not there. The clients are not told: their surfaces stay alive and keep their state, they are only not drawn, take no pointer or keys and get no frame callbacks. Menus they had open are closed. A layer that was not mapped, or was hidden already, is left alone, so a second `hide` only takes what mapped since. Refused while the session is locked. Reply `{"ok":true,"changed":3,"layers":[LAYER,...]}` (`changed` is how many were hidden now, `layers` is what `layer-all get` gives)
 //! layer-all unhide           map the layers `layer-all hide` hid again, in the order they went, and take their room back from the windows. Only those: layers not hidden by `layer-all hide` are not touched. Reply like `hide`, `changed` is how many came back
 //! layer-all get              read only: every layer-shell surface with its `hidden` flag, the same `layers` as `status`, reply `{"ok":true,"layers":[LAYER,...]}`
@@ -818,6 +819,8 @@ pub enum Request {
     CursorSize(CursorSizeOp),
     /// `toggle-overview`: open the overview, or close it when it is open.
     ToggleOverview,
+    /// `toggle-on-screen-keyboard`: show the on-screen keyboard, or hide it.
+    ToggleOnScreenKeyboard,
     /// `show-desktop`: minimize every shown window, or bring those back when pressed again.
     ShowDesktop,
     /// `layer-all hide|unhide|get`: put every panel aside and give its room to the windows, bring

@@ -156,6 +156,7 @@ pub const GROUPS: &[Group] = &[
         is("layouts", "", "keyboard-layouts", "list the keyboard layouts"),
         is("layout", "next|prev|N|CODE", "switch-layout", "use another keyboard layout"),
         is("hotkeys", "", "hotkeys", "the global hotkeys programs have"),
+        is("on-screen", "", "toggle-on-screen-keyboard", "show or hide the on-screen keyboard"),
     ] },
     Group { name: "control", about: "let a program use the computer, after you allow it", commands: &[
         is("ask", "NAME [MINUTES]", "control-ask", "ask on the screen, for 15 minutes when none are said"),

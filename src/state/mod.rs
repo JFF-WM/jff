@@ -535,6 +535,8 @@ pub struct JffState {
     pub active_virtual_keymap: Option<smithay::input::keyboard::KeymapFileId>,
     /// The size of every touchscreen in mm, by its name.
     pub touch_sizes: HashMap<String, (f64, f64)>,
+    /// The keyboard a tap on a text field brings (see `feature/osk.rs`).
+    pub osk: crate::feature::osk::OnScreenKeyboard,
     /// Keys an input method passed on and holds, and the surface each one went to.
     pub passed_on_keys: HashMap<Keycode, (Client, WlSurface)>,
     /// The virtual keyboard that holds modifiers without a key.
@@ -968,6 +970,7 @@ impl JffState {
             forwarded_keys: Default::default(),
             active_virtual_keymap: None,
             touch_sizes: Default::default(),
+            osk: Default::default(),
             passed_on_keys: Default::default(),
             virtual_modifiers: None,
             keyboard_focus: KeyboardFocus::Nobody,
