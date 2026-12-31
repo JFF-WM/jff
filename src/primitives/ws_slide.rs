@@ -37,6 +37,10 @@ const OMEGA: f64 = 16.0;
 /// The slide counts as arrived under this distance (in widths) and speed (widths per second).
 const ARRIVED: f64 = 0.0015;
 const ARRIVED_SPEED: f64 = 0.03;
+/// Under this distance the shown workspace counts as nearly there.
+const NEARLY: f64 = 0.05;
+/// How far out, in widths, a key pressed again and again can put the new workspace.
+const FAR: f64 = 2.0;
 
 /// Which way a swipe turned out to go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +121,13 @@ impl Side {
         }
     }
 
+    pub fn opposite(self) -> Self {
+        match self {
+            Side::Prev => Side::Next,
+            Side::Next => Side::Prev,
+        }
+    }
+
     fn sign(self) -> f64 {
         match self {
             Side::Prev => 1.0,
@@ -173,11 +184,25 @@ impl Motion {
         }
     }
 
+    /// The workspace on `side` was just made the shown one by a key: the picture slides over to
+    /// it. `last` is the slide still going on, whose picture and speed this one takes over.
+    pub fn glide(side: Side, last: Option<&Motion>, now: Instant) -> Self {
+        let (pos, speed) = last.map_or((0.0, 0.0), |last| (last.pos(now), last.speed(now)));
+        Self {
+            phase: Phase::Settle {
+                since: now,
+                from: (pos - side.sign()).clamp(-FAR, FAR),
+                speed,
+            },
+            ..Self::new(now)
+        }
+    }
+
     /// Fingers went down again while the slide was still settling: they take hold of it where
     /// it is, going on from there.
     pub fn grab(&mut self, now: Instant) {
         if let Phase::Settle { .. } = self.phase {
-            let pos = self.pos(now);
+            let pos = self.pos(now).clamp(-1.0, 1.0);
             self.phase = Phase::Drag { pos };
             self.samples.clear();
             self.samples.push_back((now, pos));
@@ -206,7 +231,8 @@ impl Motion {
         }
     }
 
-    /// The position at `now`, in monitor widths, `-1.0..=1.0`.
+    /// The position at `now`, in monitor widths. Within `-1.0..=1.0`, but for keys pressed faster
+    /// than the slide goes.
     pub fn pos(&self, now: Instant) -> f64 {
         match self.phase {
             Phase::Drag { pos } => pos,
@@ -217,7 +243,7 @@ impl Motion {
                 if d * from <= 0.0 {
                     0.0
                 } else {
-                    d.clamp(-1.0, 1.0)
+                    d.clamp(-FAR, FAR)
                 }
             }
         }
@@ -285,6 +311,12 @@ impl Motion {
             speed,
         };
         Release::Commit(side)
+    }
+
+    /// Whether the shown workspace is about where it rests, the last bit of the slide barely
+    /// shows.
+    pub fn nearly_there(&self, now: Instant) -> bool {
+        self.pos(now).abs() < NEARLY
     }
 
     /// Whether the slide has come to rest, nothing left to draw but the shown workspace.

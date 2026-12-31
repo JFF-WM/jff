@@ -201,3 +201,32 @@ fn a_touchscreen_does_not_need_half_the_monitor() {
     let end = swipe(&mut touch, t0, -TRAVEL * 0.08, 30, 30);
     assert_eq!(touch.release(end), Release::Cancel);
 }
+
+#[test]
+fn a_key_slides_the_new_workspace_in() {
+    let t0 = Instant::now();
+    // The next workspace comes from the right, the previous one from the left.
+    let next = Motion::glide(Side::Next, None, t0);
+    assert_eq!(next.pos(t0), 1.0);
+    assert_eq!(Motion::glide(Side::Prev, None, t0).pos(t0), -1.0);
+    let mid = next.pos(at(t0, 80));
+    assert!(mid > 0.0 && mid < 1.0);
+    assert!(!next.nearly_there(at(t0, 80)));
+    assert!(next.nearly_there(at(t0, 350)));
+    assert!(next.arrived(at(t0, 1000)));
+}
+
+#[test]
+fn a_second_key_goes_on_from_the_picture() {
+    let t0 = Instant::now();
+    let first = Motion::glide(Side::Next, None, t0);
+    let now = at(t0, 80);
+    let pos = first.pos(now);
+    // Back: the workspace that was leaving is the shown one again, where it was.
+    let back = Motion::glide(Side::Prev, Some(&first), now);
+    assert!((back.pos(now) - (pos - 1.0)).abs() < 1e-9);
+    // On: the one just coming in stays where it is, the new one follows it.
+    let on = Motion::glide(Side::Next, Some(&first), now);
+    assert!((on.pos(now) - (pos + 1.0)).abs() < 1e-9);
+    assert!(on.arrived(at(now, 1000)));
+}

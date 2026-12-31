@@ -43,6 +43,13 @@ impl JffState {
             self.overview_auto.clear();
             return;
         }
+        // An empty workspace slides in first, then the overview opens on it.
+        let now = Instant::now();
+        if let Some(slide) = &self.ws_slide {
+            if !slide.motion.nearly_there(now) {
+                return;
+            }
+        }
         let mut open_on: Option<Output> = None;
         for output in &self.outputs {
             let name = output.name();

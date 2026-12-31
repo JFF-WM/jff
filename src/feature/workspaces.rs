@@ -31,8 +31,8 @@ use crate::primitives::layout::{self, Rect};
 use crate::primitives::ws_slide::{self, Motion, Release, Side};
 use crate::state::JffState;
 
-/// The workspaces sliding along with three fingers on the touchpad, or settling after they
-/// lifted. The desk always says which workspace is shown: while the fingers are down it is the
+/// The workspaces sliding along with three fingers, settling after they lifted, or sliding over
+/// after a key. The desk always says which workspace is shown: while the fingers are down it is the
 /// one the swipe began on, and a release that counts switches it at once, the slide only
 /// carries the picture over (see `primitives/ws_slide.rs`).
 pub struct WorkspaceSlide {
@@ -40,7 +40,21 @@ pub struct WorkspaceSlide {
     pub output: Option<String>,
     /// The workspace the desk shows, which the position is relative to.
     pub base: usize,
+    /// The workspace this slide came from and the side it is on, not always the one next to
+    /// `base`: a key goes to any of them.
+    pub from: Option<(Side, usize)>,
     pub motion: Motion,
+}
+
+impl WorkspaceSlide {
+    /// The workspace on `side`, out of `count`.
+    fn neighbour(&self, side: Side, count: usize) -> usize {
+        match (self.from, side) {
+            (Some((from, workspace)), _) if from == side => workspace,
+            (_, Side::Prev) => desk::resolve(Goto::Prev, self.base, count),
+            (_, Side::Next) => desk::resolve(Goto::Next, self.base, count),
+        }
+    }
 }
 
 /// What a monitor draws of the slide in one frame.
@@ -143,12 +157,34 @@ impl JffState {
         });
     }
 
-    /// Show the workspace `goto` leads to on the monitor in use.
+    /// Slide over to the workspace `goto` leads to on the monitor in use.
     pub fn goto_workspace(&mut self, goto: Goto) {
         let output = self.active_output_name();
         let current = self.desk.current_on(&output);
         let target = desk::resolve(goto, current, self.workspace_count());
+        if target == current {
+            return;
+        }
         self.switch_workspace_on(&output, target);
+        let side = match goto {
+            Goto::Prev => Side::Prev,
+            Goto::Next => Side::Next,
+            Goto::To(_) if target < current => Side::Prev,
+            Goto::To(_) => Side::Next,
+        };
+        let now = Instant::now();
+        let output = self.desk.per_output().then_some(output);
+        let last = self
+            .ws_slide
+            .take()
+            .filter(|last| last.output == output && last.base == current);
+        self.ws_slide = Some(WorkspaceSlide {
+            output,
+            base: target,
+            from: Some((side.opposite(), current)),
+            motion: Motion::glide(side, last.as_ref().map(|last| &last.motion), now),
+        });
+        self.queue_redraw_all();
     }
 
     /// Three fingers began to move sideways: the workspaces start to follow them. Fingers that
@@ -170,6 +206,7 @@ impl JffState {
         self.ws_slide = Some(WorkspaceSlide {
             output: self.desk.per_output().then(|| output.clone()),
             base: self.desk.current_on(&output),
+            from: None,
             motion: if touchscreen {
                 Motion::on_touchscreen(now)
             } else {
@@ -206,16 +243,16 @@ impl JffState {
         if !slide.motion.is_dragging() {
             return;
         }
-        let (base, output) = (slide.base, slide.output.clone());
+        let output = slide.output.clone();
         if let Release::Commit(side) = slide.motion.release(Instant::now()) {
             let output = output.unwrap_or_else(|| self.active_output_name());
-            let goto = match side {
-                Side::Prev => Goto::Prev,
-                Side::Next => Goto::Next,
+            let count = self.workspace_count();
+            let Some(target) = self.ws_slide.as_ref().map(|s| s.neighbour(side, count)) else {
+                return;
             };
-            let target = desk::resolve(goto, base, self.workspace_count());
             self.switch_workspace_on(&output, target);
             if let Some(slide) = self.ws_slide.as_mut() {
+                slide.from = Some((side.opposite(), slide.base));
                 slide.base = target;
             }
         }
@@ -223,7 +260,7 @@ impl JffState {
     }
 
     /// Before a frame: a slide that has come to rest is over, and so is one whose workspace was
-    /// changed by something else (a key, a window sent away): the picture jumps to what is shown.
+    /// changed by something else (a taskbar click, a window sent away): the picture jumps to what is shown.
     pub fn slide_step(&mut self, now: Instant) {
         let Some(slide) = &self.ws_slide else {
             return;
@@ -250,11 +287,7 @@ impl JffState {
         if pos == 0.0 {
             return None;
         }
-        let goto = match Side::of(pos) {
-            Side::Prev => Goto::Prev,
-            Side::Next => Goto::Next,
-        };
-        let other = desk::resolve(goto, slide.base, self.workspace_count());
+        let other = slide.neighbour(Side::of(pos), self.workspace_count());
         let (shown_dx, other_dx) = ws_slide::offsets(pos, output_rect(output).2);
         Some(SlideView {
             other,
