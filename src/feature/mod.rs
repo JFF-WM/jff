@@ -46,6 +46,7 @@ pub mod tabs;
 pub mod tile_sync;
 pub mod window_anim;
 pub mod window_stream;
+pub mod workspace_pill;
 pub mod workspaces;
 pub mod x11_pid;
 pub mod xwayland;

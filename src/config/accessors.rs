@@ -641,6 +641,11 @@ impl Config {
         self.workspaces_per_output
     }
 
+    /// Whether a workspace switch shows the number (`workspaces { indicator }`, on by default).
+    pub fn workspace_indicator(&self) -> bool {
+        self.workspace_indicator
+    }
+
     /// The `split` every monitor with one asks for, by connector name.
     pub fn output_splits(&self) -> HashMap<String, Axis> {
         self.outputs

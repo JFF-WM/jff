@@ -282,11 +282,10 @@ impl Motion {
         ((last - first) / span).clamp(-MAX_SPEED, MAX_SPEED)
     }
 
-    /// The fingers lifted at `now`. Decides whether the slide counts and starts the settle.
-    /// After a commit the position is for the new shown workspace.
-    pub fn release(&mut self, now: Instant) -> Release {
+    /// Where the slide would go if the fingers lifted at `now`, `None` when back.
+    pub fn would_commit(&self, now: Instant) -> Option<Side> {
         let Phase::Drag { pos } = self.phase else {
-            return Release::Cancel;
+            return None;
         };
         let speed = self.finger_speed(now);
         let side = if pos != 0.0 {
@@ -296,15 +295,24 @@ impl Motion {
         };
         let ahead = pos + speed * PROJECTION;
         let commit = side != 0.0 && ahead.signum() == side && ahead.abs() >= self.commit;
-        if !commit {
+        commit.then_some(if side > 0.0 { Side::Prev } else { Side::Next })
+    }
+
+    /// The fingers lifted at `now`. Decides whether the slide counts and starts the settle.
+    /// After a commit the position is for the new shown workspace.
+    pub fn release(&mut self, now: Instant) -> Release {
+        let Phase::Drag { pos } = self.phase else {
+            return Release::Cancel;
+        };
+        let speed = self.finger_speed(now);
+        let Some(side) = self.would_commit(now) else {
             self.phase = Phase::Settle {
                 since: now,
                 from: pos,
                 speed,
             };
             return Release::Cancel;
-        }
-        let side = if side > 0.0 { Side::Prev } else { Side::Next };
+        };
         self.phase = Phase::Settle {
             since: now,
             from: pos - side.sign(),

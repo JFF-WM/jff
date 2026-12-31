@@ -102,6 +102,7 @@ mod watchdog;
 mod window_anim;
 mod window_rules;
 mod window_stream;
+mod workspace_pill;
 mod ws_slide;
 mod xx_hotkey;
 mod yuv;

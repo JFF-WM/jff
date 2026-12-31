@@ -1306,11 +1306,12 @@ pub(super) fn workspace_count(node: &KdlNode) -> anyhow::Result<usize> {
         })
 }
 
-/// `workspaces N`, or a block with `count N` and `per-output`. Returns the count and whether
-/// every monitor gets its own workspace.
-pub(super) fn parse_workspaces(node: &KdlNode) -> anyhow::Result<(usize, bool)> {
+/// `workspaces N`, or a block with `count N`, `per-output` and `indicator`. Returns the count,
+/// whether every monitor gets its own workspace and whether a switch shows the indicator.
+pub(super) fn parse_workspaces(node: &KdlNode) -> anyhow::Result<(usize, bool, bool)> {
     let mut count = DEFAULT_WORKSPACES;
     let mut per_output = false;
+    let mut indicator = true;
     let children = node.children().map(KdlDocument::nodes).unwrap_or_default();
     if positional(node).is_empty() && children.is_empty() {
         bail!("workspaces takes a number from 1 to {MAX_WORKSPACES}, or a block");
@@ -1322,10 +1323,11 @@ pub(super) fn parse_workspaces(node: &KdlNode) -> anyhow::Result<(usize, bool)> 
         match child.name().value() {
             "count" => count = workspace_count(child).context("in workspaces")?,
             "per-output" => per_output = flag_value(child).context("in workspaces")?,
+            "indicator" => indicator = flag_value(child).context("in workspaces")?,
             other => bail!("unknown workspaces setting {other:?}"),
         }
     }
-    Ok((count, per_output))
+    Ok((count, per_output, indicator))
 }
 
 /// The `hot-corner { … }` block, or `hot-corner N` for just the size. `None` when `size` is 0.

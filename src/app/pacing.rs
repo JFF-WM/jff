@@ -115,6 +115,12 @@ impl JffState {
             crate::zone!("moving: workspace slide");
             return true;
         }
+        // the number of the workspace, until it has faded
+        if self.ws_pill.is_shown() {
+            crate::zone!("moving: workspace number");
+            self.ws_pill.expire(Instant::now());
+            return true;
+        }
         // tiled windows gliding to their new place
         if self.tile_anim.active(Instant::now()) {
             crate::zone!("moving: tiles");

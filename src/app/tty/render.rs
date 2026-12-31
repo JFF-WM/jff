@@ -287,6 +287,13 @@ impl JffState {
                 .map(|carry| &carry.window),
         );
 
+        // Composited over a fullscreen window too, the swipe that brought it ends on one.
+        let pill = self.ws_pill.is_on(&lit.output.name())
+            && !locked
+            && frozen.is_none()
+            && !overview
+                .as_ref()
+                .is_some_and(|plan| plan.output == lit.output);
         let scene::SceneFlags {
             direct_scanout,
             flush_scanout,
@@ -317,8 +324,8 @@ impl JffState {
                 locked,
                 zoomed: zoom.is_some(),
                 popups: !input_popups.is_empty(),
-                toasts: !self.osd.is_empty() || self.control.shown(),
-                damage_view: self.damage_view.on() || self.control.shown(),
+                toasts: !self.osd.is_empty() || self.control.shown() || pill,
+                damage_view: self.damage_view.on() || self.control.shown() || pill,
                 tabs: &self.tab_strips,
                 anim_now,
                 slide,
@@ -334,6 +341,11 @@ impl JffState {
             self.osd
                 .elements(&mut *renderer, &lit.output, pointer, &mut toasts);
             elements.splice(osd_at..osd_at, toasts);
+        }
+        if pill {
+            let fonts = self.osd.fonts();
+            let element = self.ws_pill.element(&mut *renderer, &lit.output, fonts);
+            elements.splice(osd_at..osd_at, element);
         }
         if !scanout && !locked && frozen.is_none() && self.key_popup.is_open() {
             let mut popup = Vec::new();

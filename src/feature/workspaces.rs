@@ -184,6 +184,7 @@ impl JffState {
             from: Some((side.opposite(), current)),
             motion: Motion::glide(side, last.as_ref().map(|last| &last.motion), now),
         });
+        self.slide_pill(now);
         self.queue_redraw_all();
     }
 
@@ -256,12 +257,43 @@ impl JffState {
                 slide.base = target;
             }
         }
+        self.slide_pill(Instant::now());
         self.queue_redraw_all();
+    }
+
+    /// Show the number of the workspace the slide goes to, the one a lift would lead to while the
+    /// fingers are down.
+    fn slide_pill(&mut self, now: Instant) {
+        if !self.config.workspace_indicator() {
+            return;
+        }
+        let Some(slide) = &self.ws_slide else {
+            return;
+        };
+        let count = self.workspace_count();
+        let held = slide.motion.is_dragging();
+        let target = slide
+            .motion
+            .would_commit(now)
+            .map_or(slide.base, |side| slide.neighbour(side, count));
+        self.ws_pill
+            .show(slide.output.as_deref(), target, count, held, now);
     }
 
     /// Before a frame: a slide that has come to rest is over, and so is one whose workspace was
     /// changed by something else (a taskbar click, a window sent away): the picture jumps to what is shown.
     pub fn slide_step(&mut self, now: Instant) {
+        // The fingers can rest or be gone without another move.
+        if self
+            .ws_slide
+            .as_ref()
+            .is_some_and(|s| s.motion.is_dragging())
+        {
+            self.slide_pill(now);
+        } else {
+            self.ws_pill.let_go(now);
+        }
+        self.ws_pill.expire(now);
         let Some(slide) = &self.ws_slide else {
             return;
         };

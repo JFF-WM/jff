@@ -481,6 +481,8 @@ pub struct JffState {
     pub swipe_axis: crate::primitives::ws_slide::AxisLock,
     /// The workspaces sliding along with the fingers, or settling after they lifted.
     pub ws_slide: Option<crate::feature::workspaces::WorkspaceSlide>,
+    /// The number of the workspace a slide goes to.
+    pub ws_pill: crate::feature::workspace_pill::WorkspacePill,
     /// Where tiled windows are drawn, so a reflow glides instead of jumping (`feature/window_anim.rs`).
     pub tile_anim: crate::primitives::tile_anim::Tracker<crate::desk::WindowId>,
     /// A divider being dragged (`feature/tile_sync.rs`).
@@ -947,6 +949,7 @@ impl JffState {
             swipe: Default::default(),
             swipe_axis: Default::default(),
             ws_slide: None,
+            ws_pill: Default::default(),
             tile_anim: Default::default(),
             tile_sync: Default::default(),
             overview_auto: Vec::new(),

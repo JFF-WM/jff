@@ -34,7 +34,8 @@
 
 // Number of workspaces: 1 to 64, 9 by default.
 // With `per-output`, every monitor has a workspace of its own instead of all monitors switching
-// together.
+// together. While the workspaces slide, dots and the number of the one it goes to show at the
+// bottom of the screen, `indicator #false` in the block hides that.
 workspaces { count 5; per-output }
 //workspaces 5 { per-output } // number plus block also works
 //workspaces 9                // just the number

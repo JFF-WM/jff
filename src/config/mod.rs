@@ -10,7 +10,7 @@
 //! may include, up to 8 deep, a file included twice is an error). A missing file is an error.
 //! `jff check-config` and the file watcher follow the includes, so saving any of them reloads.
 //!
-//! The format is one KDL document. Top-level nodes: `workspaces` (`workspaces 9`, or `workspaces { count 9, per-output }` for a workspace of its own on every monitor), `maximize-new-windows`, `maximize-fill` (on by default: a maximized window fills the room panels leave free, with no gap, no border and square corners, off gives it `gaps`, its border and its corners back),
+//! The format is one KDL document. Top-level nodes: `workspaces` (`workspaces 9`, or `workspaces { count 9, per-output }` for a workspace of its own on every monitor, `indicator #false` in the block: no dots and number at the bottom of the screen while the workspaces slide), `maximize-new-windows`, `maximize-fill` (on by default: a maximized window fills the room panels leave free, with no gap, no border and square corners, off gives it `gaps`, its border and its corners back),
 //! `global-hotkeys` (xx-hotkey-v1: clients bind their own hotkeys, off by default), `window-animations { … }` (`open \"fade\"|\"zoom\"|\"slide\"|\"pop\"|\"none\"`, `open-ms`, `close-ms`), `no-client-decorations`, `drag-modifier`, `gaps`, `radius`, `popup-radius`, `border { … }` (`focus-color "wallpaper"` takes the focus colours from the wallpaper), `screenshot { … }`,
 //! `log { … }` (`enable`, `path "FILE-OR-FOLDER/"`, `level "info"|"debug"`: write jff's log to a file, off by default),
 //! `theme { … }` (`mode`, `dark { … }`, `light { … }`: the colours of jff and its programs, `primitives::theme`), `keyboard { … }`, `blur { … }` (`passes`, `offset`, `all-windows`, `all-layers`, `behind-windows`, `layers-wallpaper-only`: panels and menus blur only the wallpaper, not the windows behind them, `ignore-layer \"NS\"`, `only-layer \"NS\"`: blur only those layer namespaces, whole surface, on any layer, `layer-radius N` / `layer-radius \"NS\" N`: corner radius of the blur behind layer surfaces, all of them or one namespace, `ignore-window \"APP-ID\"`: no blur for that app, `only-window \"APP-ID\"`: blur only those apps, whole window), `bell { … }` (`silent`: no sound, `visual`: show a toast, `sound \"PATH\"`: your own file instead of the built-in one), `osd { … }`, `close-kill { … }` (`enable`, `seconds N`: a window that is still open `N` seconds (5 by default, 1 to 3600, fractions are fine) after it was asked to close, by a bind, the overview, a taskbar or `jff msg close`, has its process killed with SIGKILL and a toast says why, off by default, the process is that of the window's Wayland client, so every window of that process goes with it, X11 windows are never killed, they all share the process of xwayland-satellite), `switcher { … }`, `overview { … }` (`style "plain"|"glass"`: `glass` floats the windows with a shadow, without the cell behind a container's windows, the selected one outlined in the border's `focus-color`, each with a title bar, `selection-color "#RRGGBBAA"`, `selection-width N`: the outline of the selected thumbnail in the overview and the switcher, `selection-width 0` for none, `animation-ms N`: how long the overview takes to open and close, 0 for none, `border N` / `border-color \"#RRGGBBAA\"`: the border around the workspace squares (the stage's frames and the workspace wall's squares), width 0 for none, `backdrop-color \"#RRGGBBAA\"`: a colour over the whole monitor behind the stage's frames, over the wallpaper and its blur, without alpha it is a static colour, `search-background-color \"#RRGGBBAA\"` / `search-font-color \"#RRGGBBAA\"`: the fill and the text colour of the search box and the app grid, `container-background-color "#RRGGBBAA"`: the fill of a tiling container's cell, over the blur when `blur` is on, `#00000000` for the blur alone, `container-border-width N` / `container-border-color "#RRGGBBAA"`: the border of that cell, width 0 for none, `container-font-color \"#RRGGBBAA\"`: the colour of the name written on that cell, `container-radius N`: its corner radius, fill, border and blur, half of `radius` by default), `workspace-wall` (`workspace-wall`, or a block with `height N`, `thumbnails`, `follow-window`: dragging a thumbnail in the overview shows a square per workspace to drop it on, and by default the workspace it was dropped on is shown and the window focused, `follow-window #false` only sends it), `hot-corner { … }` (`size`, `dwell-ms`, `touch-size`: the corner a finger swipes out of to do the same on a touchscreen, 0 for none, `monitor \"NAME\"`, `hot-corner 0` or no block: off, while on, the pointer can't change monitor through the corner's `size` px of edge), `zoom { … }` (the screen magnifier: `step N`: how much one `zoom-in` or `zoom-out` multiplies the zoom by, 1.2 by default, `max N`: the most `zoom-in` zooms, 20 by default, `tracking "proportional"|"centered"|"push"|"disabled"`: how the part shown follows the pointer, `pointer "scale"|"keep"|"hide"`: what the pointer looks like while zoomed, `animation-ms N`: how long a change of the zoom takes, 200 by default, 0 for none, `scroll-modifier "Super"|"Alt"|"Ctrl"|"Shift"|"none"`: scrolling the wheel with it held zooms, Super by default, `mode "full"|"band"`: `band` enlarges only a full-width strip that travels up and down with the pointer and dims the rest, only while zoomed in, `zoom-mode-toggle` switches while running, `band-height N`: the strip's height in percent of the monitor, 5 to 100, 30 by default, `band-dim N`: how dark the rest is in percent, 0 to 100, 40 by default, `band-style "flat"|"glass"`: a plain strip or a glass loupe that bends the picture towards its edges, with a rim, a shine and a shadow, flat by default, `band-radius N`: the glass's corner radius in pixels, 24 by default, `band-inset N`: how far the glass is kept in from the left and right edge of the monitor in pixels, 0 by default, `band-refraction N`: how much the glass bends the picture towards its edges, 0 to 1, 0.5 by default, `band-chroma N`: how far red and blue part there, 0 to 1, 0.3 by default, an HDR monitor zooms the whole screen), `tabs { … }` (the strip of a tabbed container, which `snap-bottom` and `container-tabs` make: `position \"top\"|\"bottom\"|\"left\"|\"right\"`, bottom by default, `height N`: the height of a tab, 34 by default, `width N`: the width of a tab along the top or bottom (the most it gets) and of the strip on the left or right, 220 by default, `radius N`, `background`, `active`, `inactive`, `text`, `inactive-text`, `urgent`, `style "flat"|"glass"`, `glass { … }` (the colours of the glass style: `active`, `inactive`, `active-rim`, `rim`, `text`, `inactive-text`): `\"#RRGGBBAA\"` colours, `urgent` is the dot and tint of the tab of a window that asks for attention), `autostart` / `sh-autostart` lines, `outputs { output "NAME" { … } }`,
@@ -2156,6 +2156,8 @@ pub struct Config {
     workspaces: usize,
     /// Every monitor has its own shown workspace, `workspaces { per-output }`.
     workspaces_per_output: bool,
+    /// A switch shows which workspace it goes to, `workspaces { indicator #false }` for not.
+    workspace_indicator: bool,
     maximize_new_windows: bool,
     /// `maximize-fill`: a maximized window fills the area panels leave free, edge to edge, with no gap, no border and square corners. On by default.
     maximize_fill: bool,
@@ -2459,6 +2461,7 @@ impl Default for Config {
                 outputs: Vec::new(),
                 workspaces: DEFAULT_WORKSPACES,
                 workspaces_per_output: false,
+                workspace_indicator: true,
                 maximize_new_windows: true,
                 maximize_fill: true,
                 focus_new_windows: true,
@@ -2807,8 +2810,8 @@ impl Config {
             }
         }
 
-        let (workspaces, workspaces_per_output) = match doc.get("workspaces") {
-            None => (DEFAULT_WORKSPACES, false),
+        let (workspaces, workspaces_per_output, workspace_indicator) = match doc.get("workspaces") {
+            None => (DEFAULT_WORKSPACES, false, true),
             Some(node) => parse_workspaces(node)?,
         };
 
@@ -3078,6 +3081,7 @@ impl Config {
             outputs,
             workspaces,
             workspaces_per_output,
+            workspace_indicator,
             maximize_new_windows,
             maximize_fill,
             focus_new_windows,

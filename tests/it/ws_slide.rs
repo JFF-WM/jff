@@ -230,3 +230,17 @@ fn a_second_key_goes_on_from_the_picture() {
     assert!((on.pos(now) - (pos + 1.0)).abs() < 1e-9);
     assert!(on.arrived(at(now, 1000)));
 }
+
+#[test]
+fn it_says_where_a_lift_would_lead() {
+    let t0 = Instant::now();
+    let mut m = Motion::on_touchscreen(t0);
+    assert_eq!(m.would_commit(t0), None);
+    let end = swipe(&mut m, t0, -TRAVEL * 0.3, 30, 30);
+    assert_eq!(m.would_commit(end), Some(Side::Next));
+    // back towards where it began
+    let end = swipe(&mut m, end, TRAVEL * 0.28, 30, 30);
+    assert_eq!(m.would_commit(end), None);
+    assert_eq!(m.release(end), Release::Cancel);
+    assert_eq!(m.would_commit(end), None);
+}
