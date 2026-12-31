@@ -33,6 +33,13 @@ impl WaylandDndGrabHandler for JffState {
             source.cancel();
             return;
         }
+        // A finger also presses the seat pointer, with the serial of its `wl_touch.down`
+        // (`input/touch.rs`), and that is asked first. That pointer is on no surface, a drag with
+        // it has nowhere to drop.
+        let type_ = match seat.get_touch() {
+            Some(touch) if touch.has_grab(serial) => GrabType::Touch,
+            _ => type_,
+        };
         match type_ {
             GrabType::Pointer => {
                 let Some(pointer) = seat.get_pointer() else {
