@@ -169,6 +169,9 @@ Needed for a complete desktop:
 - fontconfig (`fc-match`), for the toasts and overview text.
 - `pw-play` (PipeWire), `paplay` or `aplay`, for the sound of the system bell.
 - A wallpaper tool such as `swaybg` or `wbg`, needed for blur.
+- [`wvkbd`](https://github.com/jjsullivan5196/wvkbd), only with a touchscreen, for
+  the on-screen keyboard. Turn it on with `on-screen-keyboard "wvkbd-mobintl"` in
+  the config, another keyboard program works too.
 
 ## Run it
 

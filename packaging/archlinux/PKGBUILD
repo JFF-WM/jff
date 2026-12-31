@@ -33,6 +33,7 @@ optdepends=(
   'ddcutil: external monitor brightness'
   'pipewire: sound of the system bell (pw-play)'
   'alacritty: default terminal'
+  'wvkbd: on-screen keyboard for touchscreens'
 )
 provides=("$_pkgname")
 conflicts=("$_pkgname")
