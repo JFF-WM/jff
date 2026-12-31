@@ -233,6 +233,16 @@ impl JffState {
         }
     }
 
+    /// Whether `p` is in the search box.
+    pub(crate) fn overview_search_at(&self, p: Point<f64, Logical>) -> bool {
+        self.overview_active()
+            && self
+                .overview
+                .as_ref()
+                .and_then(|ov| ov.search.box_rect)
+                .is_some_and(|rect| layout::contains(rect, (p.x, p.y)))
+    }
+
     /// The row of the app list under `p`.
     pub(super) fn overview_app_at(&self, p: Point<f64, Logical>) -> Option<usize> {
         let ov = self.overview.as_ref()?;
@@ -579,6 +589,8 @@ impl JffState {
                         }
                     }
                     Some(_) => {}
+                    // It has the keys already.
+                    None if self.overview_search_at(at) => {}
                     None if self.close_stack() => {}
                     None => self.end_overview(None),
                 }

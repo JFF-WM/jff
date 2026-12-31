@@ -734,6 +734,9 @@ impl JffState {
                 return;
             }
             Bind::Overview(key) => {
+                if source == KeyboardSource::MAIN {
+                    self.osk_real_key();
+                }
                 self.handle_overview_key(key);
                 return;
             }

@@ -279,7 +279,7 @@ impl JffState {
         if let Some(finger) = self.fingers.get_mut(slot) {
             finger.at = (pos.x, pos.y);
         }
-        self.osk_touch_down(pos, primary && !modal);
+        self.osk_touch_down(pos, primary);
         // Only a lone finger can swipe out of the corner.
         if primary && !modal && self.screenshot.is_none() {
             let inside = self.touch_corner_at(pos);

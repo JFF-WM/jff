@@ -24,12 +24,19 @@ use crate::state::JffState;
 /// How far beside, and above or below, the text cursor (px) a tap is still on its field.
 const CARET_REACH: (f64, f64) = (500.0, 20.0);
 
+/// Whose text field was tapped.
+#[derive(Clone, PartialEq)]
+enum Field {
+    App(ClientId),
+    /// The search box of the overview.
+    Search,
+}
+
 #[derive(Default)]
 pub struct OnScreenKeyboard {
     pub when: Osk,
     program: Option<Child>,
-    /// The app with the text field that was tapped.
-    app: Option<ClientId>,
+    tapped: Option<Field>,
     /// A finger has been on a screen, maybe one without a device (a virtual touchscreen).
     touched: bool,
 }
@@ -43,7 +50,11 @@ impl JffState {
 
     pub(crate) fn osk_touch_down(&mut self, at: Point<f64, Logical>, alone: bool) {
         self.osk.touched = true;
-        self.osk.when.down((at.x, at.y), alone);
+        // In the overview only its search box is a field: a tap on a window picks it.
+        let counts = alone
+            && self.screenshot.is_none()
+            && (!self.overview_active() || self.overview_search_at(at));
+        self.osk.when.down((at.x, at.y), counts);
     }
 
     /// A key of a real keyboard went to an app.
@@ -86,22 +97,25 @@ impl JffState {
             return;
         }
         let now = Instant::now();
-        let mut app = None;
-        self.seat
-            .text_input()
-            .with_active_text_input(|_, surface| app = surface.client().map(|c| c.id()));
-        let on_caret = app.is_some()
-            && self
-                .osk
-                .when
-                .tapped(now)
-                .is_some_and(|at| self.osk_on_caret(at));
+        let mut current = None;
+        if self.overview_active() {
+            current = Some(Field::Search);
+        } else {
+            self.seat.text_input().with_active_text_input(|_, surface| {
+                current = surface.client().map(|client| Field::App(client.id()));
+            });
+        }
+        let on_caret = self.osk.when.tapped(now).is_some_and(|at| match current {
+            Some(Field::Search) => self.overview_search_at(at.into()),
+            Some(Field::App(_)) => self.osk_on_caret(at),
+            None => false,
+        });
         let tapped = on_caret || self.osk.when.tap_got_field();
-        if tapped && app.is_some() {
-            self.osk.app = app.clone();
+        if tapped && current.is_some() {
+            self.osk.tapped = current.clone();
         }
         // Another app that gets the keyboard, with a field that is on, was not asked for.
-        let field = app.is_some() && app == self.osk.app;
+        let field = current.is_some() && current == self.osk.tapped;
         let touching = !self.fingers.is_empty();
         match self.osk.when.step(field, on_caret, touching, now) {
             Step::Nothing => {}

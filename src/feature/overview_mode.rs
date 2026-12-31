@@ -265,8 +265,10 @@ struct Search {
     /// pointer). Until then the first result stays selected whatever refreshes the results,
     /// so Enter always opens the first one.
     picked: bool,
-    /// Where the app list is drawn (shared space), for the pointer. Set when drawing.
+    /// Where the app list and the box are drawn (shared space), for the pointer. Set when
+    /// drawing.
     list_rect: Option<Rect>,
+    box_rect: Option<Rect>,
     /// The painted search box and app list, and what they were painted for.
     box_paint: Option<(u64, MemoryRenderBuffer)>,
     list_paint: Option<(u64, MemoryRenderBuffer)>,
@@ -285,6 +287,7 @@ impl Search {
             app_selected: None,
             picked: false,
             list_rect: None,
+            box_rect: None,
             box_paint: None,
             list_paint: None,
         }
@@ -2022,10 +2025,10 @@ fn search_layout(ov: &Overview) -> SearchLayout {
     let rect = output_rect(&ov.output);
     // Below any panel, like the toasts.
     let zone = layer_map_for_output(&ov.output).non_exclusive_zone();
-    let (zone_x, zone_y, zone_w) = if zone.size.w > 0 && zone.size.h > 0 {
-        (zone.loc.x, zone.loc.y, zone.size.w)
+    let (zone_x, zone_y, zone_w, zone_h) = if zone.size.w > 0 && zone.size.h > 0 {
+        (zone.loc.x, zone.loc.y, zone.size.w, zone.size.h)
     } else {
-        (0, 0, rect.2)
+        (0, 0, rect.2, rect.3)
     };
     let width = search_ui::BOX_WIDTH.min(zone_w - 80).max(200);
     let x = rect.0 + zone_x + (zone_w - width) / 2;
@@ -2060,7 +2063,8 @@ fn search_layout(ov: &Overview) -> SearchLayout {
                 0
             }
             + 16,
-        bottom: 0,
+        // Results stay above an on-screen keyboard.
+        bottom: (rect.3 - zone_y - zone_h - MARGIN).max(0),
     }
 }
 

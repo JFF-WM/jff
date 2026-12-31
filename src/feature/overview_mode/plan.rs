@@ -987,6 +987,7 @@ impl JffState {
         let alpha = ov.progress() as f32;
         let layout = search_layout(ov);
         ov.search.list_rect = layout.list_rect;
+        ov.search.box_rect = Some(layout.box_rect);
         // `None` while the font loads: the shapes are drawn now and the text follows.
         let fonts = self.osd.fonts();
         let has_fonts = fonts.is_some();
