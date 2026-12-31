@@ -3,7 +3,8 @@
 use jff_wm::config::Config;
 use jff_wm::primitives::swipe::Swipe;
 use jff_wm::primitives::touch::{
-    is_internal_panel, touch_output, touch_output_mapped, CornerSwipe, Fingers, TouchGesture,
+    is_internal_panel, touch_output, touch_output_mapped, CornerSwipe, Fingers, Screen,
+    TouchGesture,
 };
 
 type F = Fingers<u32, &'static str>;
@@ -231,26 +232,64 @@ fn owned_names_work_too() {
     assert_eq!(touch_output(&names), Some(1));
 }
 
+fn screens(names: &[&str]) -> Vec<Screen> {
+    names
+        .iter()
+        .map(|name| Screen {
+            name: name.to_string(),
+            ..Default::default()
+        })
+        .collect()
+}
+
+fn mapped(names: &[&str], wanted: Option<&str>) -> Option<usize> {
+    touch_output_mapped(&screens(names), wanted, "Touch", None)
+}
+
 #[test]
 fn a_mapped_touchscreen_covers_the_monitor_it_names() {
     let names = ["eDP-1", "DP-1", "HDMI-A-1"];
-    assert_eq!(touch_output_mapped(&names, Some("HDMI-A-1")), Some(2));
-    assert_eq!(touch_output_mapped(&names, Some("eDP-1")), Some(0));
+    assert_eq!(mapped(&names, Some("HDMI-A-1")), Some(2));
+    assert_eq!(mapped(&names, Some("eDP-1")), Some(0));
 }
 
 #[test]
 fn a_mapping_to_a_monitor_that_is_gone_falls_back_to_the_default() {
+    assert_eq!(mapped(&["HDMI-A-1", "eDP-1"], Some("DP-9")), Some(1));
+    assert_eq!(mapped(&["DP-1", "DP-2"], Some("DP-9")), Some(0));
+    assert_eq!(mapped(&["DP-1"], None), Some(0));
+    assert_eq!(mapped(&[], Some("DP-1")), None);
+}
+
+#[test]
+fn a_touchscreen_finds_the_monitor_it_is_built_into() {
+    let mut desk = screens(&["DP-1", "HDMI-A-2"]);
+    (desk[0].model, desk[0].mm) = ("AG323FWG3R3".into(), (700, 390));
+    (desk[1].model, desk[1].mm) = ("ELO ET1502L".into(), (340, 190));
+    let find = |desk: &[Screen], name, mm| touch_output_mapped(desk, None, name, mm);
+    assert_eq!(find(&desk, "Elo Touch ET1502L", None), Some(1));
+    assert_eq!(find(&desk, "Some Touch", Some((344.0, 194.0))), Some(1));
+    // Neither: the default.
+    let far = Some((597.0, 336.0));
+    assert_eq!(find(&desk, "Elo Touch ET2794L", far), Some(0));
+    // The config wins.
+    let wanted = Some("DP-1");
     assert_eq!(
-        touch_output_mapped(&["HDMI-A-1", "eDP-1"], Some("DP-9")),
-        Some(1)
-    );
-    assert_eq!(
-        touch_output_mapped(&["DP-1", "DP-2"], Some("DP-9")),
+        touch_output_mapped(&desk, wanted, "Elo Touch ET1502L", None),
         Some(0)
     );
-    assert_eq!(touch_output_mapped(&["DP-1"], None), Some(0));
-    let none: [&str; 0] = [];
-    assert_eq!(touch_output_mapped(&none, Some("DP-1")), None);
+    // Two of the same say nothing.
+    desk.push(desk[1].clone());
+    assert_eq!(find(&desk, "Elo Touch ET1502L", None), Some(0));
+}
+
+#[test]
+fn a_monitor_without_a_size_is_not_the_same_size() {
+    let desk = screens(&["DP-1", "DP-2"]);
+    assert_eq!(
+        touch_output_mapped(&desk, None, "Touch", Some((0.0, 0.0))),
+        Some(0)
+    );
 }
 
 #[test]

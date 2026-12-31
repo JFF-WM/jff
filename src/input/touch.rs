@@ -13,7 +13,8 @@
 //! sequence is then cancelled, as the protocol describes, and the finger belongs to the grab.
 //!
 //! A touchscreen covers the monitor `input { touchscreen { map-to-output … } }` names for it,
-//! else the built-in panel, else the first monitor. A turned or scaled monitor is handled by
+//! else the one it is built into (by the model in its name, or by its size), else the built-in
+//! panel, else the first monitor. A turned or scaled monitor is handled by
 //! `absolute_on_output`, which undoes the turn on the position the panel reports.
 //!
 //! Three fingers down are the compositor's own gesture (`primitives::touch::TouchGesture`),
@@ -50,19 +51,36 @@ use smithay::utils::{Logical, Point, Serial, SERIAL_COUNTER};
 use super::BTN_LEFT;
 use crate::feature::outputs::output_rect;
 use crate::primitives::layout;
-use crate::primitives::touch::{touch_output_mapped, Finger};
+use crate::primitives::touch::{touch_output_mapped, Finger, Screen};
 use crate::state::JffState;
 
 impl JffState {
+    /// The monitor the touchscreen called `device` covers, as an index into the outputs.
+    pub(crate) fn touch_monitor(&self, device: &str) -> Option<usize> {
+        let screens: Vec<Screen> = self
+            .outputs
+            .iter()
+            .map(|output| {
+                let physical = output.physical_properties();
+                Screen {
+                    name: output.name(),
+                    model: physical.model,
+                    mm: (physical.size.w, physical.size.h),
+                }
+            })
+            .collect();
+        let wanted = self.config.input().touch_output_for(device);
+        let mm = self.touch_sizes.get(device).copied();
+        touch_output_mapped(&screens, wanted, device, mm)
+    }
+
     /// Where a finger is in shared space. A touchscreen covers one monitor edge to edge.
     fn touch_position<B: InputBackend, E: AbsolutePositionEvent<B>>(
         &self,
         event: &E,
     ) -> Option<Point<f64, Logical>> {
-        let names: Vec<String> = self.outputs.iter().map(|output| output.name()).collect();
         let rects = self.output_rects();
-        let wanted = self.config.input().touch_output_for(&event.device().name());
-        let index = touch_output_mapped(&names, wanted)?;
+        let index = self.touch_monitor(&event.device().name())?;
         let rect = rects.get(index)?;
         let pos = self.absolute_on_output::<B, _>(self.outputs.get(index)?, event)
             + Point::from((rect.0 as f64, rect.1 as f64));

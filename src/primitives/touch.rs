@@ -149,13 +149,57 @@ pub fn touch_output<N: AsRef<str>>(names: &[N]) -> Option<usize> {
         .or(Some(0))
 }
 
-/// The monitor a touchscreen covers, as an index into `names`: the one called `wanted` (the
-/// config's `map-to-output`) if it is connected, else what [`touch_output`] picks. A mapping
-/// to a monitor that is unplugged does not leave the touchscreen dead.
-pub fn touch_output_mapped<N: AsRef<str>>(names: &[N], wanted: Option<&str>) -> Option<usize> {
-    wanted
-        .and_then(|wanted| names.iter().position(|name| name.as_ref() == wanted))
-        .or_else(|| touch_output(names))
+/// What a monitor says about itself.
+#[derive(Debug, Clone, Default)]
+pub struct Screen {
+    /// The connector (`HDMI-A-1`).
+    pub name: String,
+    pub model: String,
+    /// Width and height of the panel in mm, 0 when it does not say.
+    pub mm: (i32, i32),
+}
+
+/// The monitor a touchscreen covers, as an index into `screens`: the one called `wanted` (the
+/// config's `map-to-output`) if it is connected, else the one it is built into, by the model in
+/// its name or by its size, else what [`touch_output`] picks. A mapping to a monitor that is
+/// unplugged does not leave the touchscreen dead.
+pub fn touch_output_mapped(
+    screens: &[Screen],
+    wanted: Option<&str>,
+    device: &str,
+    mm: Option<(f64, f64)>,
+) -> Option<usize> {
+    let only = |fits: &dyn Fn(&Screen) -> bool| {
+        let mut found = (0..screens.len()).filter(|i| fits(&screens[*i]));
+        found.next().filter(|_| found.next().is_none())
+    };
+    screens
+        .iter()
+        .position(|screen| Some(screen.name.as_str()) == wanted)
+        .or_else(|| only(&|screen| names_model(device, &screen.model)))
+        .or_else(|| only(&|screen| mm.is_some_and(|mm| same_size(mm, screen.mm))))
+        .or_else(|| {
+            let names: Vec<&str> = screens.iter().map(|screen| screen.name.as_str()).collect();
+            touch_output(&names)
+        })
+}
+
+/// Whether `device` ("Elo Touch ET1502L") has the model number of `model` ("ELO ET1502L").
+fn names_model(device: &str, model: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| word.len() >= 4 && word.contains(|c: char| c.is_ascii_digit()))
+            .map(str::to_ascii_lowercase)
+            .collect()
+    };
+    let model = words(model);
+    words(device).iter().any(|word| model.contains(word))
+}
+
+/// Monitors round their size to a centimetre, and a touch layer can be a bit bigger.
+fn same_size(touch: (f64, f64), screen: (i32, i32)) -> bool {
+    let close = |a: f64, b: i32| b > 0 && (a - f64::from(b)).abs() <= f64::from(b) * 0.05 + 5.0;
+    close(touch.0, screen.0) && close(touch.1, screen.1)
 }
 
 /// Fingers of the compositor's own touchscreen swipe.

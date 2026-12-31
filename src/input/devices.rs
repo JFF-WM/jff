@@ -16,6 +16,9 @@ impl JffState {
         // Not set up here, but its name is what `touchscreen \"NAME\"` in the config matches.
         if device.has_capability(li::DeviceCapability::Touch) {
             tracing::info!("input device {:?} is a touchscreen", device.name());
+            if let Some(size) = device.size() {
+                self.touch_sizes.insert(device.name().into(), size);
+            }
         }
         let Some(kind) = device_kind(&device) else {
             return;

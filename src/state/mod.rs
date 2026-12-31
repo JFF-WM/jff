@@ -533,6 +533,8 @@ pub struct JffState {
     /// The keymap of a virtual keyboard that is on the seat right now, `None` while the seat
     /// has the configured one (`protocol/virtual_keyboard.rs`).
     pub active_virtual_keymap: Option<smithay::input::keyboard::KeymapFileId>,
+    /// The size of every touchscreen in mm, by its name.
+    pub touch_sizes: HashMap<String, (f64, f64)>,
     /// Keys an input method passed on and holds, and the surface each one went to.
     pub passed_on_keys: HashMap<Keycode, (Client, WlSurface)>,
     /// The virtual keyboard that holds modifiers without a key.
@@ -965,6 +967,7 @@ impl JffState {
             key_glue: crate::input::key_glue::KeyGlue::new(key_engine_config),
             forwarded_keys: Default::default(),
             active_virtual_keymap: None,
+            touch_sizes: Default::default(),
             passed_on_keys: Default::default(),
             virtual_modifiers: None,
             keyboard_focus: KeyboardFocus::Nobody,

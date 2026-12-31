@@ -18,7 +18,6 @@ use smithay::reexports::wayland_server::{
 };
 
 use crate::ipc::DpmsOp;
-use crate::primitives::touch::touch_output_mapped;
 use crate::state::JffState;
 
 /// Input that comes this soon after `dpms off` does not switch the monitors on again: it is
@@ -269,9 +268,7 @@ impl JffState {
     /// one under the pointer when no window has the keyboard).
     fn input_output<B: InputBackend>(&self, event: &InputEvent<B>) -> Option<Output> {
         let touch = |device: String| {
-            let names: Vec<String> = self.outputs.iter().map(|output| output.name()).collect();
-            let wanted = self.config.input().touch_output_for(&device);
-            let index = touch_output_mapped(&names, wanted)?;
+            let index = self.touch_monitor(&device)?;
             self.outputs.get(index).cloned()
         };
         match event {
