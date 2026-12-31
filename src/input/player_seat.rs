@@ -396,14 +396,30 @@ impl JffState {
         );
         let to: Point<f64, Logical> =
             layout::clamp_to_rects((at.x + delta.x, at.y + delta.y), &[area]).into();
-        let leaves = confined
-            && self.player_under(i, to).map(|(surface, _)| surface)
-                != under.map(|(surface, _)| surface);
-        if locked || leaves {
+        if locked {
             pointer.frame(self);
-        } else {
-            self.player_motion(&pointer, i, to);
+            return;
         }
+        let to = match under.filter(|_| confined) {
+            Some((surface, _)) => self.player_slide(i, &surface, at, to),
+            None => to,
+        };
+        self.player_motion(&pointer, i, to);
+    }
+
+    /// How far a pointer that `surface` confines gets on its way from `at` to `to`.
+    fn player_slide(
+        &self,
+        i: usize,
+        surface: &WlSurface,
+        at: Point<f64, Logical>,
+        to: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        layout::slide((at.x, at.y), (to.x, to.y), |p| {
+            self.player_under(i, p.into())
+                .is_some_and(|(under, _)| under == *surface)
+        })
+        .into()
     }
 
     /// The player whose game the PC's pointer is on.
@@ -430,7 +446,7 @@ impl JffState {
     }
 
     /// The PC's mouse moved by `delta`. `true` when it went to a game that holds the pointer in
-    /// place, or confines it: the pointer stays where it is then.
+    /// place, or confines it at its edge: the pointer is where it belongs then.
     pub(crate) fn pc_held(&mut self, delta: Point<f64, Logical>) -> bool {
         let Some(i) = self.pc_pointer_player() else {
             return false;
@@ -455,13 +471,12 @@ impl JffState {
                 confined = !locked;
             }
         });
-        let leaves = confined
-            && self
-                .player_under(i, at + delta)
-                .map(|(under, _)| under)
-                .as_ref()
-                != Some(&surface);
-        if !locked && !leaves {
+        let to = if confined {
+            self.player_slide(i, &surface, at, at + delta)
+        } else {
+            at
+        };
+        if !locked && (!confined || to == at + delta) {
             return false;
         }
         let event = RelativeMotionEvent {
@@ -471,6 +486,9 @@ impl JffState {
         };
         pointer.relative_motion(self, Some((surface, origin)), &event);
         pointer.frame(self);
+        if to != at {
+            self.pointer_motion_to(to, InputTime::now());
+        }
         true
     }
 

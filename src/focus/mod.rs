@@ -107,7 +107,7 @@ pub fn popup_grab_outlived(
 }
 
 /// The surface a window or a panel is made of, `surface` being it or a part of it.
-fn surface_root(surface: &WlSurface) -> WlSurface {
+pub(crate) fn surface_root(surface: &WlSurface) -> WlSurface {
     let mut root = surface.clone();
     while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
         root = parent;
@@ -630,6 +630,7 @@ impl JffState {
     /// it is unlocked, and the next motion no longer treats the pointer as held.
     pub(crate) fn release_pointer_constraints(&mut self) {
         self.locked_pointer_under = None;
+        self.confined_pointer_home = None;
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };

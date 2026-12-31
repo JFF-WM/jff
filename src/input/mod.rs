@@ -30,6 +30,7 @@ use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{Logical, Point, Serial, Size, SERIAL_COUNTER};
+use smithay::wayland::compositor::RegionAttributes;
 use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint};
 
 use crate::config::{Action, Config, HotCorner, PowerKey};
@@ -872,8 +873,7 @@ impl JffState {
 
         // Is the surface under the pointer holding an active lock or confine?
         let mut locked = false;
-        let mut confined = false;
-        let mut confine_region = None;
+        let mut confined = None;
         // The overview and a screenshot selection own the pointer: whatever lock or confine a
         // client had on the window underneath does not apply to them.
         let constraints_apply = !self.overview_active() && self.screenshot.is_none();
@@ -883,19 +883,22 @@ impl JffState {
                     if !constraint.is_active() {
                         return;
                     }
-                    let local = (cur - *origin).to_i32_round();
+                    let local = (cur - *origin).to_i32_floor();
                     if !constraint.region().map_or(true, |r| r.contains(local)) {
                         return;
                     }
                     match &*constraint {
                         PointerConstraint::Locked(_) => locked = true,
                         PointerConstraint::Confined(c) => {
-                            confined = true;
-                            confine_region = c.region().cloned();
+                            confined = Some((surface.clone(), *origin, c.region().cloned()));
                         }
                     }
                 }
             });
+        }
+        let home = self.confined_pointer_home.take();
+        if confined.is_none() && !locked && constraints_apply {
+            confined = home.and_then(|(surface, origin)| self.confined_from(surface, origin, cur));
         }
 
         // Raw motion goes to zwp_relative_pointer, whatever the cursor does.
@@ -924,10 +927,10 @@ impl JffState {
             None => self.relative_pointer_bounds(),
         };
         let pos = cur + delta;
-        let warped = (self.config.edge_warp() && held.is_none())
+        let warped = (self.config.edge_warp() && held.is_none() && confined.is_none())
             .then(|| layout::edge_warp((cur.x, cur.y), (pos.x, pos.y), &rects))
             .flatten();
-        let pos: Point<f64, Logical> = match warped {
+        let mut pos: Point<f64, Logical> = match warped {
             Some(target) => target.into(),
             None => {
                 let pos: Point<f64, Logical> =
@@ -935,22 +938,31 @@ impl JffState {
                 self.hot_corner_barrier(cur, pos)
             }
         };
-        let new_under = self.pointer_focus_under(pos);
+        let mut new_under = self.pointer_focus_under(pos);
 
-        // Confined: never leave the surface (or the confine region).
-        if confined {
-            if let Some((surface, _)) = under.as_ref() {
-                let same = new_under.as_ref().map(|(s, _)| s) == Some(surface);
-                // The origin of the new position: a scaled window's origin changes with it.
-                let inside = confine_region.as_ref().map_or(true, |r| {
-                    new_under.as_ref().map_or(true, |(_, origin)| {
-                        r.contains((pos - *origin).to_i32_round())
-                    })
-                });
-                if !same || !inside {
-                    pointer.frame(self);
-                    return;
-                }
+        // Confined: never leave the surface (or the confine region), slide along its edge.
+        if let Some((surface, origin, region)) = confined {
+            let area = self.confine_area(&surface);
+            let inside = |p: Point<f64, Logical>, under: Option<&(WlSurface, _)>| {
+                let origin = match under {
+                    // A scaled window's origin changes with the position.
+                    Some((s, origin)) if *s == surface => *origin,
+                    _ if area.is_some_and(|area| layout::contains(area, (p.x, p.y))) => origin,
+                    _ => return false,
+                };
+                let local = (p - origin).to_i32_floor();
+                region.as_ref().is_none_or(|r| r.contains(local))
+            };
+            if !inside(pos, new_under.as_ref()) {
+                pos = layout::slide((cur.x, cur.y), (pos.x, pos.y), |p| {
+                    let p = p.into();
+                    inside(p, self.pointer_focus_under(p).as_ref())
+                })
+                .into();
+                new_under = self.pointer_focus_under(pos);
+            }
+            if new_under.as_ref().is_none_or(|(s, _)| *s != surface) {
+                self.confined_pointer_home = Some((surface, origin));
             }
         }
 
@@ -981,7 +993,7 @@ impl JffState {
             with_pointer_constraint(&surface, &pointer, |constraint| {
                 if let Some(constraint) = constraint {
                     if !constraint.is_active() {
-                        let local = (pos - origin).to_i32_round();
+                        let local = (pos - origin).to_i32_floor();
                         if constraint.region().map_or(true, |r| r.contains(local)) {
                             constraint.activate();
                         }
@@ -989,6 +1001,41 @@ impl JffState {
                 }
             });
         }
+    }
+
+    /// `surface` still confines the pointer, which is at `at` over something in front of it.
+    fn confined_from(
+        &self,
+        surface: WlSurface,
+        origin: Point<f64, Logical>,
+        at: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>, Option<RegionAttributes>)> {
+        let area = self.confine_area(&surface)?;
+        if !layout::contains(area, (at.x, at.y)) || !self.surface_has_keyboard(&surface) {
+            return None;
+        }
+        let region = with_pointer_constraint(&surface, &self.pointer(), |constraint| {
+            constraint
+                .filter(|c| matches!(&**c, PointerConstraint::Confined(_)))
+                .map(|c| c.region().cloned())
+        })?;
+        Some((surface, origin, region))
+    }
+
+    /// Where the content of the window of `surface` is on the screen, none for anything else.
+    fn confine_area(&self, surface: &WlSurface) -> Option<layout::Rect> {
+        let root = crate::focus::surface_root(surface);
+        let entry = self
+            .desk
+            .find_by(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root))
+            .filter(|entry| self.desk.is_visible(entry))?;
+        Some(match self.view_area(entry) {
+            Some((_, display)) => display,
+            None => {
+                let size = entry.window.geometry().size;
+                (entry.pos.0, entry.pos.1, size.w, size.h)
+            }
+        })
     }
 
     /// The pointer is at `pos` in the shared desktop space (winit, `zwlr_virtual_pointer_v1`

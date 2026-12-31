@@ -434,3 +434,21 @@ fn edge_warp_does_nothing_at_the_edge_of_the_desktop_or_inside_a_monitor() {
     // Pushing into the wall under the short monitor, which lies to the right.
     assert!(edge_warp((999.0, 800.0), (1001.0, 800.0), &rects).is_some());
 }
+
+#[test]
+fn a_confined_pointer_slides_along_the_edge() {
+    let open = |p: (f64, f64)| (0.0..100.0).contains(&p.0) && (0.0..50.0).contains(&p.1);
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1;
+    let slide = jff_wm::primitives::layout::slide;
+    assert_eq!(slide((10.0, 10.0), (20.0, 30.0), open), (20.0, 30.0));
+    assert!(near(
+        slide((90.0, 10.0), (130.0, 30.0), open),
+        (100.0, 30.0)
+    ));
+    assert!(near(
+        slide((90.0, 40.0), (130.0, 90.0), open),
+        (100.0, 50.0)
+    ));
+    assert!(near(slide((5.0, 40.0), (-30.0, 20.0), open), (0.0, 20.0)));
+    assert!(open(slide((90.0, 40.0), (130.0, 90.0), open)));
+}

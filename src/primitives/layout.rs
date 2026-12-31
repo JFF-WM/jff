@@ -136,6 +136,32 @@ pub fn clamp_to_rects(p: (f64, f64), rects: &[Rect]) -> (f64, f64) {
     )
 }
 
+/// Where a pointer that goes from `from` to `to` ends when it may only be where `open` says:
+/// `to`, or it slides along the edge it hit, each axis on its own.
+pub fn slide(from: (f64, f64), to: (f64, f64), open: impl Fn((f64, f64)) -> bool) -> (f64, f64) {
+    if open(to) {
+        return to;
+    }
+    let reach = |a: f64, b: f64, open: &dyn Fn(f64) -> bool| {
+        if a == b || open(b) {
+            return b;
+        }
+        let (mut good, mut bad) = (a, b);
+        while (bad - good).abs() > 0.05 {
+            let mid = (good + bad) / 2.0;
+            if open(mid) {
+                good = mid;
+            } else {
+                bad = mid;
+            }
+        }
+        good
+    };
+    let x = reach(from.0, to.0, &|x| open((x, from.1)));
+    let y = reach(from.1, to.1, &|y| open((x, y)));
+    (x, y)
+}
+
 /// The middle of a window.
 pub fn center(pos: Pos, size: Size) -> (f64, f64) {
     (
