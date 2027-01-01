@@ -2,6 +2,7 @@
 
 use std::fmt::Debug;
 
+use smithay::input::keyboard::LedState;
 use smithay::reexports::input as li;
 
 use crate::config::{
@@ -20,6 +21,12 @@ impl JffState {
                 self.touch_sizes.insert(device.name().into(), size);
             }
         }
+        if device.has_capability(li::DeviceCapability::Keyboard) {
+            if let Some(keyboard) = self.seat.get_keyboard() {
+                device.led_update(keyboard.led_state().into());
+            }
+            self.keyboards.push(device.clone());
+        }
         let Some(kind) = device_kind(&device) else {
             return;
         };
@@ -32,6 +39,15 @@ impl JffState {
     pub fn input_device_removed(&mut self, device: &li::Device) {
         self.input_devices
             .retain(|known| known.sysname() != device.sysname());
+        self.keyboards
+            .retain(|known| known.sysname() != device.sysname());
+    }
+
+    /// Light Caps Lock, Num Lock and Scroll Lock on every keyboard.
+    pub(crate) fn update_leds(&mut self, leds: LedState) {
+        for keyboard in &mut self.keyboards {
+            keyboard.led_update(leds.into());
+        }
     }
 
     /// Set every known device up again, after a config reload.

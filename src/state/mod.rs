@@ -294,6 +294,8 @@ pub struct JffState {
     /// The pointer devices libinput reports, to set them up again when the config reloads. Empty
     /// on the winit backend.
     pub input_devices: Vec<smithay::reexports::input::Device>,
+    /// The keyboards among the devices, for their lights.
+    pub keyboards: Vec<smithay::reexports::input::Device>,
     /// wp_security_context_v1: sockets for sandboxed apps.
     pub security_context_state: SecurityContextState,
     pub relative_pointer_manager_state: RelativePointerManagerState,
@@ -885,6 +887,7 @@ impl JffState {
             cursor_shape_manager_state,
             tablet_manager_state,
             input_devices: Vec::new(),
+            keyboards: Vec::new(),
             security_context_state,
             relative_pointer_manager_state,
             pointer_gestures_state,
@@ -1293,6 +1296,8 @@ impl JffState {
             mods.num_lock = want;
             let _ = keyboard.set_modifier_state(mods);
             keyboard.advertise_modifier_state(self);
+            // `set_modifier_state` does not tell.
+            self.update_leds(keyboard.led_state());
         }
     }
 

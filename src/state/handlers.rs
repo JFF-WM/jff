@@ -275,6 +275,13 @@ impl SeatHandler for JffState {
         &mut self.seat_state
     }
 
+    fn led_state_changed(&mut self, seat: &Seat<Self>, leds: smithay::input::keyboard::LedState) {
+        // A player has no keyboard of this PC.
+        if *seat == self.seat {
+            self.update_leds(leds);
+        }
+    }
+
     // The client under the pointer asked for a cursor (an icon name, its own surface, or none).
     fn cursor_image(&mut self, seat: &Seat<Self>, image: CursorImageStatus) {
         // The cursor on screen is the PC's, not that of a player.
