@@ -433,6 +433,9 @@ impl JffState {
         if self.screenshot.as_ref().is_some_and(|ui| ui.shows(output)) {
             self.cancel_screenshot();
         }
+        // Before the global goes: an app forgets the monitor with it and would be told that its
+        // window left nothing, which some (kitty) crash on.
+        output.leave_all();
         if let Some(global) = self.output_globals.remove(&output.name()) {
             self.display_handle.disable_global::<Self>(global.clone());
             let retirement = Retirement::new(Instant::now(), crate::state::connected_clients());
