@@ -18,8 +18,9 @@ use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::protocol::wl_output::Transform as WireTransform;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Resource};
+use smithay::utils::IsAlive;
 use smithay::utils::{Logical, Point, Rectangle, Size, Transform, SERIAL_COUNTER};
-use smithay::wayland::compositor::{send_surface_state, SurfaceData};
+use smithay::wayland::compositor::{send_surface_state, with_states, SurfaceData};
 use smithay::wayland::fractional_scale::with_fractional_scale;
 
 use crate::config::{Config, ModeRequest, OutputConfig, RuleOutput, WindowRule};
@@ -752,7 +753,7 @@ impl JffState {
             |_, _, _| surfaces += 1,
             |_, _, _| true,
         );
-        let changed = smithay::wayland::compositor::with_states(surface, |states| {
+        let changed = with_states(surface, |states| {
             let seen = states.data_map.get_or_insert_threadsafe(TreeSeen::default);
             let mut seen = seen.0.lock().unwrap_or_else(|e| e.into_inner());
             let changed = *seen != Some(surfaces);
@@ -862,6 +863,46 @@ impl JffState {
                 });
             }
         }
+    }
+}
+
+/// Where the cursor surface of a client is: what it was told last.
+#[derive(Default)]
+pub struct CursorOutput(Option<(WlSurface, Output, f64)>);
+
+impl JffState {
+    /// Tell the client that draws the cursor which monitor it is on and at what scale. GTK 3
+    /// draws its cursor at a scale of 1 when it never hears of one.
+    pub fn refresh_cursor_output(&mut self) {
+        let surface = self.cursor.client_surface().cloned();
+        if surface.is_none() && self.cursor_output.0.is_none() {
+            return;
+        }
+        let now = surface.and_then(|surface| {
+            let output = self.output_at_pointer()?;
+            let scale = output.current_scale().fractional_scale();
+            Some((surface, output, scale))
+        });
+        if now == self.cursor_output.0 {
+            return;
+        }
+        let before = std::mem::replace(&mut self.cursor_output.0, now);
+        let now = self.cursor_output.0.as_ref();
+        if let Some((surface, output, _)) = &before {
+            let same = now.is_some_and(|(s, o, _)| s == surface && o == output);
+            if !same && surface.alive() {
+                output.leave(surface);
+            }
+        }
+        let Some((surface, output, scale)) = now else {
+            return;
+        };
+        output.enter(surface);
+        with_states(surface, |states| {
+            with_fractional_scale(states, |fractional| fractional.set_preferred_scale(*scale));
+            let whole = output.current_scale().integer_scale();
+            send_preferred(surface, states, whole, output.current_transform());
+        });
     }
 }
 

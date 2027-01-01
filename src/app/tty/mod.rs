@@ -1303,6 +1303,7 @@ impl JffState {
         let fullscreen = if queued.iter().any(|&(_, via_primary)| !via_primary) {
             self.reconcile_window_workspaces();
             self.refresh_window_outputs();
+            self.refresh_cursor_output();
             self.fullscreen_rects()
         } else {
             Vec::new()

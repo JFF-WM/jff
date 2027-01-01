@@ -161,6 +161,7 @@ pub struct JffState {
     /// the surfaces came since (see `note_commit_for_outputs`).
     /// It skips the whole pass while neither changed.
     pub window_outputs_sig: AtomicU64,
+    pub cursor_output: crate::feature::outputs::CursorOutput,
     pub window_outputs_dirty: AtomicBool,
     /// What the commits of the current batch of client requests asked for (`JFF_NARROW_REDRAW`).
     pub commit_batch: crate::feature::outputs::CommitBatch,
@@ -827,6 +828,7 @@ impl JffState {
             winit_hdr: Default::default(),
             outputs,
             window_outputs_sig: AtomicU64::new(0),
+            cursor_output: Default::default(),
             // The first pass always runs.
             window_outputs_dirty: AtomicBool::new(true),
             commit_batch: Default::default(),

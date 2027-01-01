@@ -255,6 +255,7 @@ impl JffState {
         // Clients of zones hear about moved members and a resized zone.
         self.zones_sync();
         self.refresh_window_outputs();
+        self.refresh_cursor_output();
         // Needs &mut self, so it has to happen before the backend is borrowed. May end the overview.
         let overview = self.overview_plan();
         let origin: Point<i32, Logical> = self
