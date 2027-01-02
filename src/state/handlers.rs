@@ -138,9 +138,11 @@ impl CompositorHandler for JffState {
         self.auto_rate_commit(surface, &root);
 
         // A window's first commit is the answer to nothing yet: now it gets its first configure.
+        // One that hides itself starts over with the commit after this one.
         let first_commit = self
             .desk
             .find_by(|w| is_window_for(w, &root))
+            .filter(|entry| !has_size(&entry.window))
             .and_then(|entry| entry.window.toplevel().cloned())
             .filter(|toplevel| !toplevel.is_initial_configure_sent());
         if let Some(toplevel) = first_commit {
