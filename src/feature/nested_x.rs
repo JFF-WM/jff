@@ -309,7 +309,7 @@ fn run(xwayland: &mut Child, x_display: &str, argv: &[String], client: bool) {
         let _ = xwayland.wait();
         return;
     }
-    match game_command(argv, x_display).spawn() {
+    match crate::app::open_files::spawn(&mut game_command(argv, x_display)) {
         Ok(mut game) => {
             tracing::info!("nested-x: {} runs on {}", argv[0], x_display);
             let _ = game.wait();

@@ -68,6 +68,7 @@ mod layout_template;
 mod list_picker;
 mod logging;
 mod monitor_return;
+mod open_files;
 mod osd;
 mod osk;
 mod output_management;

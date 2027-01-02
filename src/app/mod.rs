@@ -11,6 +11,7 @@ use smithay::reexports::calloop::LoopHandle;
 use crate::config::Config;
 use crate::state::JffState;
 
+pub mod open_files;
 pub mod pacing;
 pub mod priority;
 pub mod run;

@@ -201,6 +201,7 @@ pub fn run() -> anyhow::Result<()> {
     let priority = crate::app::priority::raise();
     crate::logging::init();
     crate::profiling::init();
+    crate::app::open_files::raise();
     if std::env::var_os("JFF_HWGA").is_some_and(|v| v == "1") {
         crate::primitives::hwga::set_on(true);
     }
