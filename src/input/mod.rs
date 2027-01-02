@@ -546,6 +546,7 @@ impl JffState {
         if self.session_locked() && keyboard.is_grabbed() {
             keyboard.unset_grab(self);
         }
+        self.note_input_method_grab();
         let serial = SERIAL_COUNTER.next_serial();
         if key_state == KeyState::Released {
             self.key_repeat_released(key_code);

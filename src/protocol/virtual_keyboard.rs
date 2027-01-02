@@ -18,7 +18,7 @@
 //! The global is hidden from sandboxed clients, see `JffState::new`.
 
 use smithay::backend::input::{Event, InputEvent, KeyState, KeyboardKeyEvent};
-use smithay::input::keyboard::KeymapFile;
+use smithay::input::keyboard::{KeymapFile, Layout, ModifiersState};
 use smithay::reexports::wayland_server::Client;
 use smithay::wayland::input_method::InputMethodSeat;
 use smithay::wayland::virtual_keyboard::{
@@ -52,7 +52,10 @@ impl VirtualKeyboardHandler for JffState {
                     );
                     return;
                 }
-                self.activate_virtual_keymap(device.keymap());
+                // A late release of an input method: nothing to read with its keymap.
+                if event.state() == KeyState::Pressed || !self.is_input_method(client.as_ref()) {
+                    self.activate_virtual_keymap(device.keymap());
+                }
                 self.keyboard_key(
                     device.source(),
                     event.key_code(),
@@ -67,9 +70,9 @@ impl VirtualKeyboardHandler for JffState {
                 mods_locked,
                 group,
             }) => {
-                // An input method repeats what its grab was told, the seat has that already.
-                let grab_client = self.seat.input_method().keyboard_grab_client();
-                if grab_client.is_some() && grab_client == device.client() {
+                // An input method repeats what its grab was told, the seat has that already. It
+                // also clears its own when it lets go, and would turn Caps Lock off.
+                if self.is_input_method(device.client().as_ref()) {
                     return;
                 }
                 let held = mods_depressed | mods_latched != 0;
@@ -97,6 +100,18 @@ impl VirtualKeyboardHandler for JffState {
 }
 
 impl JffState {
+    pub(crate) fn note_input_method_grab(&mut self) {
+        if let Some(client) = self.seat.input_method().keyboard_grab_client() {
+            self.grabbing_input_method = Some(client);
+        }
+    }
+
+    /// Whether `client` is an input method that has, or had, the keyboard grabbed.
+    fn is_input_method(&mut self, client: Option<&Client>) -> bool {
+        self.note_input_method_grab();
+        client.is_some() && self.grabbing_input_method.as_ref() == client
+    }
+
     /// A quick tap that leaves the text field ends the grab before the input method passes the
     /// release on. The app has to get it, or it repeats the key forever.
     fn passed_on_release(&self, client: Option<&Client>, event: &VirtualKeyboardKeyEvent) -> bool {
@@ -144,10 +159,32 @@ impl JffState {
             return;
         };
         let id = keymap.id();
+        if self.active_virtual_keymap.is_none() {
+            self.locks_before_virtual = Some(keyboard.modifier_state());
+        }
         match keyboard.set_keymap_from_keymap_file(self, keymap) {
             Ok(()) => self.active_virtual_keymap = Some(id),
             Err(err) => tracing::warn!("virtual keyboard keymap not applied: {err:?}"),
         }
+    }
+
+    /// Caps Lock, Num Lock and the layout as they were in `before`.
+    fn restore_locks(&mut self, before: ModifiersState) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        let mut mods = keyboard.modifier_state();
+        if (mods.caps_lock, mods.num_lock) != (before.caps_lock, before.num_lock) {
+            mods.caps_lock = before.caps_lock;
+            mods.num_lock = before.num_lock;
+            let _ = keyboard.set_modifier_state(mods);
+            keyboard.advertise_modifier_state(self);
+            self.update_leds(keyboard.led_state());
+        }
+        // After the locks: `set_modifier_state` goes back to the first layout.
+        keyboard.with_xkb_state(self, |mut context| {
+            context.set_layout(Layout(before.serialized.layout_effective))
+        });
     }
 
     /// Put the `keyboard` settings of the config back on the seat after a virtual keyboard had
@@ -165,6 +202,9 @@ impl JffState {
         }
         // A new keymap starts with every lock off, and only with what real keys hold.
         self.virtual_modifiers = None;
-        self.apply_numlock();
+        match self.locks_before_virtual.take() {
+            Some(before) => self.restore_locks(before),
+            None => self.apply_numlock(),
+        }
     }
 }

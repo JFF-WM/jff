@@ -546,6 +546,10 @@ pub struct JffState {
     pub osk: crate::feature::osk::OnScreenKeyboard,
     /// Keys an input method passed on and holds, and the surface each one went to.
     pub passed_on_keys: HashMap<Keycode, (Client, WlSurface)>,
+    /// The input method that grabbed the keyboard last, also after it let go.
+    pub grabbing_input_method: Option<Client>,
+    /// The locks and the layout from before a virtual keyboard put its keymap on the seat.
+    pub locks_before_virtual: Option<smithay::input::keyboard::ModifiersState>,
     /// The virtual keyboard that holds modifiers without a key.
     pub virtual_modifiers: Option<smithay::wayland::virtual_keyboard::VirtualKeyboardDevice>,
     /// Who the seat's keyboard was given to last (see `focus.rs`).
@@ -1003,6 +1007,8 @@ impl JffState {
             touch_sizes: Default::default(),
             osk: Default::default(),
             passed_on_keys: Default::default(),
+            grabbing_input_method: None,
+            locks_before_virtual: None,
             virtual_modifiers: None,
             keyboard_focus: KeyboardFocus::Nobody,
             focused_window: None,
