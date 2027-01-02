@@ -1984,6 +1984,12 @@ impl JffState {
         true
     }
 
+    /// Lay container `id` out on the monitor at `monitor`.
+    pub(crate) fn tile_on_monitor(&mut self, id: ContainerId, monitor: Rect) {
+        let area = self.container_area(monitor);
+        self.tile_and_configure(id, area);
+    }
+
     /// Lay container `id` out in `area` and tell every member its rectangle.
     fn tile_and_configure(&mut self, id: ContainerId, area: Rect) {
         self.drop_tile_step(id);

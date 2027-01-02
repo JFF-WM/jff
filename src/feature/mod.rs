@@ -26,6 +26,7 @@ pub mod icc;
 pub mod keep;
 pub mod key_popup;
 pub mod layout_memory;
+pub mod monitor_return;
 pub mod monitors;
 pub mod nested_x;
 pub mod open_on;

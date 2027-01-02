@@ -224,6 +224,7 @@ impl JffState {
         self.transient_outputs.pending.remove(&output.name());
         let was_hdr = self.transient_outputs.hdr.remove(&output.name()).is_some();
         self.remove_output(output);
+        self.forget_monitor(&output.name());
         if was_hdr {
             sync_output_color(self);
         }

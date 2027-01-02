@@ -405,14 +405,18 @@ impl JffState {
     pub fn add_output(&mut self, output: Output) {
         crate::zone!("add_output");
         let global = advertise_output(&self.display_handle, &output);
-        self.output_globals.insert(output.name(), global);
-        self.outputs.push(output);
+        let name = output.name();
+        self.output_globals.insert(name.clone(), global);
+        let slot = self.monitor_slot(&name);
+        self.outputs.insert(slot, output);
         self.relayout_outputs();
+        self.bring_windows_back(&name);
     }
 
     /// Stop using a monitor: windows move to the remaining ones, clients are told it's gone.
     pub fn remove_output(&mut self, output: &Output) {
         crate::zone!("remove_output");
+        self.note_monitor_leaves(output);
         self.outputs.retain(|o| o != output);
         self.open_on.forget(&output.name());
         // Panels on a monitor that's gone have nowhere to be: tell them to quit (or move).
@@ -446,6 +450,7 @@ impl JffState {
             entry.window.output_leave(output);
         }
         self.relayout_outputs();
+        self.note_monitor_left();
     }
 
     /// Destroy globals of unplugged monitors that are done waiting, see [`Retirement`].
@@ -575,6 +580,7 @@ impl JffState {
 
         // Monitors may have changed size: lay panels out again before windows look at their room.
         self.arrange_layers();
+        let pointer = self.follow_moved_monitors();
 
         let rects = self.output_rects();
         let usable: Vec<Rect> = rects.iter().map(|r| self.usable_rect(*r)).collect();
@@ -629,6 +635,9 @@ impl JffState {
         // A container fills its monitor, so it follows the monitor's new size.
         self.refit_containers();
         self.relayout_lock_surfaces();
+        if let Some(at) = pointer {
+            self.move_cursor(at);
+        }
         self.clamp_pointer();
         self.reconcile_window_workspaces();
         self.refresh_window_outputs();
