@@ -3,6 +3,20 @@
 use super::*;
 
 impl JffState {
+    /// The display refused the last frame of this monitor: draw it again, whole.
+    pub(super) fn draw_refused_again(&mut self, dev: DeviceId, crtc: crtc::Handle) {
+        let Backend::Tty(tty) = &mut self.backend else {
+            return;
+        };
+        let Some(lit) = tty.outputs.get_mut(&(dev, crtc)) else {
+            return;
+        };
+        if lit.refused.waited() && !lit.powered_off && lit.compositor.surface().is_active() {
+            lit.compositor.reset_buffers();
+            lit.queue_redraw();
+        }
+    }
+
     /// The timer that stands in for a vblank went off (see [`RedrawState::WaitingForEstimatedVBlank`]).
     pub(super) fn on_estimated_vblank(&mut self, dev: DeviceId, crtc: crtc::Handle) {
         let Backend::Tty(tty) = &mut self.backend else {
@@ -335,6 +349,7 @@ impl JffState {
                     lit.reset_redraw(&tty.loop_handle);
                     lit.last_vblank = None;
                     lit.powered_off = false;
+                    lit.refused.taken();
                     // another VT may have left its own curves: set ours (or clear them)
                     // after the first frame
                     lit.gamma_pending = true;

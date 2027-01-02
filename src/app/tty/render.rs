@@ -746,14 +746,21 @@ impl JffState {
                     match lit.compositor.queue_frame(feedback) {
                         Ok(()) => {
                             queued = true;
+                            lit.refused.taken();
                             lit.async_flip = false;
                             lit.locked_frame = locked;
                         }
-                        Err(err) => tracing::warn!("error queueing frame: {err}"),
+                        Err(err) => {
+                            lit.refused.refused();
+                            tracing::warn!("error queueing frame: {err}");
+                        }
                     }
                 }
             }
-            Err(err) => tracing::warn!("error rendering frame: {err}"),
+            Err(err) => {
+                lit.refused.refused();
+                tracing::warn!("error rendering frame: {err}");
+            }
         }
 
         // Stats for nerds, as `render_crtc` keeps them. A monitor on another GPU is always

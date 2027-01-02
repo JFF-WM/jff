@@ -603,6 +603,8 @@ struct TtyOutput {
     covering: bool,
     /// Switched off by a client. We must not draw, a frame would light it again.
     powered_off: bool,
+    /// Frames the display refused, drawn again a little later.
+    refused: crate::primitives::frame_refused::Refused,
     /// The frame in flight was drawn while the session was locked.
     locked_frame: bool,
     /// What frames cost, for `late-render` (`late.rs`).
@@ -1419,6 +1421,7 @@ impl JffState {
             }
             lit.compositor.reset_buffers();
             lit.last_vblank = None;
+            lit.refused.taken();
             lit.queue_redraw();
         }
         true

@@ -653,6 +653,7 @@ impl Tty {
             gamma_pending: false,
             gamma_applied: false,
             powered_off: false,
+            refused: Default::default(),
             locked_frame: false,
         })
     }
@@ -977,6 +978,13 @@ impl Tty {
         let Some(lit) = self.outputs.get_mut(&(dev, crtc)) else {
             return;
         };
+        if let Some(wait) = lit.refused.next_try() {
+            let timer = Timer::from_duration(wait);
+            let _ = self.loop_handle.insert_source(timer, move |_, _, state| {
+                state.draw_refused_again(dev, crtc);
+                TimeoutAction::Drop
+            });
+        }
         // The redraw that just had nothing to show was asked for while a timer was already
         // running: that timer stands, no second one.
         if let RedrawState::WaitingForEstimatedVBlank { token }

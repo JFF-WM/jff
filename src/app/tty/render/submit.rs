@@ -163,14 +163,21 @@ pub(super) fn submit_plain(
                 match lit.compositor.queue_frame(feedback) {
                     Ok(()) => {
                         out.queued = true;
+                        lit.refused.taken();
                         lit.async_flip = async_flip;
                         lit.locked_frame = locked;
                     }
-                    Err(err) => tracing::warn!("error queueing frame: {err}"),
+                    Err(err) => {
+                        lit.refused.refused();
+                        tracing::warn!("error queueing frame: {err}");
+                    }
                 }
             }
         }
-        Err(err) => tracing::warn!("error rendering frame: {err}"),
+        Err(err) => {
+            lit.refused.refused();
+            tracing::warn!("error rendering frame: {err}");
+        }
     }
     hwga_gpu::finish_frame(renderer, timer, out.queued);
     out

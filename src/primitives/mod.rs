@@ -26,6 +26,7 @@ pub mod emoji_picker;
 pub mod frame_clock;
 pub mod frame_pace;
 pub mod frame_rate;
+pub mod frame_refused;
 pub mod gamut;
 pub mod geom;
 pub mod gpu_load;
