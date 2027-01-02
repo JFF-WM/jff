@@ -824,6 +824,11 @@ impl JffState {
         // so they do not compete with the game for the GPU.
         let covered = crate::protocol::layer_shell::fullscreen_covers(&self.desk, rect);
         let mut behind = false;
+        let hidden = if covered {
+            Vec::new()
+        } else {
+            self.covered_windows(rect)
+        };
         for entry in self.desk.top_down() {
             let size = entry.window.geometry().size;
             let area = (entry.pos.0, entry.pos.1, size.w.max(1), size.h.max(1));
@@ -834,6 +839,12 @@ impl JffState {
                 continue;
             }
             let on_top = !std::mem::replace(&mut behind, true);
+            if hidden.contains(&entry.id) {
+                if waits_for_callback(&entry.window) {
+                    self.arm_covered_timer();
+                }
+                continue;
+            }
             // `fps-limit` / `window-fps`: the callback waits for its turn on the window's
             // own grid. Not consumed here, so a later cycle of the monitor sends it. A window
             // that waits for no callback has no turn: held back, it would keep the monitor
@@ -864,7 +875,7 @@ impl JffState {
 }
 
 /// Whether the client asked to be told when to draw `window` or one of its menus again.
-fn waits_for_callback(window: &smithay::desktop::Window) -> bool {
+pub(crate) fn waits_for_callback(window: &smithay::desktop::Window) -> bool {
     let mut waits = false;
     window.with_surfaces(|_, states| {
         waits = waits

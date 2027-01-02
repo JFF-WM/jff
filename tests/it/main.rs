@@ -25,6 +25,7 @@ mod config_lenient;
 mod container_drop;
 mod container_view;
 mod control;
+mod covered;
 mod cursor_capture;
 mod cursor_config;
 mod cursor_hide;

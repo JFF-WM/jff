@@ -13,6 +13,7 @@ pub mod container_layouts;
 pub mod container_templates;
 pub mod containers;
 pub mod control;
+pub mod covered;
 pub mod cursor_image;
 pub mod damage_view;
 pub mod dnd;

@@ -605,6 +605,14 @@ impl JffState {
         Some(self.color_management.capture_preferred(name.as_deref()))
     }
 
+    /// Whether a client captures a window.
+    pub(crate) fn captures_windows(&self) -> bool {
+        self.image_copy.sessions.iter().any(|entry| {
+            let source = entry.session.source();
+            source.user_data().get::<ToplevelSourceId>().is_some()
+        })
+    }
+
     /// The monitor, window or desktop a capture source stands for, if it's still there. The
     /// desktop is there while a monitor is on.
     fn source_target(&self, source: &ImageCaptureSource) -> Option<Target> {

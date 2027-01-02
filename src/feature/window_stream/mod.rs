@@ -886,6 +886,11 @@ impl WindowStreamManager {
         }
     }
 
+    /// Whether a window is streamed.
+    pub(crate) fn watch_windows(&self) -> bool {
+        self.streams.iter().any(|s| s.source.window().is_some())
+    }
+
     /// A frame was made for `output`: a stream of it may have something new.
     pub fn output_drawn(&mut self, output: &Output) {
         for s in &mut self.streams {
