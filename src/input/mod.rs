@@ -542,6 +542,10 @@ impl JffState {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
+        // The keys are for the lock screen, an input method does not get the password.
+        if self.session_locked() && keyboard.is_grabbed() {
+            keyboard.unset_grab(self);
+        }
         let serial = SERIAL_COUNTER.next_serial();
         if key_state == KeyState::Released {
             self.key_repeat_released(key_code);
