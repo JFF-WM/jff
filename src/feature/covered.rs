@@ -86,11 +86,20 @@ fn add_solid(entry: &Entry<Window>, solid: &mut Vec<Rectangle<i32, Logical>>) {
 }
 
 impl JffState {
+    /// Whether a window is streamed or captured.
+    fn shares_windows(&self) -> bool {
+        self.window_streams.watch_windows() || self.captures_windows()
+    }
+
+    /// Whether the lock screen hides the windows and panels, and nobody else looks at them.
+    pub(crate) fn hidden_by_lock(&self) -> bool {
+        self.session_locked() && !self.shares_windows()
+    }
+
     /// The windows on the monitor `rect` that others cover.
     pub(crate) fn covered_windows(&self, rect: Rect) -> Vec<WindowId> {
         // The overview shows them all, and one that is shared has to keep up.
-        if self.overview.is_some() || self.window_streams.watch_windows() || self.captures_windows()
-        {
+        if self.overview.is_some() || self.shares_windows() {
             return Vec::new();
         }
         let (open, _) = self.config.window_animation_times();
@@ -141,6 +150,9 @@ impl JffState {
 
     /// Send the covered windows their frame callbacks. False when none waits for one.
     fn draw_covered_windows(&self) -> bool {
+        if self.hidden_by_lock() {
+            return false;
+        }
         let time = self.start_time.elapsed();
         let mut sent = false;
         for output in self

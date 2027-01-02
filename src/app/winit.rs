@@ -819,6 +819,17 @@ impl JffState {
                 .first_in_cycle(&name, sequence)
                 .then(|| output.clone())
         };
+        for surface in self.extra_surfaces(output) {
+            send_frames_surface_tree(&surface, output, time, Some(Duration::ZERO), should_send);
+        }
+        // The lock surface is one of those. Only the on-screen keyboard shows in front of it,
+        // everything else gets its callbacks after the unlock.
+        if self.hidden_by_lock() {
+            for panel in self.session_lock.keyboard_on(output) {
+                panel.send_frame(output, time, Some(Duration::ZERO), should_send);
+            }
+            return;
+        }
         // Windows behind a fullscreen window that covers the monitor can't be seen: they were
         // told they are suspended (see `refresh_window_outputs`) and get no callbacks at all,
         // so they do not compete with the game for the GPU.
@@ -867,9 +878,6 @@ impl JffState {
         // layers get callbacks regardless of windows
         for layer in smithay::desktop::layer_map_for_output(output).layers() {
             layer.send_frame(output, time, Some(Duration::ZERO), should_send);
-        }
-        for surface in self.extra_surfaces(output) {
-            send_frames_surface_tree(&surface, output, time, Some(Duration::ZERO), should_send);
         }
     }
 }

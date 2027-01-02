@@ -96,6 +96,14 @@ impl SessionLock {
         self.awaiting.retain(|o| o != output);
     }
 
+    /// The panels of the on-screen keyboard in front of the lock on `output`.
+    pub fn keyboard_on<'a>(&'a self, output: &'a Output) -> impl Iterator<Item = &'a LayerSurface> {
+        self.keyboard
+            .iter()
+            .filter(move |(_, on)| on == output)
+            .map(|(panel, _)| panel)
+    }
+
     /// The lock surfaces on `output` that are still there.
     pub fn surfaces_on<'a>(&'a self, output: &'a Output) -> impl Iterator<Item = &'a WlSurface> {
         self.surfaces
