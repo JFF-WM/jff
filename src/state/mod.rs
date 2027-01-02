@@ -577,6 +577,8 @@ pub struct JffState {
     pub gpu_freed: std::time::Instant,
     /// When the machine last came back from suspend.
     pub wake: crate::primitives::wake::Wake,
+    /// What the pointer is on, see `settle_pointer_focus`.
+    pub pointer_under: Option<crate::input::pointer_under::PointerUnder>,
     /// The app under the pointer that was told which modifiers are held.
     pub pointer_mods:
         crate::primitives::pointer_mods::PointerMods<smithay::reexports::wayland_server::Client>,
@@ -970,6 +972,7 @@ impl JffState {
             swipe_axis: Default::default(),
             touch_mouse: Default::default(),
             touch_sent: false,
+            pointer_under: None,
             pointer_mods: Default::default(),
             wake: Default::default(),
             gpu_freed: std::time::Instant::now(),

@@ -721,6 +721,7 @@ fn end_of_pass(state: &mut JffState) {
     state.update_keyboard_focus();
     // After the focus settled: a half-done accent, emoji or tap-hold ends cleanly.
     state.key_engine_tick();
+    state.settle_pointer_focus();
     state.sync_pointer_mods();
     state.note_wake();
     state.reap_globals();

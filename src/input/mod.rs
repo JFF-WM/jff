@@ -7,6 +7,7 @@ pub mod key_glue;
 mod pick_list;
 pub mod player_seat;
 mod pointer_mods;
+pub mod pointer_under;
 pub mod repeat;
 pub mod serials;
 pub mod shared_pointer;
@@ -1171,6 +1172,9 @@ impl JffState {
         if self.screenshot.is_some() {
             self.screenshot_button(button, state);
             return;
+        }
+        if state == ButtonState::Pressed {
+            self.settle_pointer_focus();
         }
         let pointer = self.pointer();
 
