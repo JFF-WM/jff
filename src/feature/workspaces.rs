@@ -386,7 +386,9 @@ impl JffState {
         if self.desk.is_hidden(|w| w == window) {
             self.thaw_window(window);
         }
-        self.desk.unhide_where(|w| w == window);
+        if self.desk.unhide_where(|w| w == window) {
+            self.back_to_container(window);
+        }
         if let Some((output, workspace)) = self.desk.home_of(|w| w == window) {
             self.switch_workspace_on(&output, workspace);
         }

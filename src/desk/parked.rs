@@ -1,7 +1,7 @@
-//! A fullscreen window out of its container, and its way back.
+//! A fullscreen or minimized window out of its container, and its way back.
 //!
-//! A member that goes fullscreen leaves its container, so the others stay usable. The desk
-//! remembers where it was, and the window goes back there when it leaves fullscreen.
+//! A member that goes fullscreen or is minimized leaves its container, so the others stay usable.
+//! The desk remembers where it was, and the window goes back there afterwards.
 
 use super::*;
 use crate::primitives::tile_tree::Slot;
@@ -53,7 +53,13 @@ impl<W> Desk<W> {
     pub fn park_where(&mut self, pred: impl Fn(&W) -> bool) -> Option<ContainerId> {
         let entry = self.entries.iter().find(|e| pred(&e.window))?;
         let (window, above) = (entry.id, self.above_of(entry));
-        let was = self.container(entry.container?)?.clone();
+        let mut was = self.container(entry.container?)?.clone();
+        // The ones that are away already count as neighbours, any of them may be back first.
+        for other in &self.entries {
+            if let Some(parked) = other.parked.as_ref().filter(|p| p.was.id == was.id) {
+                was.take_back(other.id, parked);
+            }
+        }
         let parked = Parked {
             slot: was.tree.slot(window)?,
             group: was.group_of(window).and_then(|g| g.tree.slot(window)),

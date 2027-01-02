@@ -1878,6 +1878,17 @@ impl JffState {
         Some((new_pos, new_size))
     }
 
+    /// Float `window`, which is in no container any more, at half the size of its monitor.
+    pub(crate) fn float_half_size(&mut self, window: &Window, pos: (i32, i32)) {
+        let size = window.geometry().size;
+        let monitor = self.rect_for_window(pos, (size.w, size.h));
+        let (pos, size) = shrunk_geometry(monitor, layout::center(pos, (size.w, size.h)).into());
+        self.desk.set_pos_where(|w| w == window, pos);
+        if let Some(toplevel) = window.toplevel() {
+            configure_mode(toplevel, WindowMode::Floating, false, Some(size));
+        }
+    }
+
     /// The rectangle a container started by a snap fills: the usable area of `monitor`, the same
     /// as any other container.
     fn snapped_area(&self, monitor: Rect) -> Rect {
@@ -2087,9 +2098,9 @@ impl JffState {
         }
     }
 
-    /// `window` is fullscreen, out of its container, and gets the mode `target`: put it back
-    /// where it was and return true. Returns false when it has no container to go back to, the
-    /// caller goes on as for any window then.
+    /// `window` is out of its container (fullscreen, or it was minimized) and gets the mode
+    /// `target`: put it back where it was and return true. Returns false when it has no container
+    /// to go back to, the caller goes on as for any window then.
     pub(crate) fn leave_fullscreen_to_container(
         &mut self,
         window: &Window,

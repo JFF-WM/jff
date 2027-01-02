@@ -2410,6 +2410,27 @@ fn a_fullscreen_tab_comes_back_to_its_place_in_the_strip() {
 }
 
 #[test]
+fn minimized_windows_come_back_to_their_places_in_any_order() {
+    for gone in [["a", "b"], ["b", "a"], ["b", "c"], ["c", "a"]] {
+        for back in [gone, [gone[1], gone[0]]] {
+            let (mut d, c) = container_of(&["a", "b", "c"], &["a", "b", "c"], Axis::Horizontal);
+            let before = d.tile_container(c, (0, 0, 1000, 500), 0);
+            for window in gone {
+                assert_eq!(d.park_where(|w| *w == window), Some(c));
+                assert!(d.hide_where(|w| *w == window, false));
+            }
+            assert_eq!(leaves(&d, c).len(), 1);
+            for window in back {
+                assert!(d.unhide_where(|w| *w == window));
+                assert_eq!(d.unpark_where(|w| *w == window, false), Some(c));
+            }
+            let after = d.tile_container(c, (0, 0, 1000, 500), 0);
+            assert_eq!(after, before, "{gone:?} gone, {back:?} back");
+        }
+    }
+}
+
+#[test]
 fn two_fullscreen_windows_of_a_container_both_come_back() {
     for back in [["a", "b"], ["b", "a"]] {
         let (mut d, c) = container_of(&["a", "b"], &["a", "b"], Axis::Horizontal);

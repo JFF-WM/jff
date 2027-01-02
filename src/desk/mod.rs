@@ -100,7 +100,7 @@ pub struct Entry<W> {
     /// those of its container, and its `pos` is derived from the container's tree
     /// ([`Desk::tile_container`]).
     pub container: Option<ContainerId>,
-    /// Where a fullscreen window goes back to in a container, see [`Desk::park_where`].
+    /// Where a fullscreen or minimized window goes back to in a container, see [`Desk::park_where`].
     pub parked: Option<Box<Parked>>,
     /// Set while the window is out of sight on purpose (minimized, or put away in the
     /// scratchpad): the number says how recently, higher is later. It keeps its workspace and

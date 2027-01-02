@@ -17,6 +17,7 @@
 use smithay::desktop::Window;
 use smithay::utils::SERIAL_COUNTER;
 
+use crate::desk::WindowMode;
 use crate::feature::outputs::output_rect;
 use crate::primitives::layout;
 use crate::state::JffState;
@@ -24,14 +25,19 @@ use crate::state::JffState;
 impl JffState {
     /// Put `window` out of sight, into the scratchpad when `scratch`. The keyboard moves on to
     /// what is on top now when the window had it. A member of a container leaves it first (the
-    /// others take its room). Returns false, having changed nothing, when it could not be
-    /// hidden: it is gone, hidden already, or a fullscreen member of a container.
+    /// others take its room), and a minimized one goes back to its place when it is shown again,
+    /// see [`JffState::back_to_container`]. Returns false, having changed nothing, when it could
+    /// not be hidden: it is gone, hidden already, or a fullscreen member of a container.
     fn hide_window(&mut self, window: &Window, scratch: bool) -> bool {
         // A member of a hidden container must not be taken out of it.
         if self.desk.is_hidden(|w| w == window) {
             return false;
         }
-        if self.desk.container_of(|w| w == window).is_some() {
+        if !scratch {
+            if let Some(container) = self.desk.park_where(|w| w == window) {
+                self.retile_container(container);
+            }
+        } else if self.desk.container_of(|w| w == window).is_some() {
             let size = window.geometry().size;
             let pos = self.desk.pos_of(|w| w == window).unwrap_or_default();
             let middle = (
@@ -46,6 +52,21 @@ impl JffState {
         }
         self.after_hiding(had_keyboard);
         true
+    }
+
+    /// A minimized `window` is shown again: back to its place in the container it was in, or
+    /// floating when it can not go back there.
+    pub(crate) fn back_to_container(&mut self, window: &Window) {
+        let parked = self.desk.find_by(|w| w == window).filter(|entry| {
+            entry.parked.is_some() && entry.hidden.is_none() && entry.mode != WindowMode::Fullscreen
+        });
+        let Some(pos) = parked.map(|entry| entry.pos) else {
+            return;
+        };
+        if self.leave_fullscreen_to_container(window, WindowMode::Floating) {
+            return;
+        }
+        self.float_half_size(window, pos);
     }
 
     /// Windows just went out of sight: hand the keyboard on when one of them had it.
