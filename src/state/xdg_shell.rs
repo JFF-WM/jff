@@ -317,6 +317,11 @@ impl XdgShellHandler for JffState {
         let Ok(root) = find_popup_root_surface(&popup) else {
             return;
         };
+        // The keys are for the lock screen, the password among them.
+        if self.session_locked() {
+            let _ = PopupManager::dismiss_popup(&root, &popup);
+            return;
+        }
         // A menu of a player's game leaves the PC's keyboard and mouse alone.
         if self.on_player_seat(&root) {
             return;
